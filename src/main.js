@@ -1,0 +1,929 @@
+import * as THREE from 'three';
+import { createEnvironmentSystem, envState } from './core/environment.js';
+import { audio, initAudio, silenceAllAudio } from './core/audio.js';
+import { createDecalSystem } from './core/decals.js';
+import { createMapManager } from './maps/mapManager.js';
+import { createDragonSystem, AIM_LIMITS } from './dragons/dragonBase.js';
+import { createDragonRegistry } from './dragons/registry.js';
+import { createCombatCore } from './dragons/combatCore.js';
+
+// --- KAMERA, NİŞAN VE FPS KİLİDİ İNCE AYAR BLOĞU ---
+const CAMERA_TUNING = {
+  baseFov: 62,
+  aimFov: 46,
+  freeSensitivity: 0.0024,
+  aimSensitivity: 0.0018,
+  defaultDistance: 24.0,
+  minDistance: 14.0,
+  maxDistance: 42.0,
+  aimDistance: 8.6,
+  aimShoulderRight: 2.55,
+  aimHeadUp: 1.45,
+  aimBlendSpeed: 10.5,
+  freeFollowSpeed: 7.2,
+  aimFollowSpeed: 15.0,
+  aimRayMaxDist: 185.0
+};
+
+const userSettings = {
+  pointerLockEnabled: true,
+  crosshairEnabled: true,
+  aimToggleMode: false // false: Basılı Tut, true: Bas-Çek (2 mod arası geçiş)
+};
+
+// --- 1. RENDERER, SAHNE VE KAMERA ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.14;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(
+  CAMERA_TUNING.baseFov,
+  window.innerWidth / window.innerHeight,
+  0.5,
+  5000
+);
+
+// --- 2. MODÜLER SİSTEMLERİN BAŞLATILMASI ---
+const envSys = createEnvironmentSystem(scene);
+const mapManager = createMapManager(scene, 'bosphorus');
+const decals = createDecalSystem(scene, () => mapManager.getActiveMap());
+const dragonSys = createDragonSystem(scene, mapManager, decals);
+const dragonRegistry = createDragonRegistry();
+const combat = createCombatCore(scene, mapManager, envSys, dragonSys, dragonRegistry);
+
+const { dragonRoot, rig, flight, aimState, visualState } = dragonSys;
+
+// --- 3. HUD, DÜNYA AYARLARI, NİŞANGÂH VE ESC MENÜ ELEMANLARI ---
+const hudLocationEl = document.getElementById('hud-location');
+const hudSpeedEl = document.getElementById('hud-speed');
+const hudAltEl = document.getElementById('hud-alt');
+const hudModeEl = document.getElementById('hud-mode');
+const hudTimeEl = document.getElementById('hud-time');
+const hudWeatherEl = document.getElementById('hud-weather');
+const hudMuteEl = document.getElementById('hud-mute');
+const crosshairEl = document.getElementById('crosshair');
+
+const btnWorldMenuEl = document.getElementById('btn-world-menu');
+const worldSettingsMenuEl = document.getElementById('world-settings-menu');
+const btnWorldTimeEl = document.getElementById('btn-world-time');
+const btnWorldWeatherEl = document.getElementById('btn-world-weather');
+const valWorldTimeEl = document.getElementById('val-world-time');
+const valWorldWeatherEl = document.getElementById('val-world-weather');
+
+const pauseOverlayEl = document.getElementById('pause-overlay');
+const viewMainEl = document.getElementById('pause-view-main');
+const viewDragonsEl = document.getElementById('pause-view-dragons');
+const viewMapsEl = document.getElementById('pause-view-maps');
+const viewSettingsEl = document.getElementById('pause-view-settings');
+const showcaseGridEl = document.getElementById('dragon-showcase-grid');
+const mapGridEl = document.getElementById('map-selection-grid');
+const mapTransitionEl = document.getElementById('map-transition-overlay');
+
+const btnPauseEl = document.getElementById('btn-pause');
+const btnResumeEl = document.getElementById('btn-resume');
+const btnOpenDragonsEl = document.getElementById('btn-open-dragons');
+const btnOpenMapsEl = document.getElementById('btn-open-maps');
+const btnOpenSettingsEl = document.getElementById('btn-open-settings');
+const btnBackFromDragonsEl = document.getElementById('btn-back-from-dragons');
+const btnBackFromMapsEl = document.getElementById('btn-back-from-maps');
+const btnBackFromSettingsEl = document.getElementById('btn-back-from-settings');
+
+const btnCrosshairEl = document.getElementById('btn-crosshair');
+const btnAimModeEl = document.getElementById('btn-aim-mode');
+const btnPointerLockEl = document.getElementById('btn-pointer-lock');
+const btnMuteEl = document.getElementById('btn-mute');
+
+const valCrosshairEl = document.getElementById('val-crosshair');
+const valAimModeEl = document.getElementById('val-aim-mode');
+const valPointerLockEl = document.getElementById('val-pointer-lock');
+const valMuteEl = document.getElementById('val-mute');
+
+// --- 4. POINTER LOCK, DÜNYA MENÜSÜ VE ESC MENÜ YÖNETİMİ ---
+let isPaused = false;
+let isWorldMenuOpen = false;
+let isMapTransitioning = false;
+let currentPauseView = 'main'; // 'main' | 'dragons' | 'maps' | 'settings'
+let isPointerLocked = false;
+let isAiming = false;
+let isLeftDragging = false;
+let lastMouseX = 0;
+let lastMouseY = 0;
+let ignoreNextUnlockPause = false;
+
+function setWorldMenuOpen(open) {
+  isWorldMenuOpen = open;
+  if (worldSettingsMenuEl) worldSettingsMenuEl.classList.toggle('open', open);
+  if (btnWorldMenuEl) btnWorldMenuEl.classList.toggle('active', open);
+}
+
+function requestPointerLockSafe() {
+  if (!userSettings.pointerLockEnabled || isPaused) return;
+  if (document.pointerLockElement === renderer.domElement) return;
+  try {
+    const res = renderer.domElement.requestPointerLock();
+    if (res && typeof res.catch === 'function') {
+      res.catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function exitPointerLockSafe() {
+  if (document.pointerLockElement) {
+    ignoreNextUnlockPause = true;
+    try {
+      document.exitPointerLock();
+    } catch (e) {}
+  }
+}
+
+document.addEventListener('pointerlockchange', () => {
+  isPointerLocked = document.pointerLockElement === renderer.domElement;
+  if (!isPointerLocked) {
+    if (ignoreNextUnlockPause) {
+      ignoreNextUnlockPause = false;
+      return;
+    }
+    // Alt+Tab veya Ekran Alıntısı Aracı pencere odağını aldığında ESC menüsünü açma;
+    // sadece oyun penceresi hâlâ odaktayken (oyun içinde ESC basıldığında) duraklat.
+    if (!isPaused && userSettings.pointerLockEnabled) {
+      setTimeout(() => {
+        if (!isPointerLocked && !isPaused && document.hasFocus() && !document.hidden) {
+          setPaused(true);
+        }
+      }, 80);
+    }
+  }
+  syncCrosshairUi();
+});
+
+function setPauseView(viewName) {
+  currentPauseView = viewName;
+  if (viewMainEl) viewMainEl.classList.toggle('active', viewName === 'main');
+  if (viewDragonsEl) viewDragonsEl.classList.toggle('active', viewName === 'dragons');
+  if (viewMapsEl) viewMapsEl.classList.toggle('active', viewName === 'maps');
+  if (viewSettingsEl) viewSettingsEl.classList.toggle('active', viewName === 'settings');
+
+  if (viewName === 'dragons') {
+    dragonSys.renderStaticDragonShowcase(dragonRegistry.getAll());
+  } else if (viewName === 'maps') {
+    syncMapCardsSelection();
+  }
+}
+
+function setPaused(nextPaused, lockOnResume = false) {
+  isPaused = nextPaused;
+  if (pauseOverlayEl) {
+    pauseOverlayEl.classList.toggle('open', isPaused);
+  }
+  if (isPaused) {
+    setWorldMenuOpen(false);
+    isAiming = false;
+    isLeftDragging = false;
+    aimState.active = false;
+    setPauseView('main');
+    combat.cancelActiveAttacksOnPause();
+    silenceAllAudio();
+    exitPointerLockSafe();
+  } else {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    if (lockOnResume) {
+      requestPointerLockSafe();
+    }
+  }
+  syncCrosshairUi();
+}
+
+function syncCrosshairUi() {
+  if (!crosshairEl) return;
+  const shouldShow = !isPaused && userSettings.crosshairEnabled;
+  crosshairEl.classList.toggle('visible', shouldShow);
+  crosshairEl.classList.toggle('aiming', shouldShow && isAiming);
+}
+
+function syncEnvAndSettingsUi() {
+  const tMode = envSys.getCurrentTimeMode();
+  const wMode = envSys.getCurrentWeatherMode();
+  if (hudTimeEl) hudTimeEl.textContent = tMode.name;
+  if (hudWeatherEl) hudWeatherEl.textContent = wMode.name;
+  if (hudMuteEl) hudMuteEl.textContent = audio.muted ? '🔇 Sessiz' : '🔊 Ses';
+
+  if (valWorldTimeEl) valWorldTimeEl.textContent = tMode.name;
+  if (valWorldWeatherEl) valWorldWeatherEl.textContent = wMode.name;
+
+  if (valCrosshairEl) {
+    valCrosshairEl.textContent = userSettings.crosshairEnabled ? 'Açık' : 'Kapalı';
+  }
+  if (valAimModeEl) {
+    valAimModeEl.textContent = userSettings.aimToggleMode ? 'Bas-Çek (Mod Değiştir)' : 'Basılı Tut';
+  }
+  if (valPointerLockEl) {
+    valPointerLockEl.textContent = userSettings.pointerLockEnabled
+      ? 'FPS Kilidi (Tıkla & Gizle)'
+      : 'Serbest İmleç';
+  }
+  if (valMuteEl) {
+    valMuteEl.textContent = audio.muted ? 'Kapalı' : 'Açık';
+  }
+  syncCrosshairUi();
+}
+
+// --- 5. DİNAMİK 3'LÜ ESC 3D VİTRİN & HARİTA SEÇİMİ ---
+function buildDragonShowcaseCards() {
+  if (!showcaseGridEl) return;
+  showcaseGridEl.innerHTML = '';
+
+  const allDragons = dragonRegistry.getAll();
+  allDragons.forEach((def) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'dragon-card';
+    card.dataset.dragonId = def.id;
+    card.style.setProperty('--card-accent', def.theme.hudAccent || '#38bdf8');
+    card.style.setProperty('--card-glow', def.theme.hudGlow || 'rgba(56, 189, 248, 0.35)');
+
+    card.innerHTML = `
+      <div class="dragon-preview-wrap">
+        <canvas id="preview-${def.id}-canvas" width="520" height="358"></canvas>
+      </div>
+      <div class="dragon-card-meta">
+        <div class="dragon-card-title">${def.name}</div>
+        <div class="dragon-card-sub">${def.subtitle || ''}</div>
+        <div class="dragon-card-skills">
+          <span>1: ${def.theme.slot1.icon} ${def.theme.slot1.name}</span>
+          <span>2: ${def.theme.slot2.icon} ${def.theme.slot2.name}</span>
+        </div>
+      </div>
+    `;
+
+    card.addEventListener('click', () => {
+      initAudio();
+      combat.selectDragon(def.id);
+      setPaused(false, true);
+    });
+
+    showcaseGridEl.appendChild(card);
+  });
+}
+
+function syncMapCardsSelection() {
+  const activeId = mapManager.getActiveMapId();
+  document.querySelectorAll('.map-card').forEach((card) => {
+    card.classList.toggle('selected', card.dataset.mapId === activeId);
+  });
+}
+
+function switchMapWithTransition(targetMapId) {
+  if (isMapTransitioning) return;
+  if (targetMapId === mapManager.getActiveMapId()) {
+    setPaused(false, true);
+    return;
+  }
+
+  isMapTransitioning = true;
+  if (mapTransitionEl) mapTransitionEl.classList.add('active');
+
+  setTimeout(() => {
+    decals.clearAll();
+    combat.cancelActiveAttacksOnPause();
+    mapManager.switchMap(targetMapId);
+    dragonSys.resetPositionToMapSpawn();
+    if (combat.syncForActiveMap) {
+      combat.syncForActiveMap();
+    }
+    camInitialized = false;
+    freeYawOffset = 0.0;
+    freeLookPitch = -0.14;
+    syncMapCardsSelection();
+
+    // Yeni haritanın ilk atmosfer karesini perde kalkmadan uygula
+    if (mapManager.usesCustomAtmosphere()) {
+      mapManager.update(0.016, elapsed, dragonRoot.position);
+    } else {
+      envSys.update(0.016, elapsed, dragonRoot.position);
+    }
+
+    setPaused(false, true);
+
+    setTimeout(() => {
+      if (mapTransitionEl) mapTransitionEl.classList.remove('active');
+      isMapTransitioning = false;
+    }, 120);
+  }, 260);
+}
+
+function buildMapSelectionCards() {
+  if (!mapGridEl) return;
+  mapGridEl.innerHTML = '';
+
+  const maps = mapManager.getAvailableMaps();
+  maps.forEach((m) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'map-card';
+    card.dataset.mapId = m.id;
+    card.style.setProperty('--map-accent', m.accent || '#38bdf8');
+
+    card.innerHTML = `
+      <span class="map-card-badge">${m.badge || 'HARİTA'}</span>
+      <div class="map-card-title">${m.name}</div>
+      <div class="map-card-sub">${m.subtitle || ''}</div>
+    `;
+
+    card.addEventListener('click', () => {
+      initAudio();
+      switchMapWithTransition(m.id);
+    });
+
+    mapGridEl.appendChild(card);
+  });
+  syncMapCardsSelection();
+}
+
+buildDragonShowcaseCards();
+buildMapSelectionCards();
+combat.selectDragon(dragonRegistry.getDefaultId() || 'fire');
+if (combat.syncForActiveMap) combat.syncForActiveMap();
+syncEnvAndSettingsUi();
+
+// --- 6. KLAVYE VE MENÜ BUTON KONTROLLERİ ---
+const keys = {};
+
+function clearAllKeys() {
+  if (keys.KeyF) {
+    combat.handleFireRelease();
+  }
+  isAiming = false;
+  isLeftDragging = false;
+  aimState.active = false;
+  Object.keys(keys).forEach((k) => {
+    keys[k] = false;
+  });
+  syncCrosshairUi();
+}
+
+// --- OYUN İÇİ TUŞ KİLİDİ (Opera / Chrome Tam Ekran Kısayol Engelleme) ---
+const GAME_LOCKED_CODES = [
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyC',
+  'KeyT', 'KeyH', 'KeyM', 'Digit1', 'Digit2', 'Space',
+  'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'
+];
+
+async function lockKeyboardIfSupported() {
+  try {
+    if (navigator.keyboard && typeof navigator.keyboard.lock === 'function') {
+      await navigator.keyboard.lock(GAME_LOCKED_CODES);
+    }
+  } catch (err) {}
+}
+
+function unlockKeyboardIfSupported() {
+  try {
+    if (navigator.keyboard && typeof navigator.keyboard.unlock === 'function') {
+      navigator.keyboard.unlock();
+    }
+  } catch (err) {}
+}
+
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement) {
+    lockKeyboardIfSupported();
+  } else {
+    unlockKeyboardIfSupported();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') {
+    if (e.repeat) return;
+    if (isPaused) {
+      if (currentPauseView !== 'main') {
+        setPauseView('main');
+      } else {
+        setPaused(false);
+      }
+    } else {
+      setPaused(true);
+    }
+    return;
+  }
+
+  if (isPaused) return;
+
+  // F11 dışındaki tüm oyun ve Ctrl/Alt kombinasyonlarının Opera kısayolu açmasını engelle
+  if (e.code !== 'F11') {
+    e.preventDefault();
+  }
+
+  initAudio();
+
+  // Sağ tık ile eşzamanlı F basışlarında olayı kaçırmamak için durum tabanlı yakalama
+  if (e.code === 'KeyF') {
+    if (!keys.KeyF) {
+      keys.KeyF = true;
+      combat.handleFirePress();
+    }
+    return;
+  }
+
+  const wasDown = !!keys[e.code];
+  keys[e.code] = true;
+  if (wasDown || e.repeat) return;
+
+  if (e.code === 'Digit1') {
+    combat.selectAbility(1);
+  } else if (e.code === 'Digit2') {
+    combat.selectAbility(2);
+  } else if (e.code === 'Space') {
+    if (flight.mode === 'grounded') {
+      dragonSys.triggerInstantTakeoff();
+    } else {
+      flight.flapBoost = Math.min(1.2, flight.flapBoost + 0.85);
+    }
+  } else if (e.code === 'KeyC') {
+    dragonSys.tryCloseRangeLanding();
+  } else if (e.code === 'KeyG') {
+    if (flight.mode === 'airborne') {
+      flight.hoverMode = !flight.hoverMode;
+    }
+  } else if (e.code === 'KeyT') {
+    if (!mapManager.usesCustomAtmosphere()) {
+      envSys.cycleTimeMode();
+      syncEnvAndSettingsUi();
+    }
+  } else if (e.code === 'KeyH') {
+    if (!mapManager.usesCustomAtmosphere()) {
+      envSys.cycleWeatherMode();
+      syncEnvAndSettingsUi();
+    }
+  } else if (e.code === 'KeyM') {
+    audio.muted = !audio.muted;
+    if (audio.muted) silenceAllAudio();
+    syncEnvAndSettingsUi();
+  }
+}, { passive: false });
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'KeyF') {
+    if (keys.KeyF) {
+      keys.KeyF = false;
+      if (!isPaused) combat.handleFireRelease();
+    }
+    return;
+  }
+  keys[e.code] = false;
+});
+
+window.addEventListener('blur', clearAllKeys);
+
+// Sağ Üst Dünya Ayarları Menüsü
+if (btnWorldMenuEl) {
+  btnWorldMenuEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setWorldMenuOpen(!isWorldMenuOpen);
+    btnWorldMenuEl.blur();
+  });
+}
+if (btnWorldTimeEl) {
+  btnWorldTimeEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!mapManager.usesCustomAtmosphere()) {
+      envSys.cycleTimeMode();
+      syncEnvAndSettingsUi();
+    }
+    btnWorldTimeEl.blur();
+  });
+}
+if (btnWorldWeatherEl) {
+  btnWorldWeatherEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!mapManager.usesCustomAtmosphere()) {
+      envSys.cycleWeatherMode();
+      syncEnvAndSettingsUi();
+    }
+    btnWorldWeatherEl.blur();
+  });
+}
+
+// HUD & ESC Menü buton tıklamaları
+if (combat.slot1El) combat.slot1El.addEventListener('click', () => combat.selectAbility(1));
+if (combat.slot2El) combat.slot2El.addEventListener('click', () => combat.selectAbility(2));
+if (btnPauseEl) btnPauseEl.addEventListener('click', () => setPaused(true));
+if (btnResumeEl) btnResumeEl.addEventListener('click', () => setPaused(false, true));
+if (btnOpenDragonsEl) btnOpenDragonsEl.addEventListener('click', () => setPauseView('dragons'));
+if (btnOpenMapsEl) btnOpenMapsEl.addEventListener('click', () => setPauseView('maps'));
+if (btnOpenSettingsEl) btnOpenSettingsEl.addEventListener('click', () => setPauseView('settings'));
+if (btnBackFromDragonsEl) btnBackFromDragonsEl.addEventListener('click', () => setPauseView('main'));
+if (btnBackFromMapsEl) btnBackFromMapsEl.addEventListener('click', () => setPauseView('main'));
+if (btnBackFromSettingsEl) btnBackFromSettingsEl.addEventListener('click', () => setPauseView('main'));
+
+// ESC -> Ayarlar -> Oyun Sekmesi Butonları
+if (btnCrosshairEl) {
+  btnCrosshairEl.addEventListener('click', () => {
+    userSettings.crosshairEnabled = !userSettings.crosshairEnabled;
+    syncEnvAndSettingsUi();
+  });
+}
+if (btnAimModeEl) {
+  btnAimModeEl.addEventListener('click', () => {
+    userSettings.aimToggleMode = !userSettings.aimToggleMode;
+    syncEnvAndSettingsUi();
+  });
+}
+if (btnPointerLockEl) {
+  btnPointerLockEl.addEventListener('click', () => {
+    userSettings.pointerLockEnabled = !userSettings.pointerLockEnabled;
+    if (!userSettings.pointerLockEnabled) {
+      exitPointerLockSafe();
+    }
+    syncEnvAndSettingsUi();
+  });
+}
+if (btnMuteEl) {
+  btnMuteEl.addEventListener('click', () => {
+    initAudio();
+    audio.muted = !audio.muted;
+    if (audio.muted) silenceAllAudio();
+    syncEnvAndSettingsUi();
+  });
+}
+
+// --- 7. SERBEST KAMERA + SAĞ TIK NİŞAN (AIM) KAMERASI + DUVAR KORUMASI ---
+let freeYawOffset = 0.0;
+let freeLookPitch = -0.14;
+let camDistance = CAMERA_TUNING.defaultDistance;
+let aimYaw = 0.0;
+let aimPitch = 0.0;
+let aimCamBlend = 0.0;
+
+function wrapAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function enterAimMode() {
+  if (isAiming) return;
+  isAiming = true;
+  aimYaw = THREE.MathUtils.clamp(wrapAngle(freeYawOffset), -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+  aimPitch = THREE.MathUtils.clamp(
+    freeLookPitch - flight.pitch,
+    AIM_LIMITS.maxPitchDown,
+    AIM_LIMITS.maxPitchUp
+  );
+  aimState.active = true;
+  aimState.targetYaw = aimYaw;
+  aimState.targetPitch = aimPitch;
+  syncCrosshairUi();
+}
+
+function exitAimMode() {
+  if (!isAiming) return;
+  isAiming = false;
+  freeYawOffset = aimYaw;
+  freeLookPitch = THREE.MathUtils.clamp(flight.pitch + aimPitch, -0.78, 0.72);
+  aimState.active = false;
+  syncCrosshairUi();
+}
+
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (isPaused) return;
+  initAudio();
+
+  if (e.button === 2) {
+    e.preventDefault();
+  }
+  if (isWorldMenuOpen) {
+    setWorldMenuOpen(false);
+  }
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+
+  if (userSettings.pointerLockEnabled && !isPointerLocked) {
+    requestPointerLockSafe();
+  }
+
+  if (e.button === 2) {
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+    if (userSettings.aimToggleMode) {
+      if (isAiming) exitAimMode();
+      else enterAimMode();
+    } else {
+      enterAimMode();
+    }
+  } else if (e.button === 0) {
+    isLeftDragging = true;
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (isPaused) return;
+
+  if (!userSettings.aimToggleMode && isAiming && (e.buttons & 2) === 0) {
+    exitAimMode();
+  }
+  if (!isPointerLocked && isLeftDragging && (e.buttons & 1) === 0) {
+    isLeftDragging = false;
+  }
+
+  let dx = 0;
+  let dy = 0;
+  if (isPointerLocked) {
+    dx = e.movementX || 0;
+    dy = e.movementY || 0;
+  } else if (isAiming || isLeftDragging) {
+    dx = e.clientX - lastMouseX;
+    dy = e.clientY - lastMouseY;
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+  } else {
+    return;
+  }
+
+  if (isAiming) {
+    const sens = CAMERA_TUNING.aimSensitivity;
+    aimYaw = THREE.MathUtils.clamp(aimYaw - dx * sens, -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+    aimPitch = THREE.MathUtils.clamp(
+      aimPitch - dy * sens,
+      AIM_LIMITS.maxPitchDown,
+      AIM_LIMITS.maxPitchUp
+    );
+  } else {
+    const sens = CAMERA_TUNING.freeSensitivity;
+    freeYawOffset = wrapAngle(freeYawOffset - dx * sens);
+    freeLookPitch = THREE.MathUtils.clamp(freeLookPitch - dy * sens, -0.82, 0.72);
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 2) {
+    if (!userSettings.aimToggleMode) {
+      exitAimMode();
+    }
+  } else if (e.button === 0) {
+    isLeftDragging = false;
+  }
+});
+
+renderer.domElement.addEventListener(
+  'wheel',
+  (e) => {
+    if (isPaused) return;
+    camDistance = THREE.MathUtils.clamp(
+      camDistance + e.deltaY * 0.015,
+      CAMERA_TUNING.minDistance,
+      CAMERA_TUNING.maxDistance
+    );
+  },
+  { passive: true }
+);
+
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+const worldUpVec = new THREE.Vector3(0, 1, 0);
+const tmpHeadWorldPos = new THREE.Vector3();
+const tmpAimLookDir = new THREE.Vector3();
+const tmpAimRightVec = new THREE.Vector3();
+const tmpFreeDesiredPos = new THREE.Vector3();
+const tmpFreeLookTarget = new THREE.Vector3();
+const tmpAimDesiredPos = new THREE.Vector3();
+const tmpAimLookTarget = new THREE.Vector3();
+const tmpFinalCamPos = new THREE.Vector3();
+const tmpFinalLookTarget = new THREE.Vector3();
+const tmpPivotPos = new THREE.Vector3();
+const tmpRayProbe = new THREE.Vector3();
+const smoothCamPos = new THREE.Vector3();
+const camLookTarget = new THREE.Vector3();
+let camInitialized = false;
+
+function updateAimTargetPoint(camPos, lookDir) {
+  const maxDist = CAMERA_TUNING.aimRayMaxDist;
+  for (let d = 8.0; d <= maxDist; d += 2.2) {
+    tmpRayProbe.copy(camPos).addScaledVector(lookDir, d);
+    const hit = mapManager.checkAttackSurfaceHit(tmpRayProbe.x, tmpRayProbe.y, tmpRayProbe.z, 0.85);
+    if (hit.hit) {
+      aimState.targetWorldPoint.set(tmpRayProbe.x, hit.y, tmpRayProbe.z);
+      aimState.hasTargetPoint = true;
+      return;
+    }
+  }
+  aimState.targetWorldPoint.copy(camPos).addScaledVector(lookDir, maxDist);
+  aimState.hasTargetPoint = true;
+}
+
+function updateCamera(dt, elapsed) {
+  const targetBlend = isAiming ? 1.0 : 0.0;
+  aimCamBlend = THREE.MathUtils.lerp(aimCamBlend, targetBlend, 1.0 - Math.exp(-dt * CAMERA_TUNING.aimBlendSpeed));
+
+  // Rüzgar 2 dalış kalkanı dinamik FOV genişlemesi + nişan zoom harmanı
+  const fovBoost = visualState && visualState.cameraFx ? visualState.cameraFx.fovBoost || 0.0 : 0.0;
+  const targetFov = THREE.MathUtils.lerp(
+    CAMERA_TUNING.baseFov + fovBoost,
+    CAMERA_TUNING.aimFov + fovBoost * 0.45,
+    aimCamBlend
+  );
+  if (Math.abs(camera.fov - targetFov) > 0.02) {
+    camera.fov = targetFov;
+    camera.updateProjectionMatrix();
+  }
+
+  // 1) Serbest Kamera Konumu (Normal Uçuş / 360° Bakış)
+  const freeWorldYaw = flight.yaw + freeYawOffset;
+  const freeWorldPitch = THREE.MathUtils.clamp(freeLookPitch, -0.82, 0.72);
+  const speedStretch = flight.isGrounded ? 0.0 : THREE.MathUtils.clamp((flight.speed - 32) * 0.09, 0, 5.5);
+  const dist = camDistance + speedStretch;
+
+  const freeCosP = Math.cos(freeWorldPitch);
+  const freeLookX = Math.sin(freeWorldYaw) * freeCosP;
+  const freeLookY = Math.sin(freeWorldPitch);
+  const freeLookZ = Math.cos(freeWorldYaw) * freeCosP;
+
+  tmpFreeDesiredPos.set(
+    dragonRoot.position.x - freeLookX * dist,
+    dragonRoot.position.y + 4.2 - freeLookY * dist,
+    dragonRoot.position.z - freeLookZ * dist
+  );
+  tmpFreeLookTarget.set(
+    dragonRoot.position.x + freeLookX * 14.0,
+    dragonRoot.position.y + 1.8 + freeLookY * 14.0,
+    dragonRoot.position.z + freeLookZ * 14.0
+  );
+
+  // 2) Nişan (Aim) Kamerası — Ejderhanın Kafasına Yakın Omuz Açısı
+  dragonRoot.updateMatrixWorld(true);
+  rig.headGroup.getWorldPosition(tmpHeadWorldPos);
+
+  const worldAimYaw = flight.yaw + aimYaw;
+  const worldAimPitch = THREE.MathUtils.clamp(flight.pitch + aimPitch, -1.36, 1.15);
+  const aimCosP = Math.cos(worldAimPitch);
+  tmpAimLookDir.set(
+    Math.sin(worldAimYaw) * aimCosP,
+    Math.sin(worldAimPitch),
+    Math.cos(worldAimYaw) * aimCosP
+  ).normalize();
+
+  tmpAimRightVec.crossVectors(tmpAimLookDir, worldUpVec);
+  if (tmpAimRightVec.lengthSq() < 0.0001) {
+    tmpAimRightVec.set(1, 0, 0);
+  } else {
+    tmpAimRightVec.normalize();
+  }
+
+  tmpAimDesiredPos
+    .copy(tmpHeadWorldPos)
+    .addScaledVector(tmpAimLookDir, -CAMERA_TUNING.aimDistance)
+    .addScaledVector(tmpAimRightVec, CAMERA_TUNING.aimShoulderRight);
+  tmpAimDesiredPos.y += CAMERA_TUNING.aimHeadUp;
+
+  tmpAimLookTarget.copy(tmpAimDesiredPos).addScaledVector(tmpAimLookDir, 150.0);
+
+  // 3) Serbest ve Nişan Kameralarını Yumuşak Harmanla
+  tmpFinalCamPos.lerpVectors(tmpFreeDesiredPos, tmpAimDesiredPos, aimCamBlend);
+  tmpFinalLookTarget.lerpVectors(tmpFreeLookTarget, tmpAimLookTarget, aimCamBlend);
+
+  // Kamera duvar koruması (pull-in): Dağ yamacı, mağara veya kaya duvarı araya girerse kamerayı yaklaştır
+  tmpPivotPos.set(dragonRoot.position.x, dragonRoot.position.y + 2.0, dragonRoot.position.z);
+  mapManager.clipCameraRay(tmpPivotPos, tmpFinalCamPos, 2.2);
+if (!mapManager.usesCustomAtmosphere()) {
+    const groundAtCam = Math.max(0.0, mapManager.getTerrainHeight(tmpFinalCamPos.x, tmpFinalCamPos.z));
+    tmpFinalCamPos.y = Math.max(tmpFinalCamPos.y, groundAtCam + 2.1);
+  }
+  const followSpeed = THREE.MathUtils.lerp(
+    CAMERA_TUNING.freeFollowSpeed,
+    CAMERA_TUNING.aimFollowSpeed,
+    aimCamBlend
+  );
+
+  if (!camInitialized) {
+    smoothCamPos.copy(tmpFinalCamPos);
+    camLookTarget.copy(tmpFinalLookTarget);
+    camInitialized = true;
+  } else {
+    const k = 1.0 - Math.exp(-dt * followSpeed);
+    smoothCamPos.lerp(tmpFinalCamPos, k);
+    camLookTarget.lerp(tmpFinalLookTarget, 1.0 - Math.exp(-dt * (followSpeed + 3.5)));
+  }
+
+  // Dalış hızlanması kamera titremesi (ana takip vektörünü bozmadan üst katman olarak uygulanır)
+  camera.position.copy(smoothCamPos);
+  const shakeAmt = visualState && visualState.cameraFx ? visualState.cameraFx.shakeIntensity || 0.0 : 0.0;
+  if (shakeAmt > 0.005) {
+    camera.position.x += Math.sin(elapsed * 47.0) * shakeAmt;
+    camera.position.y += Math.cos(elapsed * 53.0) * shakeAmt * 0.85;
+    camera.position.z += Math.sin(elapsed * 41.0 + 1.3) * shakeAmt * 0.7;
+  }
+
+  camera.lookAt(camLookTarget);
+
+  // 4) Nişan Durumunu ve Paralaksız 3D Hedef Noktasını Güncelle
+  aimState.active = isAiming;
+  aimState.targetYaw = aimYaw;
+  aimState.targetPitch = aimPitch;
+  if (isAiming) {
+    updateAimTargetPoint(smoothCamPos, tmpAimLookDir);
+  } else {
+    aimState.hasTargetPoint = false;
+  }
+}
+
+// --- 8. ORTAM SESLERİ (RÜZGAR VE YÜZEYE DUYARLI YAĞMUR) ---
+function updateAmbientAudio() {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const t = audio.ctx.currentTime;
+
+  const spdNorm = THREE.MathUtils.clamp(flight.speed / 85, 0, 1);
+  if (audio.windFilter && audio.windGain) {
+    audio.windFilter.frequency.setTargetAtTime(140 + spdNorm * 280, t, 0.12);
+    const windVol = (flight.isGrounded ? 0.012 : 0.022 + spdNorm * 0.048) * envState.windSpeed;
+    audio.windGain.gain.setTargetAtTime(Math.min(0.085, windVol), t, 0.12);
+  }
+
+  if (audio.rainBodyGain && audio.rainSurfaceGain) {
+    const rain = mapManager.usesCustomAtmosphere() ? 0 : envState.rainIntensity;
+    if (rain > 0) {
+      const groundH = Math.max(0, mapManager.getTerrainHeight(dragonRoot.position.x, dragonRoot.position.z));
+      const altAboveSurface = Math.max(0, dragonRoot.position.y - groundH);
+      const surfaceProx = 1.0 - THREE.MathUtils.clamp(altAboveSurface / 55.0, 0, 1);
+
+      audio.rainBodyGain.gain.setTargetAtTime(rain * 0.036, t, 0.15);
+      audio.rainSurfaceGain.gain.setTargetAtTime(rain * surfaceProx * 0.042, t, 0.15);
+    } else {
+      audio.rainBodyGain.gain.setTargetAtTime(0.0, t, 0.15);
+      audio.rainSurfaceGain.gain.setTargetAtTime(0.0, t, 0.15);
+    }
+  }
+}
+
+// --- 9. ANA OYUN DÖNGÜSÜ ---
+const clock = new THREE.Clock();
+let elapsed = 0;
+let hudTickTimer = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const rawDt = Math.min(clock.getDelta(), 0.05);
+  if (isPaused) {
+    renderer.render(scene, camera);
+    return;
+  }
+
+  const dt = rawDt;
+  elapsed += dt;
+
+  dragonSys.updateDragon(dt, elapsed, keys);
+  updateCamera(dt, elapsed);
+  combat.updateCombat(dt, elapsed, keys, camera);
+
+  // Özel atmosferli haritalarda (Dikey Dağ) Boğaz hava/gökyüzü güncellemesini atla
+  if (!mapManager.usesCustomAtmosphere()) {
+    envSys.update(dt, elapsed, dragonRoot.position);
+  }
+  mapManager.update(dt, elapsed, camera.position);
+  decals.update(dt, elapsed);
+  updateAmbientAudio();
+
+  hudTickTimer += dt;
+  if (hudTickTimer >= 0.12) {
+    hudTickTimer = 0;
+    if (hudLocationEl) {
+      hudLocationEl.textContent = mapManager.getLocationName(
+        dragonRoot.position.x,
+        dragonRoot.position.z,
+        dragonRoot.position.y
+      );
+    }
+    if (hudSpeedEl) {
+      hudSpeedEl.textContent = `${Math.round(flight.speed * 3.6)} km/s`;
+    }
+    if (hudAltEl) {
+      hudAltEl.textContent = `${Math.max(0, Math.round(dragonRoot.position.y))} m`;
+    }
+    if (hudModeEl) {
+      if (flight.isGrounded) {
+        hudModeEl.textContent = flight.isSliding ? 'Kayma' : 'Yerde';
+      } else {
+        hudModeEl.textContent = flight.hoverMode ? 'Süzülme (Hover)' : 'Uçuş';
+      }
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();

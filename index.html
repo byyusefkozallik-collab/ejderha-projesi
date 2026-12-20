@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>İstanbul Boğazı — 3D Ejderha Uçuş ve Savaş Simülasyonu</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Üst Minimalist HUD -->
+  <header id="hud-top">
+    <div class="hud-pill hud-location-pill">
+      <span id="hud-location">İstanbul Boğazı</span>
+    </div>
+
+    <div class="hud-pill hud-telemetry">
+      <span id="hud-speed">130 km/s</span>
+      <span class="hud-sep">•</span>
+      <span id="hud-alt">76 m</span>
+      <span class="hud-sep">•</span>
+      <span id="hud-mode">Uçuş</span>
+    </div>
+
+    <!-- Sağ Üst: Dünya Ayarları Açılır Menüsü + ESC -->
+    <div class="hud-right-wrap">
+      <div class="hud-pill hud-env-pill">
+        <span id="hud-time">Gün Batımı</span>
+        <span class="hud-sep">•</span>
+        <span id="hud-weather">Güneşli</span>
+        <span class="hud-sep">•</span>
+        <span id="hud-mute">🔊 Ses</span>
+        <button id="btn-world-menu" class="hud-mini-btn" type="button" title="Dünya Ayarları">Dünya Ayarları ▾</button>
+        <button id="btn-pause" class="hud-mini-btn" type="button" title="Duraklat (ESC)">ESC</button>
+      </div>
+
+      <div id="world-settings-menu" class="world-dropdown" aria-label="Dünya Ayarları">
+        <div class="world-dropdown-title">Dünya Ayarları</div>
+        <button id="btn-world-time" class="world-option-btn" type="button">
+          <span>Zaman (T)</span>
+          <strong id="val-world-time">Gün Batımı</strong>
+        </button>
+        <button id="btn-world-weather" class="world-option-btn" type="button">
+          <span>Hava (H)</span>
+          <strong id="val-world-weather">Güneşli</strong>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Merkezi Dinamik Nişangâh (Crosshair) -->
+  <div id="crosshair" aria-hidden="true">
+    <span class="ch-tick ch-top"></span>
+    <span class="ch-tick ch-right"></span>
+    <span class="ch-tick ch-bottom"></span>
+    <span class="ch-tick ch-left"></span>
+    <span class="ch-dot"></span>
+  </div>
+
+  <!-- Ejderha Yanı Dinamik Şarj / Durum Barı -->
+  <div id="dragon-charge-bar" aria-live="polite">
+    <div class="charge-header">
+      <span id="charge-label">ŞARJ</span>
+      <span id="charge-mult">0%</span>
+    </div>
+    <div class="charge-track">
+      <div id="charge-fill"></div>
+      <div id="charge-threshold"></div>
+    </div>
+  </div>
+
+  <!-- Alt Yetenek Slotları -->
+  <div id="ability-bar">
+    <button id="slot-1" class="ability-slot active" type="button">
+      <span class="ability-key">1</span>
+      <span class="ability-icon">🔥</span>
+      <span class="ability-name">Ateş Topu</span>
+      <div id="slot-1-cd-bar" class="slot-cd-bar">
+        <div id="slot-1-cd-fill" class="slot-cd-fill"></div>
+      </div>
+    </button>
+
+    <button id="slot-2" class="ability-slot" type="button">
+      <span class="ability-key">2</span>
+      <span class="ability-icon">🐉</span>
+      <span class="ability-name">Alev Nefesi</span>
+    </button>
+  </div>
+
+  <!-- ESC DURAKLATMA MENÜSÜ (3 Alt Ekran: Ana / Ejderha Vitrini / Ayarlar) -->
+  <div id="pause-overlay" role="dialog" aria-modal="true">
+    <div class="pause-panel">
+      <!-- 1) ANA DURAKLATMA EKRANI (Sol Notlar | Orta 3 Buton | Sağ Notlar) -->
+      <div id="pause-view-main" class="pause-view active">
+        <div class="pause-main-grid">
+          <aside class="pause-info-col">
+            <div class="section-label">Uçuş &amp; Hareket</div>
+            <div class="info-list">
+              <div class="info-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Yön &amp; Yunuslama</span></div>
+              <div class="info-row"><kbd>Shift</kbd><span>Hızlan / Yüksel (Hover)</span></div>
+              <div class="info-row"><kbd>Ctrl</kbd><span>Alçal (Hover Modu)</span></div>
+              <div class="info-row"><kbd>Space</kbd><span>Kanat Çırp / Anında Kalkış</span></div>
+              <div class="info-row"><kbd>G</kbd><span>Süzülme (Hover) Aç/Kapa</span></div>
+              <div class="info-row"><kbd>C</kbd><span>Yakın Mesafe İniş</span></div>
+            </div>
+            <p class="info-note">Hızlı inişlerde ejderha yüzeyde kayar; Space ile anında tekrar havalanabilirsin.</p>
+          </aside>
+
+          <div class="pause-center-col">
+            <div class="pause-brand">
+              <h1>DURAKLATILDI</h1>
+              <p>İstanbul Boğazı Simülasyonu</p>
+            </div>
+            <div class="pause-menu-stack">
+              <button id="btn-resume" class="menu-btn menu-btn-primary" type="button">Devam Et</button>
+              <button id="btn-open-dragons" class="menu-btn" type="button">Ejderha Değiştir</button>
+              <button id="btn-open-maps" class="pause-btn" type="button">Haritalar</button>
+              <button id="btn-open-settings" class="menu-btn" type="button">Ayarlar</button>
+            </div>
+          </div>
+
+          <aside class="pause-info-col">
+            <div class="section-label">Savaş, Nişan &amp; Ortam</div>
+            <div class="info-list">
+              <div class="info-row"><kbd>1</kbd> / <kbd>2</kbd><span>Yetenek Slotunu Seç</span></div>
+              <div class="info-row"><kbd>F</kbd><span>Yetenek Kullan / Şarj Et</span></div>
+              <div class="info-row"><kbd>Sağ Tık</kbd><span>Nişan (Aim) Modu</span></div>
+              <div class="info-row"><kbd>Fare</kbd><span>Serbest Kamera &amp; Zoom</span></div>
+              <div class="info-row"><kbd>T</kbd> / <kbd>H</kbd><span>Zaman &amp; Hava Değiştir</span></div>
+              <div class="info-row"><kbd>M</kbd><span>Sesi Aç / Kapat</span></div>
+            </div>
+            <p class="info-note">Nişan modunda kamera kafaya yaklaşır; boyun ve atışlar nişangâha hizalanır.</p>
+          </aside>
+        </div>
+      </div>
+
+      <!-- 2) EJDERHA DEĞİŞTİRME EKRANI -->
+      <div id="pause-view-dragons" class="pause-view">
+        <div class="subview-header">
+          <button id="btn-back-from-dragons" class="back-btn" type="button">← Geri</button>
+          <div class="subview-title">
+            <h2>Ejderha Seçimi</h2>
+            <p>Seçtiğin ejderha ile doğrudan uçuşa dönersin</p>
+          </div>
+          <div class="subview-spacer"></div>
+        </div>
+        <div id="dragon-showcase-grid" class="dragon-showcase-grid"></div>
+      </div>
+      <div id="pause-view-maps" class="pause-view">
+  <div class="pause-header">
+    <h2>Harita Seçimi</h2>
+    <button id="btn-back-from-maps" class="pause-back-btn" type="button">← Geri</button>
+  </div>
+  <div id="map-selection-grid" class="map-selection-grid"></div>
+</div>
+
+      <!-- 3) AYARLAR EKRANI (Alt Başlıklar: Oyun / Kontroller) -->
+      <div id="pause-view-settings" class="pause-view">
+        <div class="subview-header">
+          <button id="btn-back-from-settings" class="back-btn" type="button">← Geri</button>
+          <div class="subview-title">
+            <h2>Ayarlar</h2>
+            <p>Oyun, nişan ve kamera tercihleri</p>
+          </div>
+          <div class="subview-spacer"></div>
+        </div>
+
+        <div class="settings-tabs" role="tablist">
+          <button id="tab-settings-game" class="settings-tab active" type="button" role="tab" aria-selected="true">Oyun</button>
+          <button id="tab-settings-controls" class="settings-tab settings-tab-placeholder" type="button" role="tab" aria-selected="false">Kontroller</button>
+        </div>
+
+        <div id="settings-panel-game" class="settings-grid">
+          <button id="btn-crosshair" class="setting-card-btn" type="button">
+            <span class="setting-kicker">Nişangâh (Crosshair)</span>
+            <strong id="val-crosshair">Açık</strong>
+          </button>
+          <button id="btn-aim-mode" class="setting-card-btn" type="button">
+            <span class="setting-kicker">Sağ Tık Nişan Kullanımı</span>
+            <strong id="val-aim-mode">Basılı Tut</strong>
+          </button>
+          <button id="btn-pointer-lock" class="setting-card-btn" type="button">
+            <span class="setting-kicker">Fare Kontrolü</span>
+            <strong id="val-pointer-lock">FPS Kilidi (Tıkla &amp; Gizle)</strong>
+          </button>
+          <button id="btn-mute" class="setting-card-btn" type="button">
+            <span class="setting-kicker">Ses (M)</span>
+            <strong id="val-mute">Açık</strong>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+  <div id="map-transition-overlay"></div>
+</body>
+</html>

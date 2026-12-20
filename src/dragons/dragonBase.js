@@ -1,0 +1,1551 @@
+import * as THREE from 'three';
+import { envState } from '../core/environment.js';
+import { audio, playWingFlap } from '../core/audio.js';
+
+export const AIM_LIMITS = {
+  maxYaw: THREE.MathUtils.degToRad(80),       // Sağ / Sol ±80°
+  maxPitchUp: THREE.MathUtils.degToRad(52),   // Yukarı +52° (sırt dikenlerine girmeden doğal sınır)
+  maxPitchDown: THREE.MathUtils.degToRad(-78) // Aşağı -78° (dalışsız yer tarama)
+};
+
+export const HOVER_FORWARD_SPEED = 28.0; // m/sn (~101 km/s)
+export const MAX_EXTERNAL_SPEED = 30.0;  // Harita dışına savrulmayı engelleyen dış hız tavanı
+
+const NECK_AIM_WEIGHTS = [0.22, 0.26, 0.24];
+const HEAD_AIM_WEIGHT = 0.28;
+
+const scaleTexCache = new Map();
+
+/**
+ * Her ejderha kendi renk paletini vererek prosedürel pul dokusu (diffuse, bump, roughness) üretir.
+ */
+export function createDragonScaleTextures(cacheKey, palette) {
+  if (scaleTexCache.has(cacheKey)) {
+    return scaleTexCache.get(cacheKey);
+  }
+
+  const size = 256;
+  const dC = document.createElement('canvas');
+  const bC = document.createElement('canvas');
+  const rC = document.createElement('canvas');
+  dC.width = bC.width = rC.width = size;
+  dC.height = bC.height = rC.height = size;
+  const dCtx = dC.getContext('2d');
+  const bCtx = bC.getContext('2d');
+  const rCtx = rC.getContext('2d');
+
+  dCtx.fillStyle = palette.bg || '#333333';
+  dCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#1e1e1e';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = palette.roughBg || '#888888';
+  rCtx.fillRect(0, 0, size, size);
+
+  const rows = 14, cols = 12;
+  const sy = size / rows, sx = size / cols;
+  for (let r = -1; r <= rows; r++) {
+    for (let c = -1; c <= cols; c++) {
+      const cx = c * sx + (r % 2) * (sx * 0.5);
+      const cy = r * sy;
+      const g = dCtx.createRadialGradient(cx, cy - 3, 2, cx, cy, sx * 0.72);
+      g.addColorStop(0, palette.scaleCenter);
+      g.addColorStop(0.72, palette.scaleMid);
+      g.addColorStop(1, palette.scaleEdge);
+
+      dCtx.fillStyle = g;
+      dCtx.beginPath();
+      dCtx.arc(cx, cy, sx * 0.62, 0, Math.PI * 2);
+      dCtx.fill();
+
+      const bg = bCtx.createRadialGradient(cx, cy - 2, 1, cx, cy, sx * 0.65);
+      bg.addColorStop(0, '#ffffff');
+      bg.addColorStop(0.85, '#707070');
+      bg.addColorStop(1, '#101010');
+      bCtx.fillStyle = bg;
+      bCtx.beginPath();
+      bCtx.arc(cx, cy, sx * 0.6, 0, Math.PI * 2);
+      bCtx.fill();
+
+      rCtx.fillStyle = palette.roughScale || '#484848';
+      rCtx.beginPath();
+      rCtx.arc(cx, cy, sx * 0.45, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+  }
+
+  const diffuse = new THREE.CanvasTexture(dC);
+  const bump = new THREE.CanvasTexture(bC);
+  const roughness = new THREE.CanvasTexture(rC);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
+  [diffuse, bump, roughness].forEach((t) => {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 3);
+  });
+
+  const result = { diffuse, bump, roughness };
+  scaleTexCache.set(cacheKey, result);
+  return result;
+}
+
+function createWingMembraneMaterial(sunDirVec, themeObj) {
+  const uniforms = {
+    uSunDir: { value: sunDirVec.clone() },
+    uBaseColor: { value: new THREE.Color(themeObj.wingBase) },
+    uSubsurfaceColor: { value: new THREE.Color(themeObj.wingSubsurface) },
+    uGlowBoost: { value: themeObj.wingGlowBoost || 0.0 },
+    uVeinIntensity: { value: themeObj.wingVeinIntensity || 0.0 },
+    uOpacity: { value: themeObj.wingOpacity !== undefined ? themeObj.wingOpacity : 0.88 }
+  };
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    transparent: true,
+    uniforms,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uSunDir;
+      uniform vec3 uBaseColor;
+      uniform vec3 uSubsurfaceColor;
+      uniform float uGlowBoost;
+      uniform float uVeinIntensity;
+      uniform float uOpacity;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vLocalPos;
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uSunDir);
+        float diff = abs(dot(N, L)) * 0.55 + 0.35;
+        float backlit = pow(max(dot(V, -L), 0.0), 2.5);
+        float rim = pow(1.0 - abs(dot(N, V)), 2.2);
+
+        float veinWave = abs(sin(vLocalPos.x * 2.8 + sin(vLocalPos.z * 2.1) * 1.4));
+        float vein = pow(1.0 - clamp(veinWave, 0.0, 1.0), 7.0) * uVeinIntensity;
+
+        vec3 col = uBaseColor * diff
+          + uSubsurfaceColor * (backlit * 0.85 + rim * (0.42 + uGlowBoost) + uGlowBoost * 0.55 + vein * 1.35);
+        gl_FragColor = vec4(col, uOpacity);
+      }
+    `
+  });
+  return { mat, uniforms };
+}
+
+function buildDragonRig(mats) {
+  const model = new THREE.Group();
+
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(1.18, 16, 12), mats.coreMat);
+  chest.scale.set(0.86, 0.92, 1.72);
+  chest.position.set(0, 0.12, 0.72);
+  model.add(chest);
+
+  const chestPlate = new THREE.Mesh(new THREE.SphereGeometry(0.92, 12, 10), mats.chestPlateMat);
+  chestPlate.scale.set(0.76, 0.55, 1.58);
+  chestPlate.position.set(0, -0.34, 0.78);
+  model.add(chestPlate);
+
+  const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 1), mats.chestCoreMat);
+  chestCore.scale.set(0.95, 0.72, 1.35);
+  chestCore.position.set(0, -0.18, 1.88);
+  model.add(chestCore);
+
+  const chestMagmaRing1 = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.08, 8, 18), mats.gapMat);
+  chestMagmaRing1.position.set(0, 0.08, 1.45);
+  model.add(chestMagmaRing1);
+  const chestMagmaRing2 = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.07, 8, 18), mats.gapMat);
+  chestMagmaRing2.position.set(0, 0.06, 0.65);
+  model.add(chestMagmaRing2);
+
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.96, 2.35, 12), mats.scaleMat);
+  waist.rotation.x = Math.PI / 2;
+  waist.position.set(0, 0.04, -1.18);
+  model.add(waist);
+
+  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.84, 12, 10), mats.scaleMat);
+  pelvis.scale.set(0.86, 0.84, 1.25);
+  pelvis.position.set(0, 0.02, -2.55);
+  model.add(pelvis);
+
+  for (let i = 0; i < 6; i++) {
+    const sp = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.65 - i * 0.04, 5), mats.metalMat);
+    sp.position.set(0, 0.96 - i * 0.04, 1.65 - i * 0.78);
+    sp.rotation.x = -0.35;
+    model.add(sp);
+  }
+
+  const neckSegments = [];
+  let neckParent = model;
+  const neckLengths = [1.25, 1.15, 0.95];
+  const neckRadii = [0.62, 0.48, 0.38];
+  for (let i = 0; i < 3; i++) {
+    const pivot = new THREE.Group();
+    pivot.rotation.order = 'YXZ';
+    pivot.position.set(0, i === 0 ? 0.35 : 0.08, i === 0 ? 2.25 : neckLengths[i - 1]);
+    const seg = new THREE.Mesh(
+      new THREE.CylinderGeometry(neckRadii[i] * 0.86, neckRadii[i], neckLengths[i], 10),
+      mats.coreMat
+    );
+    seg.rotation.x = Math.PI / 2;
+    seg.position.z = neckLengths[i] * 0.5;
+    pivot.add(seg);
+
+    const gapRing = new THREE.Mesh(new THREE.TorusGeometry(neckRadii[i] * 0.92, 0.065, 7, 14), mats.gapMat);
+    gapRing.position.z = 0.08;
+    pivot.add(gapRing);
+
+    const nSpike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.45, 5), mats.metalMat);
+    nSpike.position.set(0, neckRadii[i] + 0.14, neckLengths[i] * 0.5);
+    nSpike.rotation.x = -0.45;
+    pivot.add(nSpike);
+
+    neckParent.add(pivot);
+    neckSegments.push(pivot);
+    neckParent = pivot;
+  }
+
+  const headGroup = new THREE.Group();
+  headGroup.rotation.order = 'YXZ';
+  headGroup.position.set(0, 0.08, neckLengths[2]);
+  neckParent.add(headGroup);
+
+  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.68, 1.18), mats.coreMat);
+  skull.position.set(0, 0.1, 0.45);
+  headGroup.add(skull);
+
+  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.44, 1.28), mats.coreMat);
+  snout.position.set(0, 0.04, 1.48);
+  headGroup.add(snout);
+
+  const jawPivot = new THREE.Group();
+  jawPivot.position.set(0, -0.18, 0.72);
+  const lowerJaw = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.24, 1.32), mats.coreMat);
+  lowerJaw.position.set(0, -0.04, 0.68);
+  jawPivot.add(lowerJaw);
+  headGroup.add(jawPivot);
+
+  [-1, 1].forEach((sideSign) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), mats.eyeMat);
+    eye.position.set(sideSign * 0.44, 0.2, 0.85);
+    headGroup.add(eye);
+
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.14, 1.65, 6), mats.hornMat);
+    horn.position.set(sideSign * 0.36, 0.56, -0.12);
+    horn.rotation.x = -1.18;
+    horn.rotation.z = sideSign * -0.22;
+    headGroup.add(horn);
+
+    const cheekHorn = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.82, 5), mats.metalMat);
+    cheekHorn.position.set(sideSign * 0.48, 0.06, 0.12);
+    cheekHorn.rotation.x = -1.35;
+    cheekHorn.rotation.z = sideSign * -0.45;
+    headGroup.add(cheekHorn);
+  });
+
+  const tailRoot = new THREE.Group();
+  tailRoot.position.set(0, 0, -3.1);
+  model.add(tailRoot);
+
+  const tailSegments = [];
+  let tailParent = tailRoot;
+  for (let i = 0; i < 12; i++) {
+    const pivot = new THREE.Group();
+    pivot.position.set(0, 0, i === 0 ? 0 : -1.02);
+    const rTop = Math.max(0.09, 0.62 - i * 0.045);
+    const rBot = Math.max(0.07, 0.56 - i * 0.044);
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, 1.08, 8), mats.scaleMat);
+    seg.rotation.x = Math.PI / 2;
+    seg.position.z = -0.52;
+    pivot.add(seg);
+
+    if (i < 10) {
+      const tSp = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.38 - i * 0.025, 4), mats.metalMat);
+      tSp.position.set(0, rTop + 0.12, -0.5);
+      tSp.rotation.x = -0.35;
+      pivot.add(tSp);
+    } else if (i === 11) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.55, 4), mats.metalMat);
+      fin.rotation.x = -Math.PI / 2;
+      fin.scale.set(1.3, 1.0, 0.18);
+      fin.position.z = -1.15;
+      pivot.add(fin);
+    }
+
+    tailParent.add(pivot);
+    tailSegments.push(pivot);
+    tailParent = pivot;
+  }
+
+  const wingCrystalGroups = [];
+
+  function buildWingPart(sideSign) {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideSign * 0.92, 0.56, 1.05);
+
+    const innerBone = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 4.6, 8), mats.scaleMat);
+    innerBone.rotation.z = sideSign * -Math.PI / 2;
+    innerBone.position.set(sideSign * 2.25, 0.15, 0.15);
+    pivot.add(innerBone);
+
+    const innerShape = new THREE.BufferGeometry();
+    const iv = new Float32Array([
+      0, 0, 0.2,
+      sideSign * 4.5, 0.15, 0.25,
+      sideSign * 4.2, -0.25, -3.5,
+      0, 0, 0.2,
+      sideSign * 4.2, -0.25, -3.5,
+      0, -0.15, -3.0
+    ]);
+    innerShape.setAttribute('position', new THREE.BufferAttribute(iv, 3));
+    innerShape.computeVertexNormals();
+    pivot.add(new THREE.Mesh(innerShape, mats.wingMat));
+
+    const outer = new THREE.Group();
+    outer.position.set(sideSign * 4.45, 0.15, 0.2);
+    pivot.add(outer);
+
+    const clawThumb = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.72, 5), mats.hornMat);
+    clawThumb.rotation.x = Math.PI * 0.42;
+    clawThumb.position.set(0, 0.1, 0.35);
+    outer.add(clawThumb);
+
+    const outerBone = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.17, 6.4, 8), mats.scaleMat);
+    outerBone.rotation.z = sideSign * -Math.PI / 2;
+    outerBone.rotation.y = sideSign * -0.14;
+    outerBone.position.set(sideSign * 3.15, 0, -0.35);
+    outer.add(outerBone);
+
+    [[-0.25, -4.4], [-0.55, -3.9], [-0.85, -3.1]].forEach(([ang, len], idx) => {
+      const finger = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, Math.abs(len), 6), mats.hornMat);
+      finger.rotation.x = Math.PI / 2;
+      finger.rotation.z = sideSign * ang;
+      finger.position.set(sideSign * (1.2 + idx * 1.4), -0.15, len * 0.48);
+      outer.add(finger);
+    });
+
+    const crystalGrp = new THREE.Group();
+    crystalGrp.visible = false;
+    const cSpecs = [
+      { pos: [sideSign * 5.6, 0.1, -0.5], rot: [0.1, 0, sideSign * -1.3], r: 0.18, h: 1.5 },
+      { pos: [sideSign * 6.2, 0.05, -0.8], rot: [-0.25, 0, sideSign * -1.52], r: 0.15, h: 1.85 },
+      { pos: [sideSign * 4.2, -0.1, -1.6], rot: [-0.6, 0, sideSign * -1.1], r: 0.14, h: 1.25 }
+    ];
+    cSpecs.forEach((cs) => {
+      const crystal = new THREE.Mesh(new THREE.ConeGeometry(cs.r, cs.h, 5), mats.crystalMat);
+      crystal.position.set(cs.pos[0], cs.pos[1], cs.pos[2]);
+      crystal.rotation.set(cs.rot[0], cs.rot[1], cs.rot[2]);
+      crystalGrp.add(crystal);
+    });
+    outer.add(crystalGrp);
+    wingCrystalGroups.push(crystalGrp);
+
+    const outerShape = new THREE.BufferGeometry();
+    const ov = new Float32Array([
+      0, 0, 0.05,
+      sideSign * 6.3, 0, -0.75,
+      sideSign * 4.4, -0.35, -3.7,
+      0, 0, 0.05,
+      sideSign * 4.4, -0.35, -3.7,
+      sideSign * -0.25, -0.4, -3.7
+    ]);
+    outerShape.setAttribute('position', new THREE.BufferAttribute(ov, 3));
+    outerShape.computeVertexNormals();
+    outer.add(new THREE.Mesh(outerShape, mats.wingMat));
+
+    const tip = new THREE.Object3D();
+    tip.position.set(sideSign * 6.3, 0, -0.75);
+    outer.add(tip);
+
+    model.add(pivot);
+    return { pivot, outer, tip };
+  }
+
+  const leftWingObj = buildWingPart(-1);
+  const rightWingObj = buildWingPart(1);
+
+  function buildLegPart(xPos, zPos) {
+    const leg = new THREE.Group();
+    leg.position.set(xPos, -0.45, zPos);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.15, 7), mats.scaleMat);
+    thigh.position.y = -0.52;
+    leg.add(thigh);
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 1.05, 7), mats.scaleMat);
+    shin.position.set(0, -1.45, 0.16);
+    shin.rotation.x = -0.25;
+    leg.add(shin);
+    [-0.16, 0, 0.16].forEach((cx) => {
+      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.42, 4), mats.hornMat);
+      claw.position.set(cx, -1.96, 0.45);
+      claw.rotation.x = Math.PI * 0.44;
+      leg.add(claw);
+    });
+    model.add(leg);
+    return leg;
+  }
+
+  const frontLeftLeg = buildLegPart(-0.82, 1.25);
+  const frontRightLeg = buildLegPart(0.82, 1.25);
+  const backLeftLeg = buildLegPart(-0.88, -2.25);
+  const backRightLeg = buildLegPart(0.88, -2.25);
+
+  return {
+    model,
+    chestCore,
+    neckSegments,
+    headGroup,
+    jawPivot,
+    tailRoot,
+    tailSegments,
+    wingCrystalGroups,
+    leftWingPivot: leftWingObj.pivot,
+    rightWingPivot: rightWingObj.pivot,
+    leftWingOuter: leftWingObj.outer,
+    rightWingOuter: rightWingObj.outer,
+    leftWingTip: leftWingObj.tip,
+    rightWingTip: rightWingObj.tip,
+    frontLeftLeg,
+    frontRightLeg,
+    backLeftLeg,
+    backRightLeg
+  };
+}
+
+export function createDragonSystem(scene, mapManager, decals) {
+  const defaultPalette = {
+    bg: '#4e0c12',
+    scaleCenter: '#aa1e28',
+    scaleMid: '#620e15',
+    scaleEdge: '#d4a342',
+    roughBg: '#999999',
+    roughScale: '#505050'
+  };
+  const initTex = createDragonScaleTextures('default-init', defaultPalette);
+
+  const dragonScaleMat = new THREE.MeshStandardMaterial({
+    map: initTex.diffuse,
+    bumpMap: initTex.bump,
+    bumpScale: 0.25,
+    roughnessMap: initTex.roughness,
+    roughness: 0.52,
+    metalness: 0.24
+  });
+  const dragonCoreMat = dragonScaleMat.clone();
+  dragonCoreMat.emissive = new THREE.Color(0x000000);
+  dragonCoreMat.emissiveIntensity = 0.0;
+
+  const dragonGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xdca540,
+    roughness: 0.34,
+    metalness: 0.72
+  });
+  const dragonChestPlateMat = dragonGoldMat.clone();
+  dragonChestPlateMat.emissive = new THREE.Color(0x000000);
+  dragonChestPlateMat.emissiveIntensity = 0.0;
+
+  const chestCoreMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: new THREE.Color(0x38bdf8),
+    emissiveIntensity: 0.0,
+    roughness: 0.2,
+    metalness: 0.15
+  });
+
+  const magmaGapMat = new THREE.MeshStandardMaterial({
+    color: 0x450a0a,
+    emissive: new THREE.Color(0xff4500),
+    emissiveIntensity: 0.0,
+    roughness: 0.35
+  });
+
+  const dragonHornMat = new THREE.MeshStandardMaterial({
+    color: 0x261714,
+    roughness: 0.45,
+    metalness: 0.22
+  });
+  const dragonEyeMat = new THREE.MeshBasicMaterial({ color: 0xffb300 });
+
+  const wingCrystalMat = new THREE.MeshStandardMaterial({
+    color: 0xbfefff,
+    emissive: new THREE.Color(0x38bdf8),
+    emissiveIntensity: 0.35,
+    roughness: 0.16,
+    metalness: 0.18,
+    transparent: true,
+    opacity: 0.86
+  });
+
+  const { mat: wingMembraneMat, uniforms: wingMembraneUniforms } = createWingMembraneMaterial(
+    envState.sunDir,
+    { wingBase: 0x6d1219, wingSubsurface: 0xff6b22, wingGlowBoost: 0.0, wingVeinIntensity: 0.0 }
+  );
+
+  const dragonRoot = new THREE.Group();
+  const spawn = mapManager.getSpawnPoint();
+  dragonRoot.position.set(spawn.x, spawn.y, spawn.z);
+  scene.add(dragonRoot);
+
+  const rig = buildDragonRig({
+    scaleMat: dragonScaleMat,
+    coreMat: dragonCoreMat,
+    metalMat: dragonGoldMat,
+    chestPlateMat: dragonChestPlateMat,
+    chestCoreMat,
+    gapMat: magmaGapMat,
+    hornMat: dragonHornMat,
+    eyeMat: dragonEyeMat,
+    crystalMat: wingCrystalMat,
+    wingMat: wingMembraneMat
+  });
+  dragonRoot.add(rig.model);
+
+  const extraGroup = new THREE.Group();
+  rig.model.add(extraGroup);
+
+  const mouthAnchor = new THREE.Object3D();
+  mouthAnchor.position.set(0, -0.05, 1.98);
+  rig.headGroup.add(mouthAnchor);
+
+  const mouthChargeCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff0a8 });
+  const mouthChargeAuraMat = new THREE.MeshBasicMaterial({
+    color: 0xff5a00,
+    transparent: true,
+    opacity: 0.65,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const mouthChargeCore = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 12), mouthChargeCoreMat);
+  const mouthChargeAura = new THREE.Mesh(new THREE.SphereGeometry(0.56, 12, 12), mouthChargeAuraMat);
+  mouthChargeCore.add(mouthChargeAura);
+  mouthChargeCore.visible = false;
+  mouthAnchor.add(mouthChargeCore);
+
+  const mouthLight = new THREE.PointLight(0xff7216, 0, 48, 1.6);
+  mouthAnchor.add(mouthLight);
+
+  // Dış rüzgar kuvveti (externalVelocity) etkisindeyken okunabilirlik için beyaz hava çizgileri
+  const windStreakGroup = new THREE.Group();
+  windStreakGroup.visible = false;
+  dragonRoot.add(windStreakGroup);
+  const windStreaks = [];
+  const streakGeo = new THREE.BoxGeometry(0.06, 0.06, 4.2);
+  for (let i = 0; i < 10; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(streakGeo, mat);
+    const angle = (i / 10) * Math.PI * 2;
+    const rad = 2.6 + (i % 3) * 1.15;
+    mesh.position.set(Math.cos(angle) * rad, Math.sin(angle) * (rad * 0.55), (Math.random() - 0.5) * 6.0);
+    windStreakGroup.add(mesh);
+    windStreaks.push({ mesh, mat, baseAngle: angle, rad, offset: Math.random() * 6.0 });
+  }
+
+  function createWingTrail() {
+    const maxPts = 32;
+    const positions = new Float32Array(maxPts * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({ color: 0xffe4c4, transparent: true, opacity: 0.45 });
+    const line = new THREE.Line(geo, mat);
+    line.frustumCulled = false;
+    scene.add(line);
+    return { line, geo, positions, maxPts, initialized: false };
+  }
+  const leftTrail = createWingTrail();
+  const rightTrail = createWingTrail();
+
+  const flight = {
+    mode: 'airborne',
+    isGrounded: false,
+    hoverMode: false,
+    hoverBlend: 0.0,
+    hoverForwardSpeed: HOVER_FORWARD_SPEED,
+    baseCruiseSpeed: 38.0,
+    speedOverride: null, // Rüzgar 2 dalış kalkanı aktifken asimetrik hızı doğrudan besler
+    isSliding: false,
+    slideSpeed: 0.0,
+    takeoffGrace: 0.0,
+    yaw: spawn.yaw !== undefined ? spawn.yaw : Math.PI,
+    pitch: 0.0,
+    roll: 0.0,
+    yawRate: 0.0,
+    speed: 36.0,
+    vel: new THREE.Vector3(0, 0, -36),
+    externalVelocity: new THREE.Vector3(), // Ortak dış kuvvet vektörü (v_toplam = v_oyuncu + v_dış)
+    flare: {
+      active: false,
+      timer: 0.0,
+      duration: 0.65,
+      startSpeed: 0.0,
+      dir: new THREE.Vector3(0, 0, -1)
+    },
+    wingPhase: 0.0,
+    flapCooldown: 0.0,
+    flapBoost: 0.0,
+    stepTimer: 0.0,
+    slideTrackTimer: 0.0
+  };
+
+  // Nişan (Aim) modu için ortak durum
+  const aimState = {
+    active: false,
+    blend: 0.0,
+    targetYaw: 0.0,
+    targetPitch: 0.0,
+    currentYaw: 0.0,
+    currentPitch: 0.0,
+    targetWorldPoint: new THREE.Vector3(),
+    hasTargetPoint: false
+  };
+
+  const visualState = {
+    chestEmissive: 0.0,
+    chestEmissiveColor: null,
+    bodyGlowIntensity: 0.0,
+    bodyGlowColor: null,
+    wingFoldAmount: 0.0,
+    wingBurstBounce: 0.0,
+    wingFlareAmount: 0.0,
+    neckTuckAmount: 0.0,
+    tailCurlAmount: 0.0,
+    jawOpenTarget: 0.0,
+    spitAnimTimer: 0.0,
+    speedMultiplier: 1.0,
+    smokeFormActive: false,
+    cameraFx: {
+      fovBoost: 0.0,
+      shakeIntensity: 0.0
+    }
+  };
+
+  let activeTheme = null;
+  let activeDragonId = 'fire';
+
+  function resetVisualState() {
+    visualState.chestEmissive = 0.0;
+    visualState.chestEmissiveColor = null;
+    visualState.bodyGlowIntensity = 0.0;
+    visualState.bodyGlowColor = null;
+    visualState.wingFoldAmount = 0.0;
+    visualState.wingBurstBounce = 0.0;
+    visualState.wingFlareAmount = 0.0;
+    visualState.neckTuckAmount = 0.0;
+    visualState.tailCurlAmount = 0.0;
+    visualState.jawOpenTarget = 0.0;
+    visualState.spitAnimTimer = 0.0;
+    visualState.speedMultiplier = 1.0;
+    visualState.smokeFormActive = false;
+    visualState.cameraFx.fovBoost = 0.0;
+    visualState.cameraFx.shakeIntensity = 0.0;
+    flight.speedOverride = null;
+    flight.flare.active = false;
+  }
+
+  function applyTheme(dragonId, theme) {
+    if (!theme) return;
+    activeDragonId = dragonId;
+    activeTheme = theme;
+    resetVisualState();
+
+    const scaleTex = createDragonScaleTextures(dragonId, theme.scalePalette);
+
+    [dragonScaleMat, dragonCoreMat].forEach((m) => {
+      m.map = scaleTex.diffuse;
+      m.bumpMap = scaleTex.bump;
+      m.roughnessMap = scaleTex.roughness;
+      m.metalness = theme.metalness !== undefined ? theme.metalness : 0.26;
+      m.roughness = theme.roughness !== undefined ? theme.roughness : 0.5;
+      m.needsUpdate = true;
+    });
+
+    dragonGoldMat.color.setHex(theme.metalColor);
+    dragonChestPlateMat.color.setHex(theme.metalColor);
+    dragonHornMat.color.setHex(theme.hornColor);
+    dragonEyeMat.color.setHex(theme.eyeColor);
+    magmaGapMat.color.setHex(theme.gapBaseColor);
+
+    rig.chestCore.visible = !!theme.hasChestCore;
+    if (theme.chestCoreColor !== undefined) {
+      chestCoreMat.color.setHex(theme.chestCoreColor);
+      chestCoreMat.emissive.setHex(theme.chestCoreColor);
+    }
+
+    rig.wingCrystalGroups.forEach((grp) => {
+      grp.visible = !!theme.hasWingCrystals;
+    });
+    if (theme.wingCrystalColor !== undefined) {
+      wingCrystalMat.color.setHex(theme.wingCrystalColor);
+      wingCrystalMat.emissive.setHex(theme.wingCrystalEmissive || theme.wingCrystalColor);
+    }
+
+    if (theme.silhouetteScale) {
+      rig.model.scale.set(theme.silhouetteScale.x, theme.silhouetteScale.y, theme.silhouetteScale.z);
+    } else {
+      rig.model.scale.set(1, 1, 1);
+    }
+
+    if (theme.wingScale) {
+      rig.leftWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+      rig.rightWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+    } else {
+      rig.leftWingPivot.scale.set(1, 1, 1);
+      rig.rightWingPivot.scale.set(1, 1, 1);
+    }
+
+    if (theme.tailScale) {
+      rig.tailRoot.scale.set(theme.tailScale.x, theme.tailScale.y, theme.tailScale.z);
+    } else {
+      rig.tailRoot.scale.set(1, 1, 1);
+    }
+
+    wingMembraneUniforms.uBaseColor.value.setHex(theme.wingBase);
+    wingMembraneUniforms.uSubsurfaceColor.value.setHex(theme.wingSubsurface);
+    wingMembraneUniforms.uGlowBoost.value = theme.wingGlowBoost || 0.0;
+    wingMembraneUniforms.uVeinIntensity.value = theme.wingVeinIntensity || 0.0;
+    wingMembraneUniforms.uOpacity.value = theme.wingOpacity !== undefined ? theme.wingOpacity : 0.88;
+
+    leftTrail.line.material.color.setHex(theme.trailColor);
+    rightTrail.line.material.color.setHex(theme.trailColor);
+
+    mouthChargeCoreMat.color.setHex(theme.mouthCoreColor);
+    mouthChargeAuraMat.color.setHex(theme.mouthAuraColor);
+    mouthLight.color.setHex(theme.mouthLightColor);
+  }
+
+  // Ortak dış itme kuvveti uygulayıcısı (v_dış üst sınırla korunur)
+  function applyExternalImpulse(impulseVec) {
+    flight.externalVelocity.add(impulseVec);
+    if (flight.externalVelocity.length() > MAX_EXTERNAL_SPEED) {
+      flight.externalVelocity.setLength(MAX_EXTERNAL_SPEED);
+    }
+    if (flight.mode === 'grounded' && Math.hypot(flight.externalVelocity.x, flight.externalVelocity.z) > 6.0) {
+      flight.isSliding = true;
+      flight.slideSpeed = Math.max(flight.slideSpeed, Math.hypot(flight.externalVelocity.x, flight.externalVelocity.z));
+    }
+  }
+
+  // Rüzgar 2: Kuadratik frenleme (flare) başlat → bitince otomatik hover moduna geçer
+  function triggerWindFlare(duration = 0.65, startSpeed = null) {
+    if (flight.mode !== 'airborne') return;
+    const spd = startSpeed !== null ? startSpeed : Math.max(18.0, flight.speed);
+    flight.flare.active = true;
+    flight.flare.timer = 0.0;
+    flight.flare.duration = Math.max(0.35, duration);
+    flight.flare.startSpeed = spd;
+
+    const fwdX = Math.sin(flight.yaw) * Math.cos(flight.pitch);
+    const fwdY = Math.sin(flight.pitch);
+    const fwdZ = Math.cos(flight.yaw) * Math.cos(flight.pitch);
+    flight.flare.dir.set(fwdX, fwdY, fwdZ).normalize();
+    visualState.wingBurstBounce = 1.0;
+  }
+
+  function resetPositionToMapSpawn() {
+    const sp = mapManager.getSpawnPoint();
+    dragonRoot.position.set(sp.x, sp.y, sp.z);
+    flight.mode = 'airborne';
+    flight.isGrounded = false;
+    flight.hoverMode = false;
+    flight.hoverBlend = 0.0;
+    flight.isSliding = false;
+    flight.slideSpeed = 0.0;
+    flight.speedOverride = null;
+    flight.flare.active = false;
+    flight.externalVelocity.set(0, 0, 0);
+    flight.yaw = sp.yaw !== undefined ? sp.yaw : Math.PI;
+    flight.pitch = 0.0;
+    flight.roll = 0.0;
+    flight.speed = 36.0;
+    leftTrail.initialized = false;
+    rightTrail.initialized = false;
+  }
+
+  let showcaseRenderedKeys = new Set();
+  function renderStaticDragonShowcase(dragonDefs) {
+    const pending = dragonDefs.filter((def) => !showcaseRenderedKeys.has(def.id));
+    if (pending.length === 0) return;
+
+    try {
+      const w = 520, h = 358;
+      const pRenderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+      pRenderer.setSize(w, h, false);
+      pRenderer.setPixelRatio(1);
+      pRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      pRenderer.toneMappingExposure = 1.28;
+
+      const pCam = new THREE.PerspectiveCamera(40, w / h, 0.5, 120);
+      pCam.position.set(11.4, 7.2, 12.8);
+      pCam.lookAt(0, 0.25, -0.6);
+
+      pending.forEach((def) => {
+        const theme = def.theme;
+        const scaleTex = createDragonScaleTextures(def.id, theme.scalePalette);
+        const pScene = new THREE.Scene();
+
+        const sunDir = new THREE.Vector3(0.5, 0.7, 0.55).normalize();
+        const keyLight = new THREE.DirectionalLight(theme.previewKeyColor || 0xffe4cc, 2.8);
+        keyLight.position.set(12, 16, 14);
+        pScene.add(keyLight);
+
+        const rimLight = new THREE.DirectionalLight(theme.previewRimColor || theme.wingSubsurface, 2.3);
+        rimLight.position.set(-14, 6, -12);
+        pScene.add(rimLight);
+
+        pScene.add(new THREE.HemisphereLight(0xeef6ff, 0x1a2238, 1.15));
+
+        const sMat = new THREE.MeshStandardMaterial({
+          map: scaleTex.diffuse,
+          bumpMap: scaleTex.bump,
+          bumpScale: 0.28,
+          roughnessMap: scaleTex.roughness,
+          roughness: theme.roughness !== undefined ? theme.roughness : 0.46,
+          metalness: theme.metalness !== undefined ? theme.metalness : 0.26
+        });
+        const mMat = new THREE.MeshStandardMaterial({ color: theme.metalColor, roughness: 0.3, metalness: 0.74 });
+        const ccMat = new THREE.MeshStandardMaterial({
+          color: theme.chestCoreColor || theme.eyeColor,
+          emissive: new THREE.Color(theme.chestCoreColor || theme.eyeColor),
+          emissiveIntensity: theme.hasChestCore ? 1.15 : 0.0
+        });
+        const gMat = new THREE.MeshStandardMaterial({
+          color: theme.gapBaseColor,
+          emissive: new THREE.Color(theme.previewGapEmissive || theme.wingSubsurface),
+          emissiveIntensity: theme.previewGapIntensity !== undefined ? theme.previewGapIntensity : 0.75
+        });
+        const hMat = new THREE.MeshStandardMaterial({ color: theme.hornColor, roughness: 0.42, metalness: 0.25 });
+        const eMat = new THREE.MeshBasicMaterial({ color: theme.eyeColor });
+        const crMat = new THREE.MeshStandardMaterial({
+          color: theme.wingCrystalColor || 0xbfefff,
+          emissive: new THREE.Color(theme.wingCrystalEmissive || 0x38bdf8),
+          emissiveIntensity: 0.5,
+          transparent: true,
+          opacity: 0.88
+        });
+        const { mat: wMat } = createWingMembraneMaterial(sunDir, theme);
+
+        const sRig = buildDragonRig({
+          scaleMat: sMat,
+          coreMat: sMat,
+          metalMat: mMat,
+          chestPlateMat: mMat,
+          chestCoreMat: ccMat,
+          gapMat: gMat,
+          hornMat: hMat,
+          eyeMat: eMat,
+          crystalMat: crMat,
+          wingMat: wMat
+        });
+
+        sRig.chestCore.visible = !!theme.hasChestCore;
+        sRig.wingCrystalGroups.forEach((grp) => { grp.visible = !!theme.hasWingCrystals; });
+        if (theme.silhouetteScale) {
+          sRig.model.scale.set(theme.silhouetteScale.x, theme.silhouetteScale.y, theme.silhouetteScale.z);
+        }
+        if (theme.wingScale) {
+          sRig.leftWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+          sRig.rightWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+        }
+        if (theme.tailScale) {
+          sRig.tailRoot.scale.set(theme.tailScale.x, theme.tailScale.y, theme.tailScale.z);
+        }
+
+        sRig.leftWingPivot.rotation.set(0, -0.06, 0.16);
+        sRig.rightWingPivot.rotation.set(0, 0.06, -0.16);
+        sRig.leftWingOuter.rotation.z = -0.12;
+        sRig.rightWingOuter.rotation.z = 0.12;
+        sRig.neckSegments[0].rotation.set(-0.12, 0.08, 0);
+        sRig.neckSegments[1].rotation.set(0.08, 0.06, 0);
+        sRig.neckSegments[2].rotation.set(0.04, 0.04, 0);
+        sRig.jawPivot.rotation.x = 0.12;
+        sRig.tailSegments.forEach((seg, idx) => {
+          seg.rotation.y = Math.sin(idx * 0.42) * 0.09;
+          seg.rotation.x = 0.03;
+        });
+        [sRig.frontLeftLeg, sRig.frontRightLeg, sRig.backLeftLeg, sRig.backRightLeg].forEach((leg) => {
+          leg.rotation.x = 0.56;
+        });
+
+        sRig.model.rotation.y = 0.36;
+        sRig.model.rotation.x = 0.05;
+        pScene.add(sRig.model);
+
+        pRenderer.render(pScene, pCam);
+
+        const targetCanvas = document.getElementById(`preview-${def.id}-canvas`);
+        if (targetCanvas) {
+          const ctx2d = targetCanvas.getContext('2d');
+          ctx2d.clearRect(0, 0, w, h);
+          ctx2d.drawImage(pRenderer.domElement, 0, 0, w, h);
+          showcaseRenderedKeys.add(def.id);
+        }
+
+        sMat.dispose();
+        mMat.dispose();
+        ccMat.dispose();
+        gMat.dispose();
+        hMat.dispose();
+        eMat.dispose();
+        crMat.dispose();
+        wMat.dispose();
+      });
+
+      pRenderer.dispose();
+    } catch (e) {}
+  }
+
+  function enterGroundContact(supportY, incomingHorizSpeed) {
+    flight.mode = 'grounded';
+    flight.isGrounded = true;
+    flight.hoverMode = false;
+    flight.hoverBlend = 0.0;
+    flight.flare.active = false;
+    dragonRoot.position.y = supportY + 2.45;
+    flight.pitch = 0;
+    flight.roll = 0;
+
+    if (incomingHorizSpeed > 10.5) {
+      flight.isSliding = true;
+      flight.slideSpeed = incomingHorizSpeed * 0.96;
+      flight.speed = flight.slideSpeed;
+    } else {
+      flight.isSliding = false;
+      flight.slideSpeed = 0.0;
+      flight.speed = incomingHorizSpeed * 0.5;
+    }
+
+    const rightX = Math.cos(flight.yaw);
+    const rightZ = -Math.sin(flight.yaw);
+    const onFlat = supportY > 34 || Math.abs(supportY - 2.45) < 0.35;
+    decals.spawnMovementTrack(
+      dragonRoot.position.x + rightX * 0.85, supportY, dragonRoot.position.z + rightZ * 0.85,
+      flight.yaw, 1.1, 3.2, onFlat
+    );
+    decals.spawnMovementTrack(
+      dragonRoot.position.x - rightX * 0.85, supportY, dragonRoot.position.z - rightZ * 0.85,
+      flight.yaw, 1.1, 3.2, onFlat
+    );
+  }
+
+  function triggerInstantTakeoff() {
+    const currentSpd = flight.isSliding ? flight.slideSpeed : Math.abs(flight.speed);
+    const carrySpeed = Math.max(30.0 * visualState.speedMultiplier, currentSpd);
+
+    flight.mode = 'airborne';
+    flight.isGrounded = false;
+    flight.hoverMode = false;
+    flight.hoverBlend = 0.0;
+    flight.flare.active = false;
+    flight.isSliding = false;
+    flight.slideSpeed = 0.0;
+    flight.takeoffGrace = 0.32;
+    flight.flapBoost = 1.0;
+    flight.pitch = 0.22;
+    flight.speed = carrySpeed;
+
+    const fwdX = Math.sin(flight.yaw);
+    const fwdZ = Math.cos(flight.yaw);
+    dragonRoot.position.y += 2.2;
+    flight.vel.set(fwdX * carrySpeed, Math.max(9.5, carrySpeed * 0.24), fwdZ * carrySpeed);
+    playWingFlap(1.15);
+  }
+
+  function tryCloseRangeLanding() {
+    if (flight.mode !== 'airborne') return false;
+    const supportY = mapManager.getLandingSupportHeight(
+      dragonRoot.position.x,
+      dragonRoot.position.y,
+      dragonRoot.position.z
+    );
+    if (supportY <= 0.1) return false;
+
+    const clearance = dragonRoot.position.y - (supportY + 2.45);
+    if (clearance <= 16.0) {
+      const horizSpeed = Math.hypot(flight.vel.x + flight.externalVelocity.x, flight.vel.z + flight.externalVelocity.z);
+      enterGroundContact(supportY, horizSpeed);
+      return true;
+    }
+    return false;
+  }
+
+  const tmpLTip = new THREE.Vector3();
+  const tmpRTip = new THREE.Vector3();
+  const tmpTotalVel = new THREE.Vector3();
+  const glowColorA = new THREE.Color();
+  const glowColorB = new THREE.Color();
+  const finalGlowCol = new THREE.Color();
+  let smoothBodyGlow = 0.0;
+
+  function updateDragon(dt, elapsed, keys) {
+    const safeDt = Math.min(dt, 0.05);
+    wingMembraneUniforms.uSunDir.value.copy(envState.sunDir);
+    const bounds = mapManager.getBounds();
+    const spdMul = visualState.speedMultiplier || 1.0;
+
+    // Rüzgar Ejderhası pasifi: Yüksek hızda belirgin, gerçekçi aerodinamik çeviklik artışı
+    const baseAgility = activeTheme && activeTheme.agilityMultiplier ? activeTheme.agilityMultiplier : 1.0;
+    const highSpeedFactor = THREE.MathUtils.clamp((flight.speed - 36.0) / 50.0, 0, 1);
+    const agility = 1.0 + (baseAgility - 1.0) * (0.65 + 0.55 * highSpeedFactor);
+
+    flight.baseCruiseSpeed = keys.ShiftLeft || keys.ShiftRight ? 68.0 : 38.0;
+
+    if (flight.flapCooldown > 0) flight.flapCooldown = Math.max(0, flight.flapCooldown - safeDt);
+    if (flight.flapBoost > 0) flight.flapBoost = Math.max(0, flight.flapBoost - safeDt * 1.45);
+    if (flight.takeoffGrace > 0) flight.takeoffGrace = Math.max(0, flight.takeoffGrace - safeDt);
+    if (visualState.wingBurstBounce > 0) {
+      visualState.wingBurstBounce = Math.max(0, visualState.wingBurstBounce - safeDt * 2.5);
+    }
+
+    // Dış hız vektörü üstel sönümleme: v_dış <- v_dış * e^(-k * dt)
+    const extDecayRate = flight.mode === 'grounded' ? 2.6 : 1.75;
+    flight.externalVelocity.multiplyScalar(Math.exp(-extDecayRate * safeDt));
+    if (flight.externalVelocity.lengthSq() < 0.01) {
+      flight.externalVelocity.set(0, 0, 0);
+    }
+
+    const extSpeed = flight.externalVelocity.length();
+
+    if (flight.mode === 'grounded') {
+      flight.isGrounded = true;
+      flight.flare.active = false;
+      flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, 0.0, safeDt * 8);
+      const turnInput = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+      const moveInput = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+
+      if (flight.isSliding) {
+        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.45 * agility, safeDt * 7);
+        flight.yaw += flight.yawRate * safeDt;
+
+        const decel = keys.KeyS ? 28.0 : (keys.KeyW ? 9.0 : 12.5);
+        flight.slideSpeed = Math.max(0, flight.slideSpeed - decel * safeDt);
+        flight.speed = flight.slideSpeed;
+
+        const fwdX = Math.sin(flight.yaw);
+        const fwdZ = Math.cos(flight.yaw);
+        const rightX = Math.cos(flight.yaw);
+        const rightZ = -Math.sin(flight.yaw);
+
+        const effSlide = flight.slideSpeed * spdMul;
+        const moveVx = fwdX * effSlide + flight.externalVelocity.x;
+        const moveVz = fwdZ * effSlide + flight.externalVelocity.z;
+        dragonRoot.position.x += moveVx * safeDt;
+        dragonRoot.position.z += moveVz * safeDt;
+
+        // Kayma sırasında küçük pürüzlerde step-up, büyük engellerde yan sıyırma
+        tmpTotalVel.set(moveVx, 0, moveVz);
+        const slideCol = mapManager.resolveDragonCollision(dragonRoot.position, tmpTotalVel, 2.45, true);
+        if (slideCol && slideCol.collided) {
+          flight.slideSpeed *= slideCol.speedScale;
+        }
+
+        const newSupport = mapManager.getLandingSupportHeight(
+          dragonRoot.position.x,
+          dragonRoot.position.y,
+          dragonRoot.position.z
+        );
+        if (newSupport <= 0.1 || dragonRoot.position.y - (newSupport + 2.45) > 5.0) {
+          flight.mode = 'airborne';
+          flight.isGrounded = false;
+          flight.hoverMode = false;
+          flight.isSliding = false;
+          flight.speed = Math.max(24.0, Math.hypot(moveVx, moveVz));
+          flight.vel.set(moveVx, -2.0, moveVz);
+          flight.slideSpeed = 0.0;
+        } else {
+          dragonRoot.position.y = THREE.MathUtils.lerp(dragonRoot.position.y, newSupport + 2.45, safeDt * 16);
+          flight.vel.set(moveVx, 0, moveVz);
+
+          flight.slideTrackTimer += safeDt * Math.hypot(moveVx, moveVz);
+          if (flight.slideTrackTimer >= 2.1) {
+            flight.slideTrackTimer = 0;
+            const onFlat = newSupport > 34 || Math.abs(newSupport - 2.45) < 0.35;
+            decals.spawnMovementTrack(
+              dragonRoot.position.x + rightX * 0.85, newSupport, dragonRoot.position.z + rightZ * 0.85,
+              flight.yaw, 0.88, 2.8, onFlat
+            );
+            decals.spawnMovementTrack(
+              dragonRoot.position.x - rightX * 0.85, newSupport, dragonRoot.position.z - rightZ * 0.85,
+              flight.yaw, 0.88, 2.8, onFlat
+            );
+          }
+
+          if (audio.started && !audio.muted && audio.slideGain) {
+            const slideVol = THREE.MathUtils.clamp((effSlide / 64) * 0.12, 0, 0.12);
+            audio.slideGain.gain.setTargetAtTime(slideVol, audio.ctx.currentTime, 0.05);
+          }
+
+          if (flight.slideSpeed <= 4.0 && extSpeed <= 2.5) {
+            flight.isSliding = false;
+            flight.slideSpeed = 0.0;
+          }
+        }
+        flight.pitch = THREE.MathUtils.lerp(flight.pitch, -0.05, safeDt * 8);
+        flight.roll = THREE.MathUtils.lerp(flight.roll, -turnInput * 0.14, safeDt * 8);
+      } else {
+        if (audio.started && audio.slideGain) {
+          audio.slideGain.gain.setTargetAtTime(0.0, audio.ctx.currentTime, 0.05);
+        }
+
+        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.65 * agility, safeDt * 8);
+        flight.yaw += flight.yawRate * safeDt;
+
+        const targetGroundSpd = moveInput * (keys.ShiftLeft || keys.ShiftRight ? 22.0 : 11.0) * spdMul;
+        flight.speed = THREE.MathUtils.lerp(flight.speed, targetGroundSpd, safeDt * 6);
+
+        const fwdX = Math.sin(flight.yaw);
+        const fwdZ = Math.cos(flight.yaw);
+        const moveVx = fwdX * flight.speed + flight.externalVelocity.x;
+        const moveVz = fwdZ * flight.speed + flight.externalVelocity.z;
+        dragonRoot.position.x += moveVx * safeDt;
+        dragonRoot.position.z += moveVz * safeDt;
+
+        // Yürüme sırasında yan duvar koruması
+        tmpTotalVel.set(moveVx, 0, moveVz);
+        const walkCol = mapManager.resolveDragonCollision(dragonRoot.position, tmpTotalVel, 2.45, false);
+        if (walkCol && walkCol.collided) {
+          flight.speed *= walkCol.speedScale;
+        }
+
+        const newSupport = mapManager.getLandingSupportHeight(
+          dragonRoot.position.x,
+          dragonRoot.position.y,
+          dragonRoot.position.z
+        );
+        if (newSupport <= 0.1 || dragonRoot.position.y - (newSupport + 2.45) > 5.0) {
+          triggerInstantTakeoff();
+        } else {
+          dragonRoot.position.y = THREE.MathUtils.lerp(dragonRoot.position.y, newSupport + 2.45, safeDt * 14);
+          flight.vel.set(moveVx, 0, moveVz);
+
+          if (Math.abs(flight.speed) > 1.2) {
+            flight.stepTimer += safeDt * Math.abs(flight.speed) * 0.32;
+            if (flight.stepTimer >= 1.0) {
+              flight.stepTimer = 0;
+              const onFlat = newSupport > 34 || Math.abs(newSupport - 2.45) < 0.35;
+              decals.spawnMovementTrack(
+                dragonRoot.position.x, newSupport, dragonRoot.position.z,
+                flight.yaw, 1.35, 2.2, onFlat
+              );
+            }
+          }
+        }
+        flight.pitch = THREE.MathUtils.lerp(flight.pitch, 0, safeDt * 10);
+        flight.roll = THREE.MathUtils.lerp(flight.roll, 0, safeDt * 10);
+      }
+    } else {
+      flight.isGrounded = false;
+      flight.isSliding = false;
+      flight.slideSpeed = 0.0;
+      if (audio.started && audio.slideGain) {
+        audio.slideGain.gain.setTargetAtTime(0.0, audio.ctx.currentTime, 0.05);
+      }
+
+      const turnInput = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+
+      // Rüzgar 2: Kuadratik Frenleme (Flare) → Otomatik Hover Geçişi
+      if (flight.flare.active) {
+        flight.flare.timer += safeDt;
+        const u = THREE.MathUtils.clamp(flight.flare.timer / flight.flare.duration, 0, 1);
+        const curSpd = flight.flare.startSpeed * (1.0 - u) * (1.0 - u); // v(t) = v0 * (1 - u)^2
+
+        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.1 * agility, safeDt * 6);
+        flight.yaw += flight.yawRate * safeDt;
+        flight.speed = curSpd;
+
+        // Burnu hafifçe yukarı kaldır, suya/yere yakınsa güvenli kaldırma uygula
+        const groundBelow = Math.max(0.0, mapManager.getLandingSupportHeight(
+          dragonRoot.position.x, dragonRoot.position.y, dragonRoot.position.z
+        ));
+        const nearSurfaceLift = dragonRoot.position.y - groundBelow < 18.0 ? 7.5 * (1.0 - u) : 2.2 * (1.0 - u);
+
+        flight.vel.set(
+          flight.flare.dir.x * curSpd,
+          Math.max(nearSurfaceLift, flight.flare.dir.y * curSpd * 0.45 + nearSurfaceLift),
+          flight.flare.dir.z * curSpd
+        );
+        flight.pitch = THREE.MathUtils.lerp(flight.pitch, 0.3 * (1.0 - u * 0.5), safeDt * 9);
+        flight.roll = THREE.MathUtils.lerp(flight.roll, 0, safeDt * 8);
+        flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, u, safeDt * 8);
+        visualState.wingFlareAmount = Math.sin(u * Math.PI);
+
+        if (u >= 1.0) {
+          flight.flare.active = false;
+          flight.hoverMode = true;
+          flight.hoverBlend = 1.0;
+          flight.speed = 0.0;
+          flight.vel.set(0, 0, 0);
+          visualState.wingFlareAmount = 0.0;
+        }
+      } else {
+        visualState.wingFlareAmount = THREE.MathUtils.lerp(visualState.wingFlareAmount, 0.0, safeDt * 10);
+        const targetHover = flight.hoverMode ? 1.0 : 0.0;
+        flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, targetHover, safeDt * 4.5);
+
+        const targetYawRate = turnInput * (flight.hoverMode ? 1.85 : 1.38) * agility;
+        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, targetYawRate, safeDt * (6.5 * agility));
+        flight.yaw += flight.yawRate * safeDt;
+
+        const fwdX = Math.sin(flight.yaw);
+        const fwdZ = Math.cos(flight.yaw);
+
+        if (flight.hoverMode) {
+          const fwdIn = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+          const vertIn = (keys.ShiftLeft || keys.ShiftRight ? 1 : 0) - (keys.ControlLeft || keys.ControlRight ? 1 : 0);
+          const maxHSpd = HOVER_FORWARD_SPEED * spdMul;
+          const targetVx = fwdX * fwdIn * maxHSpd;
+          const targetVz = fwdZ * fwdIn * maxHSpd;
+          const targetVy = vertIn * 22.0 * spdMul + Math.sin(elapsed * 2.2) * 0.65;
+
+          flight.vel.x = THREE.MathUtils.lerp(flight.vel.x, targetVx, safeDt * 4.5);
+          flight.vel.z = THREE.MathUtils.lerp(flight.vel.z, targetVz, safeDt * 4.5);
+          flight.vel.y = THREE.MathUtils.lerp(flight.vel.y, targetVy, safeDt * 5.0);
+          flight.speed = Math.hypot(flight.vel.x, flight.vel.z);
+
+          // Hover sırasında dış rüzgara karşı hafif gövde eğimi
+          const windBackDot = -(flight.externalVelocity.x * fwdX + flight.externalVelocity.z * fwdZ);
+          const windLean = THREE.MathUtils.clamp(windBackDot * 0.012, -0.22, 0.22);
+          flight.pitch = THREE.MathUtils.lerp(flight.pitch, fwdIn * 0.14 + windLean, safeDt * 5);
+          flight.roll = THREE.MathUtils.lerp(flight.roll, -turnInput * 0.22, safeDt * 6);
+        } else {
+          const pitchIn = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+          const maxPitch = activeTheme && activeTheme.maxDivePitch ? activeTheme.maxDivePitch : 0.72;
+          const targetPitch = THREE.MathUtils.clamp(pitchIn * maxPitch, -maxPitch, 0.68);
+          flight.pitch = THREE.MathUtils.lerp(flight.pitch, targetPitch, safeDt * (4.2 * agility));
+
+          if (flight.speedOverride !== null) {
+            flight.speed = flight.speedOverride;
+          } else {
+            const boost = flight.baseCruiseSpeed;
+            const diveGain = -Math.sin(flight.pitch) * 24.0;
+            const targetSpeed = THREE.MathUtils.clamp(
+              (boost + diveGain + flight.flapBoost * 16.0) * spdMul,
+              20.0,
+              108.0
+            );
+            flight.speed = THREE.MathUtils.lerp(flight.speed, targetSpeed, safeDt * 2.8);
+          }
+
+          const cosP = Math.cos(flight.pitch);
+          flight.vel.x = fwdX * cosP * flight.speed;
+          flight.vel.z = fwdZ * cosP * flight.speed;
+          flight.vel.y = Math.sin(flight.pitch) * flight.speed;
+
+          const targetRoll = THREE.MathUtils.clamp(-flight.yawRate * (0.34 / Math.sqrt(agility)), -0.56, 0.56);
+          flight.roll = THREE.MathUtils.lerp(flight.roll, targetRoll, safeDt * (5.5 * agility));
+        }
+      }
+
+      // v_toplam = v_oyuncu + v_dış + yüksek hızda tünelleme önleyici alt-adımlı (sub-step) taşıma
+      tmpTotalVel.copy(flight.vel).add(flight.externalVelocity);
+      const totalSpeed = tmpTotalVel.length();
+      const subSteps = totalSpeed > 52.0 ? 3 : (totalSpeed > 32.0 ? 2 : 1);
+      const stepDt = safeDt / subSteps;
+
+      for (let s = 0; s < subSteps; s++) {
+        dragonRoot.position.addScaledVector(tmpTotalVel, stepDt);
+
+        // Dik dağ yamacı / kaya duvarlarında açıyla orantılı hız kaybıyla akıcı sıyırma
+        const airCol = mapManager.resolveDragonCollision(dragonRoot.position, tmpTotalVel, 2.45, false);
+        if (airCol && airCol.collided) {
+          flight.speed = Math.max(12.0, flight.speed * airCol.speedScale);
+          if (flight.speedOverride !== null) {
+            flight.speedOverride = Math.max(12.0, flight.speedOverride * airCol.speedScale);
+          }
+          flight.vel.multiplyScalar(airCol.speedScale);
+          flight.externalVelocity.multiplyScalar(airCol.speedScale);
+        }
+
+        const postSupportY = mapManager.getLandingSupportHeight(
+          dragonRoot.position.x,
+          dragonRoot.position.y,
+          dragonRoot.position.z
+        );
+        const minFloor = Math.max(2.6, postSupportY + 2.45);
+
+        if (dragonRoot.position.y <= minFloor) {
+          if (!flight.hoverMode && !flight.flare.active && flight.takeoffGrace <= 0 && postSupportY > 0.1 && tmpTotalVel.y <= 3.5) {
+            const horizSpeed = Math.hypot(tmpTotalVel.x, tmpTotalVel.z);
+            enterGroundContact(postSupportY, horizSpeed);
+            break;
+          } else {
+            dragonRoot.position.y = minFloor;
+            if (flight.vel.y < 0) flight.vel.y = 0;
+            if (flight.externalVelocity.y < 0) flight.externalVelocity.y = 0;
+            if (flight.pitch < 0) flight.pitch *= 0.5;
+          }
+        }
+      }
+
+      if (dragonRoot.position.y > bounds.maxY) {
+        dragonRoot.position.y = bounds.maxY;
+        if (flight.vel.y > 0) flight.vel.y = 0;
+      }
+    }
+
+    dragonRoot.position.x = THREE.MathUtils.clamp(dragonRoot.position.x, bounds.minX, bounds.maxX);
+    dragonRoot.position.z = THREE.MathUtils.clamp(dragonRoot.position.z, bounds.minZ, bounds.maxZ);
+
+    // Dış rüzgar türbülansı (yalpalama + beyaz hava çizgileri)
+    const turbAmp = THREE.MathUtils.clamp(extSpeed / 22.0, 0, 1);
+    const turbRoll = turbAmp > 0.04 ? Math.sin(elapsed * 22.0) * 0.11 * turbAmp : 0.0;
+    const turbPitch = turbAmp > 0.04 ? Math.cos(elapsed * 18.0) * 0.055 * turbAmp : 0.0;
+
+    if (turbAmp > 0.06) {
+      windStreakGroup.visible = true;
+      for (let i = 0; i < windStreaks.length; i++) {
+        const ws = windStreaks[i];
+        ws.offset -= safeDt * (24.0 + extSpeed * 1.4);
+        if (ws.offset < -5.5) ws.offset = 5.5;
+        ws.mesh.position.z = ws.offset;
+        ws.mat.opacity = turbAmp * 0.48;
+      }
+    } else {
+      windStreakGroup.visible = false;
+    }
+
+    dragonRoot.rotation.order = 'YXZ';
+    dragonRoot.rotation.y = flight.yaw;
+    dragonRoot.rotation.x = -flight.pitch + turbPitch;
+    dragonRoot.rotation.z = flight.roll + turbRoll;
+    // Dikey uçuş (Hover) duruşu: Gövde ~44° yukarı dikilir, normal uçuşta 0'a döner
+    rig.model.rotation.x = -flight.hoverBlend * 0.76;
+
+    // --- KANAT, BOYUN, KAFA (NİŞAN DAHİL), ÇENE VE KUYRUK ANİMASYONU ---
+    const isGrounded = flight.mode === 'grounded';
+    const isHovering = flight.hoverMode && !isGrounded;
+    const windFlapBoost = isHovering ? turbAmp * 1.8 : 0.0;
+    const flapFreq = isGrounded
+      ? 0.5
+      : (isHovering ? 5.2 + windFlapBoost : (flight.pitch > 0.12 || keys.ShiftLeft || flight.flapBoost > 0.1 ? 4.4 : 2.1));
+    flight.wingPhase += safeDt * flapFreq;
+
+    if (
+      !isGrounded &&
+      Math.sin(flight.wingPhase) > 0.94 &&
+      flight.flapCooldown <= 0 &&
+      visualState.wingFoldAmount < 0.4 &&
+      !flight.flare.active &&
+      (isHovering || flight.pitch > 0.1 || keys.ShiftLeft || flight.flapBoost > 0.1)
+    ) {
+      flight.flapCooldown = 0.42;
+      playWingFlap(isHovering ? 0.72 : 0.95);
+    }
+
+    const fold = THREE.MathUtils.clamp(visualState.wingFoldAmount, 0, 1);
+    const bounce = visualState.wingBurstBounce;
+    const flareSpread = THREE.MathUtils.clamp(visualState.wingFlareAmount, 0, 1);
+    const flapAmp = (isGrounded ? 0.04 : (isHovering ? 0.68 : (flight.pitch > 0.1 || keys.ShiftLeft || flight.flapBoost > 0.1 ? 0.48 : 0.24))) * (1.0 - fold * 0.78) * (1.0 - flareSpread * 0.65);
+    const flapAngle = Math.sin(flight.wingPhase) * flapAmp;
+    const microBank = isGrounded ? 0 : flight.roll * 0.24;
+
+    const hoverWingPitch = flight.hoverBlend * 0.32;
+    let baseLx = hoverWingPitch, baseLy = -0.06, baseLz = 0.14 + flapAngle - microBank;
+    let baseRx = hoverWingPitch, baseRy = 0.06, baseRz = -0.14 - flapAngle - microBank;
+    let baseLOutZ = -0.12 + Math.sin(flight.wingPhase - 0.55) * flapAmp * 0.65;
+    let baseROutZ = 0.12 - Math.sin(flight.wingPhase - 0.55) * flapAmp * 0.65;
+
+    if (isGrounded && flight.isSliding) {
+      baseLx = 0.08; baseLy = -0.22; baseLz = 0.34;
+      baseRx = 0.08; baseRy = 0.22; baseRz = -0.34;
+      baseLOutZ = -0.3; baseROutZ = 0.3;
+    } else if (isGrounded) {
+      baseLx = 0.18; baseLy = -0.52; baseLz = 0.85;
+      baseRx = 0.18; baseRy = 0.52; baseRz = -0.85;
+      baseLOutZ = -1.15; baseROutZ = 1.15;
+    } else if (flareSpread > 0.02) {
+      // Frenleme (flare) anında kanatları rüzgara karşı genişçe aç
+      baseLx = THREE.MathUtils.lerp(baseLx, -0.35, flareSpread);
+      baseRx = THREE.MathUtils.lerp(baseRx, -0.35, flareSpread);
+      baseLy = THREE.MathUtils.lerp(baseLy, 0.28, flareSpread);
+      baseRy = THREE.MathUtils.lerp(baseRy, -0.28, flareSpread);
+      baseLz = THREE.MathUtils.lerp(baseLz, -0.15, flareSpread);
+      baseRz = THREE.MathUtils.lerp(baseRz, 0.15, flareSpread);
+    }
+
+    const foldJitter = fold > 0.96 ? Math.sin(elapsed * 34) * 0.035 : 0.0;
+    rig.leftWingPivot.rotation.set(
+      THREE.MathUtils.lerp(baseLx, 0.24, fold),
+      THREE.MathUtils.lerp(baseLy, -0.78, fold) + bounce * 0.24,
+      THREE.MathUtils.lerp(baseLz, 1.05, fold) + foldJitter - bounce * 0.38
+    );
+    rig.rightWingPivot.rotation.set(
+      THREE.MathUtils.lerp(baseRx, 0.24, fold),
+      THREE.MathUtils.lerp(baseRy, 0.78, fold) - bounce * 0.24,
+      THREE.MathUtils.lerp(baseRz, -1.05, fold) - foldJitter + bounce * 0.38
+    );
+    rig.leftWingOuter.rotation.z = THREE.MathUtils.lerp(baseLOutZ, -1.35, fold) + bounce * 0.3;
+    rig.rightWingOuter.rotation.z = THREE.MathUtils.lerp(baseROutZ, 1.35, fold) - bounce * 0.3;
+
+    // --- DOĞAL BOYUN VE KAFA NİŞAN MATEMATİĞİ ---
+    const targetAimBlend = aimState.active ? 1.0 : 0.0;
+    aimState.blend = THREE.MathUtils.lerp(aimState.blend, targetAimBlend, 1.0 - Math.exp(-safeDt * 11.0));
+
+    const clampedAimYaw = THREE.MathUtils.clamp(aimState.targetYaw, -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+    const clampedAimPitch = THREE.MathUtils.clamp(
+      aimState.targetPitch,
+      AIM_LIMITS.maxPitchDown,
+      AIM_LIMITS.maxPitchUp
+    );
+    const goalYaw = aimState.active ? clampedAimYaw : 0.0;
+    const goalPitch = aimState.active ? clampedAimPitch : 0.0;
+    const neckFollowRate = 1.0 - Math.exp(-safeDt * (aimState.active ? 14.0 : 8.5));
+    aimState.currentYaw = THREE.MathUtils.lerp(aimState.currentYaw, goalYaw, neckFollowRate);
+    aimState.currentPitch = THREE.MathUtils.lerp(aimState.currentPitch, goalPitch, neckFollowRate);
+
+    const idleNeckYaw = isGrounded ? Math.sin(elapsed * 1.3) * 0.06 : (isHovering ? flight.yawRate * 0.08 : 0);
+    let spitPulse = 0;
+    if (visualState.spitAnimTimer > 0) {
+      visualState.spitAnimTimer = Math.max(0, visualState.spitAnimTimer - safeDt);
+      spitPulse = Math.sin((visualState.spitAnimTimer / 0.36) * Math.PI);
+    }
+    const tuck = THREE.MathUtils.clamp(visualState.neckTuckAmount, 0, 1);
+    const ab = aimState.blend;
+
+    const baseNeckPitch = [
+      THREE.MathUtils.lerp(-0.12, 0.28, flight.hoverBlend) + spitPulse * 0.14 - tuck * 0.24,
+      THREE.MathUtils.lerp(0.1, 0.34, flight.hoverBlend) - spitPulse * 0.18 + tuck * 0.28,
+      THREE.MathUtils.lerp(0.05, 0.22, flight.hoverBlend) - spitPulse * 0.1 + tuck * 0.14
+    ];
+
+    rig.neckSegments[0].position.z = 2.25 + spitPulse * 0.65 - tuck * 0.42 + bounce * 0.55;
+    for (let i = 0; i < 3; i++) {
+      const w = NECK_AIM_WEIGHTS[i];
+      const segPitch = baseNeckPitch[i] * (1.0 - ab * 0.85) + (-aimState.currentPitch * w);
+      const segYaw = idleNeckYaw * (1.0 - ab) + aimState.currentYaw * w;
+      rig.neckSegments[i].rotation.x = segPitch;
+      rig.neckSegments[i].rotation.y = THREE.MathUtils.lerp(rig.neckSegments[i].rotation.y, segYaw, 1.0 - Math.exp(-safeDt * 14.0));
+    }
+
+    rig.headGroup.rotation.y = aimState.currentYaw * HEAD_AIM_WEIGHT;
+    rig.headGroup.rotation.x = -aimState.currentPitch * HEAD_AIM_WEIGHT;
+    rig.headGroup.rotation.z = -aimState.currentYaw * 0.12 * ab;
+
+    const targetJaw = Math.max(
+      visualState.jawOpenTarget,
+      spitPulse > 0.05 ? 0.62 * spitPulse : 0.08 + Math.sin(elapsed * 2.5) * 0.04
+    );
+    rig.jawPivot.rotation.x = THREE.MathUtils.lerp(rig.jawPivot.rotation.x, targetJaw, safeDt * 12.0);
+
+    const tailCurl = THREE.MathUtils.clamp(visualState.tailCurlAmount, 0, 1);
+    const hoverTailDroop = flight.hoverBlend * 0.048;
+    rig.tailSegments.forEach((seg, idx) => {
+      seg.rotation.y = Math.sin(elapsed * 3.2 - idx * 0.38) * (0.065 * (1 - tailCurl * 0.5)) + flight.yawRate * 0.03;
+      seg.rotation.x = Math.cos(elapsed * 2.4 - idx * 0.3) * 0.03 - tailCurl * 0.095 - hoverTailDroop;
+    });
+
+    if (isGrounded && flight.isSliding) {
+      rig.frontLeftLeg.rotation.x = -0.32;
+      rig.frontRightLeg.rotation.x = -0.32;
+      rig.backLeftLeg.rotation.x = -0.25;
+      rig.backRightLeg.rotation.x = -0.25;
+    } else {
+      const airLegPitch = THREE.MathUtils.lerp(0.62, -0.36, flight.hoverBlend);
+      const legPitch = isGrounded ? Math.sin(elapsed * Math.abs(flight.speed) * 0.7) * 0.32 : airLegPitch;
+      rig.frontLeftLeg.rotation.x = legPitch;
+      rig.frontRightLeg.rotation.x = isGrounded ? -legPitch : legPitch;
+      rig.backLeftLeg.rotation.x = isGrounded ? -legPitch : legPitch;
+      rig.backRightLeg.rotation.x = legPitch;
+    }
+
+    // --- GÖVDE VE GÖĞÜS PARILTI KATMANI + GECE MODU UYUMU ---
+    const nightGlow = envState.isNight && activeTheme && activeTheme.nightGlowIntensity ? activeTheme.nightGlowIntensity : 0.0;
+    const targetBodyGlow = Math.max(visualState.bodyGlowIntensity, nightGlow);
+    smoothBodyGlow = THREE.MathUtils.lerp(smoothBodyGlow, targetBodyGlow, safeDt * 7.5);
+
+    if (smoothBodyGlow > 0.01 && activeTheme) {
+      if (visualState.bodyGlowColor !== null) {
+        finalGlowCol.setHex(visualState.bodyGlowColor);
+      } else {
+        glowColorA.setHex(activeTheme.glowColorLow || activeTheme.wingSubsurface);
+        glowColorB.setHex(activeTheme.glowColorHigh || activeTheme.eyeColor);
+        finalGlowCol.copy(glowColorA).lerp(glowColorB, Math.min(1, smoothBodyGlow));
+      }
+      dragonCoreMat.emissive.copy(finalGlowCol);
+      dragonCoreMat.emissiveIntensity = smoothBodyGlow * 1.25;
+      dragonChestPlateMat.emissive.copy(finalGlowCol);
+      dragonChestPlateMat.emissiveIntensity = smoothBodyGlow * 1.55;
+      magmaGapMat.emissive.copy(finalGlowCol);
+      magmaGapMat.emissiveIntensity = smoothBodyGlow * 3.1;
+    } else {
+      dragonCoreMat.emissiveIntensity = 0;
+      dragonChestPlateMat.emissiveIntensity = 0;
+      magmaGapMat.emissiveIntensity = 0;
+    }
+
+    if (rig.chestCore.visible) {
+      const cEmissive = Math.max(visualState.chestEmissive, envState.isNight ? 0.32 : 0.08);
+      if (visualState.chestEmissiveColor !== null) {
+        chestCoreMat.emissive.setHex(visualState.chestEmissiveColor);
+      }
+      chestCoreMat.emissiveIntensity = cEmissive * 2.4;
+      wingMembraneUniforms.uGlowBoost.value =
+        (activeTheme ? activeTheme.wingGlowBoost || 0 : 0) +
+        visualState.chestEmissive * 0.28 +
+        (envState.isNight ? 0.14 : 0);
+    } else if (activeTheme) {
+      wingMembraneUniforms.uGlowBoost.value =
+        (activeTheme.wingGlowBoost || 0) + (envState.isNight && activeTheme.nightGlowIntensity ? 0.16 : 0);
+    }
+
+    // Kanat ucu hava izleri
+    dragonRoot.updateMatrixWorld(true);
+    rig.leftWingTip.getWorldPosition(tmpLTip);
+    rig.rightWingTip.getWorldPosition(tmpRTip);
+    [
+      [leftTrail, tmpLTip],
+      [rightTrail, tmpRTip]
+    ].forEach(([tr, pt]) => {
+      if (!tr.initialized) {
+        for (let i = 0; i < tr.maxPts; i++) {
+          tr.positions[i * 3] = pt.x;
+          tr.positions[i * 3 + 1] = pt.y;
+          tr.positions[i * 3 + 2] = pt.z;
+        }
+        tr.initialized = true;
+      } else {
+        tr.positions.copyWithin(3, 0, (tr.maxPts - 1) * 3);
+        tr.positions[0] = pt.x;
+        tr.positions[1] = pt.y;
+        tr.positions[2] = pt.z;
+      }
+      tr.geo.attributes.position.needsUpdate = true;
+      tr.line.material.opacity = isGrounded ? 0.0 : THREE.MathUtils.clamp(flight.speed / 110, 0.14, 0.48);
+    });
+  }
+
+  return {
+    dragonRoot,
+    rig,
+    extraGroup,
+    mouthAnchor,
+    mouthChargeCore,
+    mouthLight,
+    flight,
+    aimState,
+    visualState,
+    getActiveDragonId: () => activeDragonId,
+    getActiveTheme: () => activeTheme,
+    applyTheme,
+    applyExternalImpulse,
+    triggerWindFlare,
+    resetVisualState,
+    resetPositionToMapSpawn,
+    renderStaticDragonShowcase,
+    triggerInstantTakeoff,
+    tryCloseRangeLanding,
+    updateDragon
+  };
+}
