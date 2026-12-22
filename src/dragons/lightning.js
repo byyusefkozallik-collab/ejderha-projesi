@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import {
   audio,
   playTeslaCrackle,
@@ -47,12 +48,12 @@ export const lightningDragonDef = {
     slot1: {
       icon: '⚡',
       name: 'Yıldırım Mızrağı',
-      title: '2 sn tam şarj: Şimşek düşüren hızlı mızrak'
+      title: '100/200/300% şarj (1x/2x/3x): Ardışık 1-3 atış (her biri %30 bar; 3x tümü isabet ederse anında Çarpılma!)'
     },
     slot2: {
       icon: '🌩️',
       name: 'Mor Yıldırım',
-      title: '2 sn tam şarj: 3 sn boyunca 120m lazer/yıldırım ışını'
+      title: '2 sn tam şarj: 3 sn 120m ışın (Yüklü\'ye x1.40 + 1.5sn Çarpılma kontrol kilidi · 10sn hedef bekleme)'
     }
   },
 
@@ -66,15 +67,26 @@ export const lightningDragonDef = {
       spawnWaterSteam,
       spawnInwardSpark,
       getMouthWorldPosition,
-      getDragonAimDirection
+      getDragonAimDirection,
+      queryEntityHitSphere,
+      queryEntityHitRay,
+      dealEntityDamage
     } = ctx;
+    let laserDamageTimer = 0.0;
     const { mouthChargeCore, mouthLight, visualState } = dragonSys;
 
     const state = {
       isCharging: false,
       chargeTime: 0.0,
-      maxChargeTime: 2.0,
+      maxChargeTime: 2.0,         // Yetenek 2 lazer şarj süresi
+      lastTierBeep: 0,
       spearCooldown: 0.0,
+      spearCooldownTotal: 1.1,
+      burstRemaining: 0,          // 2x / 3x ardışık atış kuyruğu
+      burstTimer: 0.0,
+      activeVolleyId: 0,
+      activeVolleyTotal: 0,
+      nextVolleyId: 1,
       beamRemaining: 0.0,
       beamDuration: 3.0,
       sparkTimer: 0.0,
@@ -84,6 +96,7 @@ export const lightningDragonDef = {
     const beamMarkTracker = { active: false, lastX: 0, lastZ: 0, lastIdx: -1, isLaser: true };
     const lightningSpears = [];
     const lightningStrikes = [];
+    const volleyHitTrackers = new Map(); // Yalnızca aynı 3x (300%) atışından gelen 3 isabeti takip eder!
 
     // --- 120m Mor Yıldırım Işını Grubu ---
     const lightningBeamGroup = new THREE.Group();
@@ -309,7 +322,7 @@ export const lightningDragonDef = {
       }
     }
 
-    function launchLightningSpear() {
+    function launchLightningSpear(volleyId = 0, volleyTotal = 1) {
       const spawnPos = getMouthWorldPosition(new THREE.Vector3());
       const aimDir = getDragonAimDirection(new THREE.Vector3());
       const vel = aimDir.clone().multiplyScalar(235);
@@ -333,9 +346,9 @@ export const lightningDragonDef = {
       spearGroup.add(tailCone);
 
       const sheathMat = new THREE.MeshBasicMaterial({
-        color: 0xa855f7,
+        color: volleyTotal === 3 ? 0xfacc15 : 0xa855f7,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.65,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
@@ -379,14 +392,13 @@ export const lightningDragonDef = {
         rings,
         pos: spearGroup.position.clone(),
         vel,
+        volleyId,
+        volleyTotal,
         age: 0,
         trailTimer: 0
       });
 
-      state.isCharging = false;
-      state.chargeTime = 0;
-      state.spearCooldown = 1.0;
-      visualState.spitAnimTimer = 0.36;
+      visualState.spitAnimTimer = 0.24;
       playLightningSpearLaunch();
     }
 
@@ -407,6 +419,8 @@ export const lightningDragonDef = {
     function onSelect() {
       state.isCharging = false;
       state.chargeTime = 0;
+      state.lastTierBeep = 0;
+      state.burstRemaining = 0;
       state.beamRemaining = 0;
       beamMarkTracker.active = false;
       hideBeamVisuals();
@@ -415,6 +429,8 @@ export const lightningDragonDef = {
     function onDeselect() {
       state.isCharging = false;
       state.chargeTime = 0;
+      state.lastTierBeep = 0;
+      state.burstRemaining = 0;
       state.beamRemaining = 0;
       beamMarkTracker.active = false;
       hideBeamVisuals();
@@ -424,6 +440,8 @@ export const lightningDragonDef = {
     function onAbilityChange() {
       state.isCharging = false;
       state.chargeTime = 0;
+      state.lastTierBeep = 0;
+      state.burstRemaining = 0;
       state.beamRemaining = 0;
       beamMarkTracker.active = false;
       hideBeamVisuals();
@@ -431,34 +449,56 @@ export const lightningDragonDef = {
     }
 
     function onFirePress(activeAbility) {
-      if (state.beamRemaining > 0 || state.isCharging) return;
+      if (state.beamRemaining > 0 || state.isCharging || state.burstRemaining > 0) return;
       if (activeAbility === 1 && state.spearCooldown > 0) return;
       state.isCharging = true;
       state.chargeTime = 0;
+      state.lastTierBeep = 0;
     }
 
     function onFireRelease(activeAbility) {
       if (!state.isCharging) return;
-      const isFullyCharged = state.chargeTime >= state.maxChargeTime - 0.015;
-      if (isFullyCharged) {
-        if (activeAbility === 1) {
-          launchLightningSpear();
-        } else {
-          state.isCharging = false;
-          state.chargeTime = 0;
+      const cfg = COMBAT_CONFIG.dragons.lightning;
+      if (activeAbility === 1) {
+        const pct = (state.chargeTime / cfg.spearTierChargeTime) * 100.0;
+        const tiers = Math.min(3, Math.floor((pct + 0.5) / 100.0));
+        state.isCharging = false;
+        state.chargeTime = 0;
+        state.lastTierBeep = 0;
+
+        if (tiers >= 1) {
+          const volleyId = state.nextVolleyId++;
+          if (tiers === 3) {
+            volleyHitTrackers.set(volleyId, { hitsByTarget: new Map(), age: 0.0 });
+          }
+          launchLightningSpear(volleyId, tiers);
+          if (tiers > 1) {
+            state.burstRemaining = tiers - 1;
+            state.burstTimer = cfg.spearBurstInterval;
+            state.activeVolleyId = volleyId;
+            state.activeVolleyTotal = tiers;
+          } else {
+            state.spearCooldownTotal = 1.0;
+            state.spearCooldown = state.spearCooldownTotal;
+          }
+        }
+      } else {
+        const isFullyCharged = state.chargeTime >= state.maxChargeTime - 0.015;
+        state.isCharging = false;
+        state.chargeTime = 0;
+        if (isFullyCharged) {
           state.beamRemaining = state.beamDuration;
           beamMarkTracker.active = false;
           playLightningSpearLaunch();
         }
-      } else {
-        state.isCharging = false;
-        state.chargeTime = 0;
       }
     }
 
     function onPause() {
       state.isCharging = false;
       state.chargeTime = 0;
+      state.lastTierBeep = 0;
+      state.burstRemaining = 0;
       beamMarkTracker.active = false;
       stopLightningAudio();
     }
@@ -476,6 +516,29 @@ export const lightningDragonDef = {
       getMouthWorldPosition(tmpMouthPos);
       getDragonAimDirection(tmpAimDir);
 
+      const lCfg = COMBAT_CONFIG.dragons.lightning;
+
+      // Eski 3x atış takipçilerini temizle
+      volleyHitTrackers.forEach((tr, vid) => {
+        tr.age += dt;
+        if (tr.age > 8.0) volleyHitTrackers.delete(vid);
+      });
+
+      // 2x / 3x Ardışık atış kuyruğu (ard arda 0.16 sn arayla çıkar)
+      if (state.burstRemaining > 0) {
+        state.burstTimer -= dt;
+        if (state.burstTimer <= 0) {
+          launchLightningSpear(state.activeVolleyId, state.activeVolleyTotal);
+          state.burstRemaining--;
+          if (state.burstRemaining > 0) {
+            state.burstTimer = lCfg.spearBurstInterval;
+          } else {
+            state.spearCooldownTotal = 0.85 + state.activeVolleyTotal * 0.25;
+            state.spearCooldown = state.spearCooldownTotal;
+          }
+        }
+      }
+
       if (state.spearCooldown > 0) {
         state.spearCooldown = Math.max(0, state.spearCooldown - dt);
         if (
@@ -483,10 +546,12 @@ export const lightningDragonDef = {
           keys.KeyF &&
           activeAbility === 1 &&
           !state.isCharging &&
+          state.burstRemaining === 0 &&
           state.beamRemaining <= 0
         ) {
           state.isCharging = true;
           state.chargeTime = 0;
+          state.lastTierBeep = 0;
         }
       }
 
@@ -495,15 +560,40 @@ export const lightningDragonDef = {
       let isMaxed = false;
       let chargeLabel = '';
       let chargeValueText = '';
+      let thresholdMark = null;
 
-      // 1) Şarj fazı
+      // 1) Şarj fazı (Yetenek 1: 100/200/300% -> 1/2/3 top | Yetenek 2: 2 sn %100 Lazer)
       if (state.isCharging) {
-        state.chargeTime = Math.min(state.maxChargeTime, state.chargeTime + dt);
-        chargeRatio = state.chargeTime / state.maxChargeTime;
-        isMaxed = chargeRatio >= 0.995;
-        showChargeBar = true;
-        chargeLabel = isMaxed ? 'HAZIR (BIRAK)' : activeAbility === 1 ? 'MIZRAK ŞARJI' : 'YILDIRIM ŞARJI';
-        chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+        if (activeAbility === 1) {
+          const maxSpearTime = lCfg.spearTierChargeTime * 3.0;
+          state.chargeTime = Math.min(maxSpearTime, state.chargeTime + dt);
+          chargeRatio = state.chargeTime / maxSpearTime;
+          const pct = (state.chargeTime / lCfg.spearTierChargeTime) * 100.0;
+          const readyTiers = Math.min(3, Math.floor((pct + 0.5) / 100.0));
+          if (readyTiers > state.lastTierBeep) {
+            state.lastTierBeep = readyTiers;
+            playTeslaCrackle(0.065 + readyTiers * 0.02);
+          }
+          isMaxed = readyTiers === 3;
+          showChargeBar = true;
+          thresholdMark = readyTiers < 1 ? 1 / 3 : (readyTiers < 2 ? 2 / 3 : null);
+          chargeLabel =
+            readyTiers === 3
+              ? '3x MAKS (3 ATIŞ · ÇARPILMA!)'
+              : readyTiers === 2
+              ? '2x HAZIR (2 ATIŞ)'
+              : readyTiers === 1
+              ? '1x HAZIR (1 ATIŞ)'
+              : 'MIZRAK ŞARJI';
+          chargeValueText = readyTiers > 0 ? `${Math.round(pct)}% (${readyTiers}x)` : `${Math.round(pct)}%`;
+        } else {
+          state.chargeTime = Math.min(state.maxChargeTime, state.chargeTime + dt);
+          chargeRatio = state.chargeTime / state.maxChargeTime;
+          isMaxed = chargeRatio >= 0.995;
+          showChargeBar = true;
+          chargeLabel = isMaxed ? 'HAZIR (BIRAK)' : 'YILDIRIM ŞARJI';
+          chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+        }
 
         mouthChargeCore.visible = true;
         const coreScale = (0.45 + chargeRatio * 1.18) * (1.0 + Math.sin(elapsed * 38) * 0.09);
@@ -660,7 +750,29 @@ export const lightningDragonDef = {
           beamImpactLight.position.copy(tmpBeamStart).addScaledVector(tmpAimDir, 28);
           beamImpactLight.intensity = 22;
         }
+        if (queryEntityHitRay && dealEntityDamage) {
+          laserDamageTimer += dt;
+          if (laserDamageTimer >= 0.2) {
+            const step = laserDamageTimer;
+            laserDamageTimer = 0.0;
+            const hitEntity = queryEntityHitRay(tmpBeamStart, tmpAimDir, 150.0, 2.4);
+            if (hitEntity && hitEntity.target && hitEntity.target.entity && hitEntity.target.entity.alive) {
+              const cfg = COMBAT_CONFIG.dragons.lightning;
+              const isConductive = hitEntity.target.entity.statuses.conductiveTimer > 0;
+              dealEntityDamage(hitEntity.target, {
+                amount: cfg.laserDps * step,
+                element: 'lightning',
+                extraMult: isConductive ? COMBAT_CONFIG.multipliers.conductiveLaserMult : 1.0,
+                tag: isConductive ? 'YÜKLÜ!' : ''
+              });
+              if (hitEntity.target.entity.alive) {
+                hitEntity.target.entity.addShockMeter(cfg.laserShockRatePerSec * step);
+              }
+            }
+          }
+        }
       } else {
+        laserDamageTimer = 0.0;
         beamMarkTracker.active = false;
         hideBeamVisuals();
         if (audio.started && audio.ctx && audio.lightningBeamGain) {
@@ -685,6 +797,39 @@ export const lightningDragonDef = {
         const sDt = dt / subSteps;
         for (let s = 0; s < subSteps; s++) {
           sp.pos.addScaledVector(sp.vel, sDt);
+          const directTarget = queryEntityHitSphere ? queryEntityHitSphere(sp.pos.x, sp.pos.y, sp.pos.z, 1.35) : null;
+          if (directTarget) {
+            if (dealEntityDamage) {
+              const cfg = COMBAT_CONFIG.dragons.lightning;
+              dealEntityDamage(directTarget, {
+                amount: cfg.spearBaseDamage,
+                element: 'lightning'
+              });
+              // 1. Yetenek Mızrak: Yüklü işaretler + her top %30 Çarpılma Barı doldurur.
+              // Yalnızca aynı 3x (300%) atışından çıkan 3 topun 3'ü de aynı hedefe isabet ederse bardan bağımsız ÇARPILMA tetiklenir!
+              if (directTarget.entity && directTarget.entity.alive) {
+                directTarget.entity.applyConductive(cfg.conductiveDuration);
+                let triggeredBy3xCombo = false;
+                if (sp.volleyTotal === 3 && volleyHitTrackers.has(sp.volleyId)) {
+                  const tracker = volleyHitTrackers.get(sp.volleyId);
+                  const prevHits = tracker.hitsByTarget.get(directTarget.id) || 0;
+                  const nextHits = prevHits + 1;
+                  tracker.hitsByTarget.set(directTarget.id, nextHits);
+                  if (nextHits >= 3) {
+                    triggeredBy3xCombo = true;
+                    directTarget.entity.forceTriggerShock('3x TAM İSABET!');
+                  }
+                }
+                if (!triggeredBy3xCombo) {
+                  directTarget.entity.addShockMeter(cfg.spearShockFill, { raw: true });
+                }
+              }
+            }
+            spawnLightningStrike(sp.pos.clone(), 'target');
+            playThunderStrike();
+            hitTriggered = true;
+            break;
+          }
           const hit = mapManager.checkAttackSurfaceHit(sp.pos.x, sp.pos.y, sp.pos.z, 1.0);
           if (hit.hit) {
             spawnLightningStrike(new THREE.Vector3(sp.pos.x, hit.y, sp.pos.z), hit.type);
@@ -764,7 +909,8 @@ export const lightningDragonDef = {
         chargeLabel,
         chargeValueText,
         chargeRatio,
-        slot1CooldownRatio: state.spearCooldown / 1.0
+        thresholdMark,
+        slot1CooldownRatio: state.spearCooldown / Math.max(0.1, state.spearCooldownTotal)
       };
     }
 

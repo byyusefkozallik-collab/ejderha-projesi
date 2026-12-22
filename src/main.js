@@ -272,6 +272,7 @@ function buildDragonShowcaseCards() {
         <div class="dragon-card-skills">
           <span>1: ${def.theme.slot1.icon} ${def.theme.slot1.name}</span>
           <span>2: ${def.theme.slot2.icon} ${def.theme.slot2.name}</span>
+          ${def.theme.slot3 ? `<span>3: ${def.theme.slot3.icon} ${def.theme.slot3.name}</span>` : ''}
         </div>
       </div>
     `;
@@ -385,7 +386,7 @@ function clearAllKeys() {
 // --- OYUN İÇİ TUŞ KİLİDİ (Opera / Chrome Tam Ekran Kısayol Engelleme) ---
 const GAME_LOCKED_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyC',
-  'KeyT', 'KeyH', 'KeyM', 'Digit1', 'Digit2', 'Space',
+  'KeyT', 'KeyH', 'KeyM', 'Digit1', 'Digit2', 'Digit3', 'Space',
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'
 ];
 
@@ -443,11 +444,26 @@ window.addEventListener('keydown', (e) => {
     perfMonitor.toggle();
     return;
   }
+  if (e.code === 'F4') {
+    e.preventDefault();
+    combat.toggleTestTargets();
+    return;
+  }
+  if (e.code === 'F5') {
+    e.preventDefault();
+    combat.summonTestTargetsInFront();
+    return;
+  }
+  if (e.code === 'F6') {
+    e.preventDefault();
+    if (combat.triggerSelfShockTest) combat.triggerSelfShockTest();
+    return;
+  }
 
   if (e.code === 'KeyF') {
     if (!keys.KeyF) {
       keys.KeyF = true;
-      combat.handleFirePress();
+      if (!flight.controlLocked) combat.handleFirePress();
     }
     return;
   }
@@ -456,19 +472,24 @@ window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (wasDown || e.repeat) return;
 
-  if (e.code === 'Digit1') {
-    combat.selectAbility(1);
-  } else if (e.code === 'Digit2') {
-    combat.selectAbility(2);
+  if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
+    const slotNum = Number(e.code.replace('Digit', ''));
+    const slotEl = document.getElementById(`slot-${slotNum}`);
+    if (!flight.controlLocked && slotEl && slotEl.style.display !== 'none') {
+      combat.selectAbility(slotNum);
+    }
   } else if (e.code === 'Space') {
+    if (flight.controlLocked) return;
     if (flight.mode === 'grounded') {
       dragonSys.triggerInstantTakeoff();
     } else {
       flight.flapBoost = Math.min(1.2, flight.flapBoost + 0.85);
     }
   } else if (e.code === 'KeyC') {
+    if (flight.controlLocked) return;
     dragonSys.tryCloseRangeLanding();
   } else if (e.code === 'KeyG') {
+    if (flight.controlLocked) return;
     if (flight.mode === 'airborne') {
       flight.hoverMode = !flight.hoverMode;
     }
@@ -490,12 +511,6 @@ window.addEventListener('keydown', (e) => {
 }, { passive: false });
 
 window.addEventListener('keyup', (e) => {
-  if (e.code === 'F3') {
-    e.preventDefault();
-    perfMonitor.toggle();
-    return;
-  }
-
   if (e.code === 'KeyF') {
     if (keys.KeyF) {
       keys.KeyF = false;
@@ -540,6 +555,7 @@ if (btnWorldWeatherEl) {
 // HUD & ESC Menü buton tıklamaları
 if (combat.slot1El) combat.slot1El.addEventListener('click', () => combat.selectAbility(1));
 if (combat.slot2El) combat.slot2El.addEventListener('click', () => combat.selectAbility(2));
+if (combat.slot3El) combat.slot3El.addEventListener('click', () => combat.selectAbility(3));
 if (btnPauseEl) btnPauseEl.addEventListener('click', () => setPaused(true));
 if (btnResumeEl) btnResumeEl.addEventListener('click', () => setPaused(false, true));
 if (btnOpenDragonsEl) btnOpenDragonsEl.addEventListener('click', () => setPauseView('dragons'));

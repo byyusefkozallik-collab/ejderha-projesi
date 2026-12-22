@@ -1,27 +1,132 @@
 import * as THREE from 'three';
 import { initAudio, playSteamSound, silenceAllAudio } from '../core/audio.js';
 import { emitEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
+import { createCombatEntity, STATUS_REGISTRY, registerStatusEffect } from '../core/combatStatus.js';
 
 const MAX_TARGET_EXT_SPEED = 30.0;
 
 export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonRegistry) {
   const { dragonRoot, mouthAnchor, mouthChargeCore, mouthLight, aimState } = dragonSys;
 
-  // HUD Referansları
+  // HUD Referansları (Genişletilebilir 3+ Yetenek Slotu)
   const slot1El = document.getElementById('slot-1');
   const slot2El = document.getElementById('slot-2');
+  const slot3El = document.getElementById('slot-3');
   const slot1IconEl = slot1El.querySelector('.ability-icon');
   const slot1NameEl = slot1El.querySelector('.ability-name');
   const slot2IconEl = slot2El.querySelector('.ability-icon');
   const slot2NameEl = slot2El.querySelector('.ability-name');
+  const slot3IconEl = slot3El ? slot3El.querySelector('.ability-icon') : null;
+  const slot3NameEl = slot3El ? slot3El.querySelector('.ability-name') : null;
   const slot1CdBar = document.getElementById('slot-1-cd-bar');
   const slot1CdFill = document.getElementById('slot-1-cd-fill');
+  const slot3CdBar = document.getElementById('slot-3-cd-bar');
+  const slot3CdFill = document.getElementById('slot-3-cd-fill');
 
   const chargeBarEl = document.getElementById('dragon-charge-bar');
   const chargeLabelEl = document.getElementById('charge-label');
   const chargeMultEl = document.getElementById('charge-mult');
   const chargeFillEl = document.getElementById('charge-fill');
   const chargeThresholdEl = document.getElementById('charge-threshold');
+  const combatOverlayEl = document.getElementById('combat-overlay');
+  const playerHpWrapEl = document.getElementById('player-hp-wrap');
+  const playerHpFillEl = document.getElementById('player-hp-fill');
+  const playerHpDelayEl = document.getElementById('player-hp-delay');
+  const playerHpTextEl = document.getElementById('player-hp-text');
+  const playerHpLabelEl = document.querySelector('.player-hp-label');
+  const playerMeterRowEl = document.getElementById('player-meter-row');
+  const playerStatusRowEl = document.getElementById('player-status-row');
+
+  const ELEMENT_POPUP_COLORS = {
+    fire: '#fb923c',
+    frost: '#38bdf8',
+    lightning: '#facc15',
+    venom: '#84cc16',
+    wind: '#e0f2fe',
+    neutral: '#f8fafc'
+  };
+
+  // Oyuncu ejderhası için ortak CombatEntity (ileride multiplayer & çevre hasarlarına hazır)
+  const playerEntity = createCombatEntity({
+    id: 'player',
+    name: 'Ejderha',
+    maxHp: COMBAT_CONFIG.hp.playerMaxHp,
+    radius: 3.0,
+    pos: dragonRoot.position,
+    isPlayer: true
+  });
+
+  // Yüzen hasar sayıları (Floating Damage Popups)
+  const damagePopups = [];
+  function spawnDamagePopup(worldPos, finalDamage, mult, element = 'neutral', tag = '', isDot = false) {
+    if (!combatOverlayEl || finalDamage <= 0) return;
+    const el = document.createElement('div');
+    const boosted = !isDot && mult >= 1.2;
+    el.className = `dmg-popup${isDot ? ' is-dot' : ''}${boosted ? ' is-boosted' : ''}`;
+    el.style.color = ELEMENT_POPUP_COLORS[element] || ELEMENT_POPUP_COLORS.neutral;
+    const multTxt = !isDot && Math.abs(mult - 1.0) >= 0.05 ? ` x${mult.toFixed(2)}` : '';
+    const tagTxt = tag ? `${tag} ` : '';
+    el.textContent = `${tagTxt}-${finalDamage}${multTxt}`;
+    combatOverlayEl.appendChild(el);
+    damagePopups.push({
+      el,
+      pos: worldPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2.2, 1.8, (Math.random() - 0.5) * 2.2)),
+      velY: isDot ? 4.5 : 8.5,
+      life: isDot ? 0.72 : 1.05,
+      maxLife: isDot ? 0.72 : 1.05
+    });
+    if (damagePopups.length > 42) {
+      const old = damagePopups.shift();
+      old.el.remove();
+    }
+  }
+
+  function renderStatusBadgesHtml(badges) {
+    if (!badges || badges.length === 0) return '';
+    return badges
+      .map((b) => `<span class="status-badge" style="color:${b.color}">${b.icon} ${b.text}</span>`)
+      .join('');
+  }
+
+  function renderStatusMetersHtml(meters) {
+    if (!meters || meters.length === 0) return '';
+    return meters
+      .map(
+        (m) =>
+          `<div class="status-meter-wrap${m.active ? ' is-active' : ''}" title="${m.label}">` +
+          `<div class="status-meter-track"><div class="status-meter-fill" style="width:${(
+            THREE.MathUtils.clamp(m.ratio, 0, 1) * 100
+          ).toFixed(1)}%;background:${m.color}"></div></div>` +
+          `</div>`
+      )
+      .join('');
+  }
+
+  function updatePlayerHpHud() {
+    if (!playerHpFillEl || !playerHpTextEl) return;
+    const ratio = THREE.MathUtils.clamp(playerEntity.hp / Math.max(1, playerEntity.maxHp), 0, 1);
+    const pct = `${(ratio * 100).toFixed(1)}%`;
+    playerHpFillEl.style.width = pct;
+    if (playerHpDelayEl) playerHpDelayEl.style.width = pct;
+    playerHpTextEl.textContent = `${Math.ceil(playerEntity.hp)} / ${playerEntity.maxHp}`;
+    if (ratio > 0.5) {
+      playerHpFillEl.style.background = 'linear-gradient(90deg, #16a34a 0%, #4ade80 100%)';
+    } else if (ratio > 0.25) {
+      playerHpFillEl.style.background = 'linear-gradient(90deg, #d97706 0%, #facc15 100%)';
+    } else {
+      playerHpFillEl.style.background = 'linear-gradient(90deg, #b91c1c 0%, #f87171 100%)';
+    }
+    if (playerHpWrapEl) {
+      playerHpWrapEl.classList.toggle('control-locked', playerEntity.isControlLocked());
+    }
+    if (playerMeterRowEl) {
+      playerMeterRowEl.innerHTML = renderStatusMetersHtml(playerEntity.getActiveMeters());
+    }
+    if (playerStatusRowEl) {
+      playerStatusRowEl.innerHTML = renderStatusBadgesHtml(playerEntity.getActiveStatusBadges());
+    }
+  }
 
   let activeAbility = 1;
   let activeDragonDef = null;
@@ -113,20 +218,39 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     chargeSparks.push({ mesh, mat, life: 1.0 });
   }
 
-  // --- GEÇİCİ TEK OYUNCULU TEST KÜRELERİ (Sadece Boğaz Haritasında Aktif) ---
+  // --- EVRENSEL TEST HEDEFLERİ (DUMMY) — Her İki Haritada Çalışır (F4 Aç/Kapa, F5 Önüne Çağır/Sıfırla) ---
   let testTargetsActive = true;
   const windTestTargets = [];
   const testSphereGeo = new THREE.SphereGeometry(1.0, 18, 14);
   const testRingGeo = new THREE.TorusGeometry(1.25, 0.06, 8, 24);
   testRingGeo.rotateX(Math.PI / 2);
 
+  function createTargetHpPlateEl(label) {
+    if (!combatOverlayEl) return null;
+    const plate = document.createElement('div');
+    plate.className = 'target-hp-plate';
+    plate.innerHTML =
+      `<div class="target-hp-title"><span>${label}</span><span class="target-hp-nums">1000/1000</span></div>` +
+      `<div class="target-hp-track"><div class="target-hp-fill"></div></div>` +
+      `<div class="target-meter-row"></div>` +
+      `<div class="target-status-row"></div>`;
+    combatOverlayEl.appendChild(plate);
+    return {
+      root: plate,
+      nums: plate.querySelector('.target-hp-nums'),
+      fill: plate.querySelector('.target-hp-fill'),
+      meters: plate.querySelector('.target-meter-row'),
+      statuses: plate.querySelector('.target-status-row')
+    };
+  }
+
   function initWindTestTargets() {
     const sp = mapManager.getSpawnPoint();
     const specs = [
-      { id: 'test_low', x: sp.x - 28, y: 14, z: sp.z - 85, radius: 3.4, color: 0x38bdf8 },
-      { id: 'test_bridge', x: sp.x + 24, y: 43, z: sp.z - 125, radius: 3.8, color: 0xf59e0b },
-      { id: 'test_mid', x: sp.x - 10, y: 78, z: sp.z - 105, radius: 4.2, color: 0xa855f7 },
-      { id: 'test_high', x: sp.x + 32, y: 115, z: sp.z - 155, radius: 4.5, color: 0xec4899 }
+      { id: 'dummy_1', label: 'Hedef 1 (Sabit)', ox: -28, oy: -4, oz: -82, radius: 3.8, color: 0x38bdf8, patrol: false },
+      { id: 'dummy_2', label: 'Hedef 2 (Sabit)', ox: 26, oy: 4, oz: -115, radius: 4.0, color: 0xf59e0b, patrol: false },
+      { id: 'dummy_3', label: 'Hedef 3 (Yüksek)', ox: -8, oy: 24, oz: -98, radius: 4.2, color: 0xa855f7, patrol: false },
+      { id: 'dummy_4', label: 'Hedef 4 (Hareketli)', ox: 0, oy: 8, oz: -135, radius: 4.2, color: 0xec4899, patrol: true }
     ];
 
     specs.forEach((s) => {
@@ -139,7 +263,10 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       });
       const mesh = new THREE.Mesh(testSphereGeo, mat);
       mesh.scale.setScalar(s.radius);
-      mesh.position.set(s.x, s.y, s.z);
+      const px = sp.x + s.ox;
+      const py = Math.max(12, sp.y + s.oy);
+      const pz = sp.z + s.oz;
+      mesh.position.set(px, py, pz);
 
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xe0f2fe,
@@ -150,47 +277,170 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       mesh.add(ring);
       scene.add(mesh);
 
-      windTestTargets.push({
+      const posVec = new THREE.Vector3(px, py, pz);
+      const plate = createTargetHpPlateEl(s.label);
+
+      const targetObj = {
         id: s.id,
+        label: s.label,
         mesh,
         mat,
+        plate,
         baseColor: s.color,
         radius: s.radius,
-        pos: new THREE.Vector3(s.x, s.y, s.z),
-        homePos: new THREE.Vector3(s.x, s.y, s.z),
+        offset: new THREE.Vector3(s.ox, s.oy, s.oz),
+        pos: posVec,
+        homePos: posVec.clone(),
+        patrol: s.patrol,
+        patrolAngle: 0.0,
+        lockDir: new THREE.Vector3(1, 0, 0),
+        shockSparkTimer: 0.0,
         externalVelocity: new THREE.Vector3(),
         flashTimer: 0.0,
-        splashCooldown: 0.0
+        splashCooldown: 0.0,
+        wallSlamCooldown: 0.0,
+        entity: null
+      };
+
+      targetObj.entity = createCombatEntity({
+        id: s.id,
+        name: s.label,
+        maxHp: COMBAT_CONFIG.hp.dummyMaxHp,
+        radius: s.radius,
+        pos: posVec,
+        isPlayer: false,
+        onDamage: ({ finalDamage, mult, element, tag, isDot }) => {
+          targetObj.flashTimer = isDot ? 0.14 : 0.32;
+          spawnDamagePopup(targetObj.pos, finalDamage, mult, element, tag, isDot);
+        },
+        onDeath: () => {
+          spawnSurfaceParticles(targetObj.pos, 18, targetObj.baseColor, 1.35, 16.0);
+          targetObj.mesh.visible = false;
+          if (targetObj.plate) targetObj.plate.root.style.display = 'none';
+        },
+        onRespawn: () => {
+          targetObj.externalVelocity.set(0, 0, 0);
+          targetObj.pos.copy(targetObj.homePos);
+          targetObj.mesh.position.copy(targetObj.homePos);
+          targetObj.mesh.visible = testTargetsActive;
+        }
       });
+
+      windTestTargets.push(targetObj);
     });
   }
   initWindTestTargets();
 
-  function syncForActiveMap() {
-    const isBosphorus = mapManager.getActiveMapId() === 'bosphorus';
-    testTargetsActive = isBosphorus;
+  function positionTargetsRelativeTo(anchorPos, yaw = Math.PI) {
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
     for (let i = 0; i < windTestTargets.length; i++) {
       const t = windTestTargets[i];
-      t.mesh.visible = isBosphorus;
-      t.externalVelocity.set(0, 0, 0);
+      const distFwd = Math.abs(t.offset.z);
+      const distSide = t.offset.x;
+      const nx = anchorPos.x + fwdX * distFwd + rightX * distSide;
+      const nz = anchorPos.z + fwdZ * distFwd + rightZ * distSide;
+      const groundY = mapManager.getLandingSupportHeight(nx, anchorPos.y + t.offset.y + 8, nz);
+      const ny = Math.max(groundY + t.radius + 5.0, anchorPos.y + t.offset.y);
+
+      t.homePos.set(nx, ny, nz);
       t.pos.copy(t.homePos);
+      t.externalVelocity.set(0, 0, 0);
+      t.entity.resetFull();
       t.mesh.position.copy(t.homePos);
+      t.mesh.visible = testTargetsActive;
     }
   }
 
-  function checkWindTestTargetHit(x, y, z, projRadius = 1.4) {
-    if (!testTargetsActive) return false;
+  function syncForActiveMap() {
+    const sp = mapManager.getSpawnPoint();
+    positionTargetsRelativeTo(new THREE.Vector3(sp.x, sp.y, sp.z), sp.yaw !== undefined ? sp.yaw : Math.PI);
+  }
+
+  function toggleTestTargets() {
+    testTargetsActive = !testTargetsActive;
     for (let i = 0; i < windTestTargets.length; i++) {
       const t = windTestTargets[i];
+      t.mesh.visible = testTargetsActive && t.entity.alive;
+      if (!testTargetsActive && t.plate) {
+        t.plate.root.style.display = 'none';
+      }
+    }
+    return testTargetsActive;
+  }
+
+  function summonTestTargetsInFront() {
+    testTargetsActive = true;
+    positionTargetsRelativeTo(dragonRoot.position, dragonSys.flight.yaw);
+  }
+
+  // --- ORTAK HEDEF SORGULAMA VE HASAR UYGULAMA API'Sİ (TÜM 5 EJDERHA İÇİN) ---
+  function queryEntityHitSphere(x, y, z, projRadius = 1.4) {
+    if (!testTargetsActive) return null;
+    for (let i = 0; i < windTestTargets.length; i++) {
+      const t = windTestTargets[i];
+      if (!t.entity.alive) continue;
       const dx = x - t.pos.x;
       const dy = y - t.pos.y;
       const dz = z - t.pos.z;
       const hitR = t.radius + projRadius;
       if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
-        return true;
+        return t;
       }
     }
-    return false;
+    return null;
+  }
+
+  function queryEntityHitRay(origin, dir, maxDist = 150.0, beamRadius = 1.6) {
+    if (!testTargetsActive) return null;
+    let best = null;
+    let bestDist = maxDist;
+    for (let i = 0; i < windTestTargets.length; i++) {
+      const t = windTestTargets[i];
+      if (!t.entity.alive) continue;
+      const ox = t.pos.x - origin.x;
+      const oy = t.pos.y - origin.y;
+      const oz = t.pos.z - origin.z;
+      const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (proj < 0 || proj > bestDist) continue;
+      const px = origin.x + dir.x * proj;
+      const py = origin.y + dir.y * proj;
+      const pz = origin.z + dir.z * proj;
+      const dPerp = Math.hypot(t.pos.x - px, t.pos.y - py, t.pos.z - pz);
+      if (dPerp <= t.radius + beamRadius) {
+        bestDist = proj;
+        best = { target: t, dist: proj, point: new THREE.Vector3(px, py, pz) };
+      }
+    }
+    return best;
+  }
+
+  function queryEntitiesInRadius(center, radius) {
+    const out = [];
+    if (!testTargetsActive) return out;
+    for (let i = 0; i < windTestTargets.length; i++) {
+      const t = windTestTargets[i];
+      if (!t.entity.alive) continue;
+      const dist = t.pos.distanceTo(center);
+      if (dist <= radius + t.radius) {
+        out.push({ target: t, dist });
+      }
+    }
+    return out;
+  }
+
+  function dealEntityDamage(target, payload) {
+    if (!target || !target.entity || !target.entity.alive) {
+      return { finalDamage: 0, mult: 1.0, killed: false };
+    }
+    return target.entity.applyDamage(payload);
+  }
+
+  function checkWindTestTargetHit(x, y, z, projRadius = 1.4) {
+    return queryEntityHitSphere(x, y, z, projRadius) !== null;
   }
 
   // 3 kademeli mesafe zayıflaması (0-30m / 30-60m / 60-90m yumuşak lerp geçişi)
@@ -236,13 +486,14 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     });
   }
 
-  // İlerleyen silindirik dalga çarpışma testi ve tek-vuruşlu itme
-  function applyWindCylinderForce(origin, dir, frontDist, length, cylRadius, baseImpulse, hitTargetsSet, maxRange) {
+  // İlerleyen silindirik dalga çarpışma testi, tek-vuruşlu itme ve dalga alan hasarı
+  function applyWindCylinderForce(origin, dir, frontDist, length, cylRadius, baseImpulse, hitTargetsSet, maxRange, waveDamage = 0) {
     const backDist = frontDist - length;
 
     if (testTargetsActive) {
       for (let i = 0; i < windTestTargets.length; i++) {
         const t = windTestTargets[i];
+        if (!t.entity.alive) continue;
         if (hitTargetsSet && hitTargetsSet.has(t.id)) continue;
 
         tmpWVec.subVectors(t.pos, origin);
@@ -259,6 +510,13 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
               t.externalVelocity.setLength(MAX_TARGET_EXT_SPEED);
             }
             t.flashTimer = 0.55;
+            if (waveDamage > 0) {
+              dealEntityDamage(t, {
+                amount: waveDamage * (0.45 + 0.55 * kDist),
+                element: 'wind',
+                tag: 'DALGA!'
+              });
+            }
           }
           if (hitTargetsSet) hitTargetsSet.add(t.id);
         }
@@ -272,18 +530,69 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     });
   }
 
-  function updateWindTestTargets(dt, elapsed) {
+  function updateWindTestTargets(dt, elapsed, camera) {
     if (!testTargetsActive) return;
     const bounds = mapManager.getBounds();
     for (let i = 0; i < windTestTargets.length; i++) {
       const t = windTestTargets[i];
+      t.entity.update(dt);
+      if (!t.entity.alive) continue;
+
       if (t.splashCooldown > 0) t.splashCooldown = Math.max(0, t.splashCooldown - dt);
+      if (t.wallSlamCooldown > 0) t.wallSlamCooldown = Math.max(0, t.wallSlamCooldown - dt);
+
+      // Hareketli devriye hedefi (Buz yavaşlatması hızı düşürür; Çarpılma kontrolü kilitleyip dümdüz ileri uçurur!)
+      const targetLocked = t.entity.isControlLocked();
+      if (targetLocked) {
+        t.shockSparkTimer += dt;
+        if (t.shockSparkTimer >= 0.12) {
+          t.shockSparkTimer = 0.0;
+          spawnSurfaceParticles(t.pos, 2, 0xfacc15, 0.7, 4.0);
+        }
+      }
+      if (t.patrol) {
+        if (targetLocked) {
+          // Çarpılma (1.5 sn): dönemez, son gittiği yönde dümdüz ileri uçar!
+          t.pos.addScaledVector(t.lockDir, 18.0 * dt);
+        } else {
+          const moveMul = t.entity.getMoveSpeedMultiplier();
+          t.patrolAngle += dt * 0.85 * moveMul;
+          const targetX = t.homePos.x + Math.cos(t.patrolAngle) * 24.0;
+          const targetZ = t.homePos.z + Math.sin(t.patrolAngle) * 18.0;
+          if (t.externalVelocity.length() < 2.0) {
+            const prevX = t.pos.x;
+            const prevZ = t.pos.z;
+            t.pos.x = THREE.MathUtils.lerp(t.pos.x, targetX, dt * 3.5 * moveMul);
+            t.pos.z = THREE.MathUtils.lerp(t.pos.z, targetZ, dt * 3.5 * moveMul);
+            const dx = t.pos.x - prevX;
+            const dz = t.pos.z - prevZ;
+            const dLen = Math.hypot(dx, dz);
+            if (dLen > 0.001) {
+              t.lockDir.set(dx / dLen, 0, dz / dLen);
+            }
+          }
+        }
+      }
 
       t.pos.addScaledVector(t.externalVelocity, dt);
       t.externalVelocity.multiplyScalar(Math.exp(-1.55 * dt));
 
       const extSpd = t.externalVelocity.length();
-      if (extSpd < 1.2) {
+      // Duvar Çarpması (Wall Slam) kontrolü
+      if (extSpd >= COMBAT_CONFIG.multipliers.wallSlamSpeedThreshold && t.wallSlamCooldown <= 0) {
+        const wallHit = mapManager.checkAttackSurfaceHit(t.pos.x, t.pos.y, t.pos.z, t.radius + 0.8);
+        if (wallHit && wallHit.hit && wallHit.type !== 'water') {
+          t.wallSlamCooldown = 0.9;
+          t.externalVelocity.multiplyScalar(-0.35);
+          dealEntityDamage(t, {
+            amount: COMBAT_CONFIG.multipliers.wallSlamDamage,
+            element: 'wind',
+            tag: 'DUVAR!'
+          });
+        }
+      }
+
+      if (!t.patrol && extSpd < 1.2) {
         t.pos.lerp(t.homePos, dt * 0.45);
       }
 
@@ -304,15 +613,44 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
 
       const bob = extSpd < 1.5 ? Math.sin(elapsed * 2.1 + i * 1.3) * 0.45 : 0.0;
       t.mesh.position.set(t.pos.x, t.pos.y + bob, t.pos.z);
-      t.mesh.rotation.y += dt * (0.6 + extSpd * 0.12);
+      t.mesh.rotation.y += dt * (0.6 + extSpd * 0.12) * t.entity.getTurnSpeedMultiplier();
 
       if (t.flashTimer > 0) {
         t.flashTimer = Math.max(0, t.flashTimer - dt);
         t.mat.emissive.setHex(0xffffff);
         t.mat.emissiveIntensity = 0.4 + t.flashTimer * 2.2;
       } else {
-        t.mat.emissive.setHex(t.baseColor);
-        t.mat.emissiveIntensity = 0.35;
+        // STATUS_REGISTRY önceliğine göre 3D hedef görsel parıltısı (yeni durumlar otomatik çalışır)
+        const glow = t.entity.getDominantVisualGlow(elapsed);
+        if (glow) {
+          t.mat.emissive.setHex(glow.hex);
+          t.mat.emissiveIntensity = glow.intensity;
+        } else {
+          t.mat.emissive.setHex(t.baseColor);
+          t.mat.emissiveIntensity = 0.35;
+        }
+      }
+
+      // Yüzen Hedef Can Barı + Canlı Durum Metresi (3D -> 2D ekran projeksiyonu)
+      if (t.plate && camera) {
+        tmpProj.set(t.pos.x, t.pos.y + t.radius + 2.8, t.pos.z).project(camera);
+        const distCam = camera.position.distanceTo(t.pos);
+        if (tmpProj.z < 1.0 && distCam < 480) {
+          const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+          const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+          t.plate.root.style.display = 'block';
+          t.plate.root.style.left = `${sx}px`;
+          t.plate.root.style.top = `${sy}px`;
+          const ratio = THREE.MathUtils.clamp(t.entity.hp / Math.max(1, t.entity.maxHp), 0, 1);
+          t.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+          t.plate.nums.textContent = `${Math.ceil(t.entity.hp)}/${t.entity.maxHp}`;
+          if (t.plate.meters) {
+            t.plate.meters.innerHTML = renderStatusMetersHtml(t.entity.getActiveMeters());
+          }
+          t.plate.statuses.innerHTML = renderStatusBadgesHtml(t.entity.getActiveStatusBadges());
+        } else {
+          t.plate.root.style.display = 'none';
+        }
       }
     }
   }
@@ -374,6 +712,13 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     getMouthWorldPosition,
     getDragonAimDirection,
     checkWindTestTargetHit,
+    queryEntityHitSphere,
+    queryEntityHitRay,
+    queryEntitiesInRadius,
+    dealEntityDamage,
+    playerEntity,
+    registerStatusEffect,
+    STATUS_REGISTRY,
     applyWindRadialForce,
     applyWindCylinderForce,
     getActiveAbility: () => activeAbility
@@ -394,7 +739,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     const glow = t.hudGlow || 'rgba(255, 115, 25, 0.35)';
     const barGrad = t.hudBarGradient || 'linear-gradient(90deg, #ff7b00, #ffd166)';
 
-    [slot1El, slot2El, chargeBarEl].forEach((el) => {
+    [slot1El, slot2El, slot3El, chargeBarEl].forEach((el) => {
       if (!el) return;
       el.style.setProperty('--dragon-accent', accent);
       el.style.setProperty('--dragon-glow', glow);
@@ -409,6 +754,17 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     slot2IconEl.textContent = t.slot2.icon;
     slot2NameEl.textContent = t.slot2.name;
     slot2El.title = t.slot2.title;
+
+    if (slot3El) {
+      if (t.slot3) {
+        slot3El.style.display = '';
+        if (slot3IconEl) slot3IconEl.textContent = t.slot3.icon;
+        if (slot3NameEl) slot3NameEl.textContent = t.slot3.name;
+        slot3El.title = t.slot3.title;
+      } else {
+        slot3El.style.display = 'none';
+      }
+    }
   }
 
   function updateHudFromState(hud) {
@@ -417,6 +773,15 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       slot1CdFill.style.width = `${THREE.MathUtils.clamp((1 - hud.slot1CooldownRatio) * 100, 0, 100)}%`;
     } else {
       slot1CdBar.classList.remove('visible');
+    }
+
+    if (slot3CdBar && slot3CdFill) {
+      if (hud && hud.slot3CooldownRatio > 0) {
+        slot3CdBar.classList.add('visible');
+        slot3CdFill.style.width = `${THREE.MathUtils.clamp((1 - hud.slot3CooldownRatio) * 100, 0, 100)}%`;
+      } else {
+        slot3CdBar.classList.remove('visible');
+      }
     }
 
     if (hud && hud.slot1DynamicName) {
@@ -476,6 +841,15 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       activeController.onSelect();
     }
 
+    // Seçilen ejderhada 3. slot yoksa aktif slotu 1'e çek
+    if (activeAbility === 3 && !nextDef.theme.slot3) {
+      activeAbility = 1;
+    }
+    document.querySelectorAll('.ability-slot').forEach((el, idx) => {
+      const num = Number(el.dataset.slot || idx + 1);
+      el.classList.toggle('active', num === activeAbility);
+    });
+
     mouthChargeCore.visible = false;
     mouthLight.intensity = 0;
     updateHudFromState(null);
@@ -484,10 +858,26 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       card.classList.toggle('selected', card.dataset.dragonId === nextDef.id);
     });
 
+    // Seçilen ejderhanın pasif özelliklerini (Max HP, hız/çeviklik çarpanı, zırh) canlı uygula
+    const dCfg = COMBAT_CONFIG.dragons[nextDef.id];
+    if (dCfg && dCfg.passive) {
+      playerEntity.setPassiveProfile(dCfg.passive);
+      playerEntity.setWindShield(false);
+      dragonSys.flight.passiveSpeedMult = dCfg.passive.speedMult || 1.0;
+      dragonSys.flight.passiveTurnMult = dCfg.passive.turnMult || 1.0;
+      if (playerHpLabelEl) {
+        playerHpLabelEl.textContent = dCfg.passive.name.toUpperCase();
+        playerHpLabelEl.title = dCfg.passive.summary;
+      }
+    }
+
     emitEvent(WORLD_EVENTS.DRAGON_CHANGED, { id: nextDef.id, name: nextDef.name });
   }
 
   function selectAbility(slotNum) {
+    if (playerEntity.isControlLocked()) return;
+    const targetSlotEl = document.getElementById(`slot-${slotNum}`);
+    if (!targetSlotEl || targetSlotEl.style.display === 'none') return;
     if (activeAbility === slotNum) return;
     if (activeController && activeController.canSwitchAbility && !activeController.canSwitchAbility(slotNum)) {
       return;
@@ -495,8 +885,11 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
 
     const prevSlot = activeAbility;
     activeAbility = slotNum;
-    slot1El.classList.toggle('active', slotNum === 1);
-    slot2El.classList.toggle('active', slotNum === 2);
+    const allSlotEls = document.querySelectorAll('.ability-slot');
+    allSlotEls.forEach((el, idx) => {
+      const num = Number(el.dataset.slot || idx + 1);
+      el.classList.toggle('active', num === slotNum);
+    });
 
     if (activeController && activeController.onAbilityChange) {
       activeController.onAbilityChange(slotNum, prevSlot);
@@ -504,6 +897,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function handleFirePress() {
+    if (playerEntity.isControlLocked()) return;
     initAudio();
     if (activeController && activeController.onFirePress) {
       activeController.onFirePress(activeAbility);
@@ -516,6 +910,11 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     }
   }
 
+  function triggerSelfShockTest() {
+    playerEntity.triggerShock(COMBAT_CONFIG.dragons.lightning.shockDuration, 0);
+    spawnSurfaceParticles(dragonRoot.position, 14, 0xfacc15, 1.35, 6.0);
+  }
+
   function cancelActiveAttacksOnPause() {
     if (activeController && activeController.onPause) {
       activeController.onPause();
@@ -525,17 +924,67 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
 
   const tmpMouthPos = new THREE.Vector3();
   const tmpProj = new THREE.Vector3();
+  let wasPlayerControlLocked = false;
+  let playerShockSparkTimer = 0.0;
 
   function updateCombat(dt, elapsed, keys, camera) {
     const safeDt = Math.min(dt, 0.05);
     if (steamAudioTimer > 0) steamAudioTimer = Math.max(0, steamAudioTimer - safeDt);
 
     getMouthWorldPosition(tmpMouthPos);
-    updateWindTestTargets(safeDt, elapsed);
+    playerEntity.update(safeDt);
+    dragonSys.flight.statusMoveMult = playerEntity.getMoveSpeedMultiplier();
+    dragonSys.flight.statusTurnMult = playerEntity.getTurnSpeedMultiplier();
+
+    const playerLocked = playerEntity.isControlLocked();
+    dragonSys.flight.controlLocked = playerLocked;
+    if (playerLocked && !wasPlayerControlLocked) {
+      // Çarpılma tetiklendiğinde devam eden şarj/saldırıları kes
+      cancelActiveAttacksOnPause();
+    }
+    wasPlayerControlLocked = playerLocked;
+
+    updatePlayerHpHud();
+    updateWindTestTargets(safeDt, elapsed, camera);
+
+    // Yüzen hasar sayılarını güncelle
+    for (let i = damagePopups.length - 1; i >= 0; i--) {
+      const dp = damagePopups[i];
+      dp.life -= safeDt;
+      if (dp.life <= 0) {
+        dp.el.remove();
+        damagePopups.splice(i, 1);
+        continue;
+      }
+      dp.pos.y += dp.velY * safeDt;
+      dp.velY *= Math.exp(-2.2 * safeDt);
+      tmpProj.copy(dp.pos).project(camera);
+      if (tmpProj.z < 1.0) {
+        dp.el.style.display = 'block';
+        dp.el.style.left = `${(tmpProj.x * 0.5 + 0.5) * window.innerWidth}px`;
+        dp.el.style.top = `${(-tmpProj.y * 0.5 + 0.5) * window.innerHeight}px`;
+        dp.el.style.opacity = `${THREE.MathUtils.clamp(dp.life / (dp.maxLife * 0.45), 0, 1)}`;
+      } else {
+        dp.el.style.display = 'none';
+      }
+    }
 
     let hudState = null;
     if (activeController && activeController.update) {
       hudState = activeController.update(safeDt, elapsed, keys, activeAbility);
+    }
+
+    if (playerLocked) {
+      dragonSys.visualState.bodyGlowColor = 0xfacc15;
+      dragonSys.visualState.bodyGlowIntensity = 0.85 + Math.sin(elapsed * 32.0) * 0.35;
+      playerShockSparkTimer += safeDt;
+      if (playerShockSparkTimer >= 0.09) {
+        playerShockSparkTimer = 0.0;
+        spawnSurfaceParticles(dragonRoot.position, 2, 0xfacc15, 0.75, 4.0);
+      }
+    } else if (dragonSys.visualState.bodyGlowColor === 0xfacc15) {
+      dragonSys.visualState.bodyGlowColor = null;
+      dragonSys.visualState.bodyGlowIntensity = 0.0;
     }
 
     updateHudFromState(hudState);
@@ -597,11 +1046,16 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   return {
     slot1El,
     slot2El,
+    slot3El,
     getActiveAbility: () => activeAbility,
     getActiveDragonId: () => (activeDragonDef ? activeDragonDef.id : null),
     selectDragon,
     selectAbility,
     syncForActiveMap,
+    toggleTestTargets,
+    summonTestTargetsInFront,
+    triggerSelfShockTest,
+    playerEntity,
     handleFirePress,
     handleFireRelease,
     cancelActiveAttacksOnPause,

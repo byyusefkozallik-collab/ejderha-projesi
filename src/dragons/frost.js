@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { envState } from '../core/environment.js';
 import {
   audio,
@@ -63,7 +64,7 @@ export const frostDragonDef = {
     slot2: {
       icon: '🌨️',
       name: 'Kar Fırtınası',
-      title: 'Basılı tut (%100): Kanatlar kasılır, bırakınca havada 3x / yerde 4x fırtına patlar.'
+      title: 'Basılı tut (%100): Havada 3x (+3 Donma) / Yerde 4x (FULL Donma & Kırılma) fırtına patlar.'
     }
   },
 
@@ -78,7 +79,10 @@ export const frostDragonDef = {
       spawnWaterSteam,
       spawnInwardSpark,
       getMouthWorldPosition,
-      getDragonAimDirection
+      getDragonAimDirection,
+      queryEntityHitSphere,
+      queryEntitiesInRadius,
+      dealEntityDamage
     } = ctx;
     const { dragonRoot, extraGroup, mouthChargeCore, mouthLight, flight, visualState } = dragonSys;
 
@@ -399,6 +403,27 @@ export const frostDragonDef = {
         maxLife: 1.9
       });
 
+      // Kar Fırtınası (%100 Tam Şarjlı Alan Saldırısı):
+      // Havada direkt 3 Buz Oku eşdeğeri (+3 Donma), yerde bufflı 4x halinde direkt FULL etki (5/5 Donma + Kırılma)!
+      if (queryEntitiesInRadius && dealEntityDamage) {
+        const cfg = COMBAT_CONFIG.dragons.frost;
+        const baseDmg = grounded ? cfg.stormGroundDamage : cfg.stormAirDamage;
+        const chillToApply = grounded ? cfg.stormGroundChillStacks : cfg.stormAirChillStacks;
+        const hits = queryEntitiesInRadius(origin, radius);
+        hits.forEach(({ target, dist }) => {
+          const falloff = Math.max(0.55, 1.0 - (dist / (radius + target.radius)) * 0.45);
+          if (target.entity && target.entity.alive) {
+            target.entity.applyChill(chillToApply);
+            const isShatter = target.entity.statuses.chillStacks >= cfg.shatterMinStacks;
+            dealEntityDamage(target, {
+              amount: baseDmg * falloff,
+              element: 'frost',
+              tag: grounded ? 'TAM DONMA!' : (isShatter ? 'KIRILMA!' : 'FIRTINA (+3)')
+            });
+          }
+        });
+      }
+
       // Yüzey / Su / Hava Durumu Etkileşimleri
       const groundH = mapManager.getLandingSupportHeight(origin.x, origin.y, origin.z);
       const distToSurface = origin.y - Math.max(0, groundH);
@@ -668,6 +693,26 @@ export const frostDragonDef = {
         const sDt = dt / subSteps;
         for (let s = 0; s < subSteps; s++) {
           sp.pos.addScaledVector(sp.vel, sDt);
+          const directTarget = queryEntityHitSphere ? queryEntityHitSphere(sp.pos.x, sp.pos.y, sp.pos.z, 1.25) : null;
+          if (directTarget) {
+            if (dealEntityDamage && directTarget.entity && directTarget.entity.alive) {
+              const cfg = COMBAT_CONFIG.dragons.frost;
+              const wasShatter = directTarget.entity.statuses.chillStacks >= cfg.shatterMinStacks;
+              dealEntityDamage(directTarget, {
+                amount: cfg.shardBaseDamage,
+                element: 'frost',
+                tag: wasShatter ? 'KIRILDI!' : ''
+              });
+              // Her isabet eden buz oku kademeli Donma (+1) ekler (hız ve manevrayı kademeli düşürür)
+              if (directTarget.entity.alive) {
+                directTarget.entity.applyChill(1);
+              }
+            }
+            spawnSurfaceParticles(sp.pos, 10, 0x7dd3fc, 0.9, 14.0);
+            playFrostShatter();
+            hitTriggered = true;
+            break;
+          }
           const hit = mapManager.checkAttackSurfaceHit(sp.pos.x, sp.pos.y, sp.pos.z, 0.9);
           if (hit.hit) {
             const impactPos = new THREE.Vector3(sp.pos.x, hit.y, sp.pos.z);

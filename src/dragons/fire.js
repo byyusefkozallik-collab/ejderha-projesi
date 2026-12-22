@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import {
   audio,
   playFireballLaunch,
@@ -46,12 +47,12 @@ export const fireDragonDef = {
     slot1: {
       icon: '🔥',
       name: 'Ateş Topu',
-      title: 'Basılı tut: 0-2 sn şarjlı lav topu'
+      title: 'Basılı tut: 1x-3x şarjlı lav topu (1x:%25 · 2x:%50 · 3x:%75 Yanma Barı)'
     },
     slot2: {
       icon: '🐉',
       name: 'Alev Nefesi',
-      title: 'Basılı tut: 60m geniş alev konisi'
+      title: 'Basılı tut: 60m geniş alev konisi (aynı Yanma Barı\'nı doldurur)'
     }
   },
 
@@ -65,14 +66,19 @@ export const fireDragonDef = {
       spawnWaterSteam,
       spawnInwardSpark,
       getMouthWorldPosition,
-      getDragonAimDirection
+      getDragonAimDirection,
+      queryEntityHitSphere,
+      queryEntityHitRay,
+      queryEntitiesInRadius,
+      dealEntityDamage
     } = ctx;
+    let flameDamageTimer = 0.0;
     const { mouthChargeCore, mouthLight, visualState } = dragonSys;
 
     const state = {
       isCharging: false,
       chargeTime: 0.0,
-      maxChargeTime: 2.0,
+      maxChargeTime: COMBAT_CONFIG.dragons.fire.fireballMaxChargeTime,
       fireballCooldown: 0.0,
       isBreathing: false,
       sparkTimer: 0.0
@@ -144,7 +150,7 @@ export const fireDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(2.2 * scale, 14, 12), coreMat);
+      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(2.0 * scale, 14, 12), coreMat);
       coreMesh.position.copy(origin);
       scene.add(coreMesh);
 
@@ -156,17 +162,18 @@ export const fireDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(1.2 * scale, 2.6 * scale, 24), ringMat);
+      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(1.1 * scale, 2.4 * scale, 24), ringMat);
       ringMesh.rotation.x = -Math.PI / 2;
       ringMesh.position.set(origin.x, origin.y + 0.35, origin.z);
       scene.add(ringMesh);
 
-      const light = new THREE.PointLight(0xff6b00, 45 * scale, 90 * scale, 1.5);
+      const lightPeak = Math.min(88, 36 * scale);
+      const light = new THREE.PointLight(0xff6b00, lightPeak, Math.min(180, 75 * scale), 1.5);
       light.position.set(origin.x, origin.y + 3.5, origin.z);
       scene.add(light);
 
-      explosions.push({ coreMesh, coreMat, ringMesh, ringMat, light, life: 1.0, scale });
-      spawnSurfaceParticles(origin, Math.round(14 * scale), 0xff8c1a, scale * 1.25);
+      explosions.push({ coreMesh, coreMat, ringMesh, ringMat, light, lightPeak, life: 1.0, scale });
+      spawnSurfaceParticles(origin, Math.min(36, Math.round(12 * scale)), 0xff8c1a, Math.min(2.6, scale * 1.1));
 
       const onFlat = hitType === 'bridge' || hitType === 'stone';
       emitWorldImpact({
@@ -185,26 +192,27 @@ export const fireDragonDef = {
     }
 
     function launchChargedFireball() {
+      const cfg = COMBAT_CONFIG.dragons.fire;
       const ratio = THREE.MathUtils.clamp(state.chargeTime / state.maxChargeTime, 0, 1);
-      const sizeScale = 1.0 + ratio;
+      const sizeScale = THREE.MathUtils.lerp(cfg.fireballScaleMin, cfg.fireballScaleMax, ratio);
 
       const spawnPos = getMouthWorldPosition(new THREE.Vector3());
       const aimDir = getDragonAimDirection(new THREE.Vector3());
-      const launchSpeed = 112 + ratio * 28;
+      const launchSpeed = 112 + ratio * 38;
       const vel = aimDir.clone().multiplyScalar(launchSpeed);
       vel.y += 6.5;
 
       const fbGroup = new THREE.Group();
-      fbGroup.position.copy(spawnPos).addScaledVector(aimDir, 2.2);
+      fbGroup.position.copy(spawnPos).addScaledVector(aimDir, 2.2 + (sizeScale - 1.0) * 0.65);
 
       const coreMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.85 * sizeScale, 14, 12),
+        new THREE.SphereGeometry(0.78 * sizeScale, 14, 12),
         new THREE.MeshBasicMaterial({ color: 0xfff3b0 })
       );
       fbGroup.add(coreMesh);
 
       const outerMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(1.22 * sizeScale, 14, 12),
+        new THREE.SphereGeometry(1.14 * sizeScale, 14, 12),
         new THREE.MeshBasicMaterial({
           color: 0xff5a00,
           transparent: true,
@@ -215,7 +223,7 @@ export const fireDragonDef = {
       );
       fbGroup.add(outerMesh);
 
-      const fbLight = new THREE.PointLight(0xff6b00, 22 * sizeScale, 55 * sizeScale, 1.5);
+      const fbLight = new THREE.PointLight(0xff6b00, Math.min(54, 18 * sizeScale), Math.min(110, 48 * sizeScale), 1.5);
       fbGroup.add(fbLight);
       scene.add(fbGroup);
 
@@ -322,9 +330,9 @@ export const fireDragonDef = {
         showChargeBar = true;
 
         mouthChargeCore.visible = true;
-        const coreScale = (0.45 + chargeRatio * 1.18) * (1.0 + Math.sin(elapsed * 26) * 0.09);
+        const coreScale = (0.42 + chargeRatio * 1.65) * (1.0 + Math.sin(elapsed * 26) * 0.09);
         mouthChargeCore.scale.setScalar(coreScale);
-        mouthLight.intensity = 10 + chargeRatio * 30;
+        mouthLight.intensity = 10 + chargeRatio * 36;
 
         visualState.bodyGlowIntensity = 0.25 + chargeRatio * 0.85;
         visualState.jawOpenTarget = 0.28 + chargeRatio * 0.36;
@@ -414,7 +422,7 @@ export const fireDragonDef = {
         }
       }
 
-      // 3) Ateş Topu Balistiği
+      // 3) Ateş Topu Balistiği + Hedef Çarpışma & Büyüklük Çarpanlı Hasar
       for (let i = fireballs.length - 1; i >= 0; i--) {
         const fb = fireballs[i];
         fb.age += dt;
@@ -426,10 +434,38 @@ export const fireDragonDef = {
         for (let s = 0; s < subSteps; s++) {
           fb.vel.y -= 26.0 * sDt;
           fb.pos.addScaledVector(fb.vel, sDt);
-          const hit = mapManager.checkAttackSurfaceHit(fb.pos.x, fb.pos.y, fb.pos.z, 1.1 * fb.scale);
+          const directTarget = queryEntityHitSphere
+            ? queryEntityHitSphere(fb.pos.x, fb.pos.y, fb.pos.z, 1.3 * fb.scale)
+            : null;
+          const hit = directTarget
+            ? { hit: true, y: fb.pos.y, type: 'target' }
+            : mapManager.checkAttackSurfaceHit(fb.pos.x, fb.pos.y, fb.pos.z, 1.1 * fb.scale);
           if (hit.hit) {
-            spawnFireballExplosion(new THREE.Vector3(fb.pos.x, hit.y, fb.pos.z), fb.scale, hit.type);
+            const impactPos = new THREE.Vector3(fb.pos.x, hit.y, fb.pos.z);
+            spawnFireballExplosion(impactPos, fb.scale, hit.type);
             playFireballExplosion(fb.scale);
+            if (queryEntitiesInRadius && dealEntityDamage) {
+              const cfg = COMBAT_CONFIG.dragons.fire;
+              const sizeMult = THREE.MathUtils.clamp(fb.scale, cfg.fireballScaleMin, cfg.fireballScaleMax);
+              const damageMult = sizeMult * (1.0 + (sizeMult - 1.0) * cfg.fireballOverchargeBonus);
+              const isMaxTier = sizeMult >= 2.85;
+              const blastR = 6.5 * sizeMult;
+              const burnFillBase = sizeMult * cfg.fireballBurnFillPerScale; // 1x=%25, 2x=%50, 3x=%75
+              const hits = queryEntitiesInRadius(impactPos, blastR);
+              hits.forEach(({ target, dist }) => {
+                const falloff = target === directTarget ? 1.0 : Math.max(0.45, 1.0 - dist / (blastR + target.radius));
+                dealEntityDamage(target, {
+                  amount: cfg.fireballBaseDamage * falloff,
+                  element: 'fire',
+                  extraMult: damageMult,
+                  tag: isMaxTier ? 'DEV ALEV 3x!' : ''
+                });
+                if (target.entity && target.entity.alive) {
+                  // Alev Topu büyüklüğüyle orantılı Yanma Barı doldurur (1x:%25, 2x:%50, 3x:%75)
+                  target.entity.addBurnMeter(burnFillBase * falloff);
+                }
+              });
+            }
             hitTriggered = true;
             break;
           }
@@ -448,7 +484,28 @@ export const fireDragonDef = {
         }
       }
 
-      // 4) Alev Konisi Parçacıkları
+      // 4) Alev Konisi Parçacıkları + Sürekli Alev Hedef Hasarı & Ortak Yanma Barı
+      if (activelyBreathing && queryEntityHitRay && dealEntityDamage) {
+        flameDamageTimer += dt;
+        if (flameDamageTimer >= 0.25) {
+          const step = flameDamageTimer;
+          flameDamageTimer = 0.0;
+          const beamHit = queryEntityHitRay(tmpMouthPos, tmpAimDir, 56.0, 4.2);
+          if (beamHit && beamHit.target) {
+            const cfg = COMBAT_CONFIG.dragons.fire;
+            dealEntityDamage(beamHit.target, {
+              amount: cfg.flameStreamDps * step,
+              element: 'fire'
+            });
+            if (beamHit.target.entity && beamHit.target.entity.alive) {
+              beamHit.target.entity.addBurnMeter(cfg.flameBurnFillPerSec * step);
+            }
+          }
+        }
+      } else {
+        flameDamageTimer = 0.0;
+      }
+
       let flameDirty = false;
       for (let i = 0; i < FLAME_POOL; i++) {
         const fp = flameParticles[i];
@@ -503,16 +560,19 @@ export const fireDragonDef = {
           ex.coreMat.opacity = ex.life * 0.95;
           ex.ringMesh.scale.set(g * 1.4, g * 1.4, 1);
           ex.ringMat.opacity = ex.life * 0.85;
-          ex.light.intensity = ex.life * 45 * ex.scale;
+          ex.light.intensity = ex.life * (ex.lightPeak || 45 * ex.scale);
         }
       }
 
+      const fireCfg = COMBAT_CONFIG.dragons.fire;
+      const currentMult = THREE.MathUtils.lerp(fireCfg.fireballScaleMin, fireCfg.fireballScaleMax, chargeRatio);
       return {
         showChargeBar,
         isMaxed,
-        chargeLabel: isMaxed ? 'MAKS GÜÇ' : 'LAV ŞARJI',
-        chargeValueText: `${(1.0 + chargeRatio).toFixed(1)}x`,
+        chargeLabel: isMaxed ? 'MAKS GÜÇ (3.0x)' : (currentMult >= 2.0 ? 'BÜYÜK LAV TOPU' : 'LAV ŞARJI'),
+        chargeValueText: `${currentMult.toFixed(1)}x`,
         chargeRatio,
+        thresholdMark: 0.5,
         slot1CooldownRatio: state.fireballCooldown / 1.0
       };
     }

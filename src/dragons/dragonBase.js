@@ -688,6 +688,10 @@ export function createDragonSystem(scene, mapManager, decals) {
     hoverBlend: 0.0,
     hoverForwardSpeed: HOVER_FORWARD_SPEED,
     baseCruiseSpeed: 38.0,
+    passiveSpeedMult: 1.0,
+    passiveTurnMult: 1.0,
+    statusMoveMult: 1.0,
+    statusTurnMult: 1.0,
     speedOverride: null, // Rüzgar 2 dalış kalkanı aktifken asimetrik hızı doğrudan besler
     isSliding: false,
     slideSpeed: 0.0,
@@ -710,7 +714,8 @@ export function createDragonSystem(scene, mapManager, decals) {
     flapCooldown: 0.0,
     flapBoost: 0.0,
     stepTimer: 0.0,
-    slideTrackTimer: 0.0
+    slideTrackTimer: 0.0,
+    controlLocked: false
   };
 
   // Nişan (Aim) modu için ortak durum
@@ -1111,12 +1116,18 @@ export function createDragonSystem(scene, mapManager, decals) {
     const bounds = mapManager.getBounds();
     const spdMul = visualState.speedMultiplier || 1.0;
 
-    // Rüzgar Ejderhası pasifi: Yüksek hızda belirgin, gerçekçi aerodinamik çeviklik artışı
-    const baseAgility = activeTheme && activeTheme.agilityMultiplier ? activeTheme.agilityMultiplier : 1.0;
+    // Ejderha pasif hız/çeviklik çarpanları + Donma/Şok durum yavaşlatmaları (gerçek uçuş fiziğine bağlı)
+    const passiveSpd = flight.passiveSpeedMult || 1.0;
+    const statusSpd = flight.statusMoveMult !== undefined ? flight.statusMoveMult : 1.0;
+    const passiveTurn = flight.passiveTurnMult || 1.0;
+    const statusTurn = flight.statusTurnMult !== undefined ? flight.statusTurnMult : 1.0;
+
+    const baseAgility = (activeTheme && activeTheme.agilityMultiplier ? activeTheme.agilityMultiplier : 1.0) * passiveTurn * statusTurn;
     const highSpeedFactor = THREE.MathUtils.clamp((flight.speed - 36.0) / 50.0, 0, 1);
     const agility = 1.0 + (baseAgility - 1.0) * (0.65 + 0.55 * highSpeedFactor);
 
-    flight.baseCruiseSpeed = keys.ShiftLeft || keys.ShiftRight ? 68.0 : 38.0;
+    const isLocked = Boolean(flight.controlLocked);
+    flight.baseCruiseSpeed = (!isLocked && (keys.ShiftLeft || keys.ShiftRight) ? 68.0 : 38.0) * passiveSpd * statusSpd;
 
     if (flight.flapCooldown > 0) flight.flapCooldown = Math.max(0, flight.flapCooldown - safeDt);
     if (flight.flapBoost > 0) flight.flapBoost = Math.max(0, flight.flapBoost - safeDt * 1.45);
@@ -1138,8 +1149,8 @@ export function createDragonSystem(scene, mapManager, decals) {
       flight.isGrounded = true;
       flight.flare.active = false;
       flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, 0.0, safeDt * 8);
-      const turnInput = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
-      const moveInput = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+      const turnInput = isLocked ? 0 : (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+      const moveInput = isLocked ? 0 : (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
 
       if (flight.isSliding) {
         flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.45 * agility, safeDt * 7);
@@ -1269,7 +1280,12 @@ export function createDragonSystem(scene, mapManager, decals) {
         audio.slideGain.gain.setTargetAtTime(0.0, audio.ctx.currentTime, 0.05);
       }
 
-      const turnInput = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+      const turnInput = isLocked ? 0 : (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+      if (isLocked && flight.hoverMode) {
+        // Çarpılma sırasında süzülmeden çıkıp kontrolsüzce dümdüz ileri uçar
+        flight.hoverMode = false;
+        flight.speed = Math.max(flight.speed, 34.0 * passiveSpd);
+      }
 
       // Rüzgar 2: Kuadratik Frenleme (Flare) → Otomatik Hover Geçişi
       if (flight.flare.active) {
@@ -1336,18 +1352,19 @@ export function createDragonSystem(scene, mapManager, decals) {
           flight.pitch = THREE.MathUtils.lerp(flight.pitch, fwdIn * 0.14 + windLean, safeDt * 5);
           flight.roll = THREE.MathUtils.lerp(flight.roll, -turnInput * 0.22, safeDt * 6);
         } else {
-          const pitchIn = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+          const pitchIn = isLocked ? 0 : (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
           const maxPitch = activeTheme && activeTheme.maxDivePitch ? activeTheme.maxDivePitch : 0.72;
-          const targetPitch = THREE.MathUtils.clamp(pitchIn * maxPitch, -maxPitch, 0.68);
-          flight.pitch = THREE.MathUtils.lerp(flight.pitch, targetPitch, safeDt * (4.2 * agility));
+          const targetPitch = isLocked ? 0.0 : THREE.MathUtils.clamp(pitchIn * maxPitch, -maxPitch, 0.68);
+          flight.pitch = THREE.MathUtils.lerp(flight.pitch, targetPitch, safeDt * (isLocked ? 4.5 : 4.2 * agility));
 
-          if (flight.speedOverride !== null) {
+          if (flight.speedOverride !== null && !isLocked) {
             flight.speed = flight.speedOverride;
           } else {
             const boost = flight.baseCruiseSpeed;
             const diveGain = -Math.sin(flight.pitch) * 24.0;
+            const rawTarget = (boost + diveGain + (isLocked ? 0 : flight.flapBoost * 16.0)) * spdMul;
             const targetSpeed = THREE.MathUtils.clamp(
-              (boost + diveGain + flight.flapBoost * 16.0) * spdMul,
+              isLocked ? Math.max(34.0 * passiveSpd, rawTarget) : rawTarget,
               20.0,
               108.0
             );
@@ -1359,8 +1376,8 @@ export function createDragonSystem(scene, mapManager, decals) {
           flight.vel.z = fwdZ * cosP * flight.speed;
           flight.vel.y = Math.sin(flight.pitch) * flight.speed;
 
-          const targetRoll = THREE.MathUtils.clamp(-flight.yawRate * (0.34 / Math.sqrt(agility)), -0.56, 0.56);
-          flight.roll = THREE.MathUtils.lerp(flight.roll, targetRoll, safeDt * (5.5 * agility));
+          const targetRoll = isLocked ? 0.0 : THREE.MathUtils.clamp(-flight.yawRate * (0.34 / Math.sqrt(agility)), -0.56, 0.56);
+          flight.roll = THREE.MathUtils.lerp(flight.roll, targetRoll, safeDt * (isLocked ? 9.0 : 5.5 * agility));
         }
       }
 
@@ -1432,10 +1449,13 @@ export function createDragonSystem(scene, mapManager, decals) {
       windStreakGroup.visible = false;
     }
 
+    const shockJitterRoll = isLocked ? Math.sin(elapsed * 42.0) * 0.065 : 0.0;
+    const shockJitterPitch = isLocked ? Math.cos(elapsed * 36.0) * 0.03 : 0.0;
+
     dragonRoot.rotation.order = 'YXZ';
     dragonRoot.rotation.y = flight.yaw;
-    dragonRoot.rotation.x = -flight.pitch + turbPitch;
-    dragonRoot.rotation.z = flight.roll + turbRoll;
+    dragonRoot.rotation.x = -flight.pitch + turbPitch + shockJitterPitch;
+    dragonRoot.rotation.z = flight.roll + turbRoll + shockJitterRoll;
     // Dikey uçuş (Hover) duruşu: Gövde ~44° yukarı dikilir, normal uçuşta 0'a döner
     rig.model.rotation.x = -flight.hoverBlend * 0.76;
 

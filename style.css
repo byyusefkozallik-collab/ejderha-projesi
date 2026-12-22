@@ -930,3 +930,206 @@ kbd {
   opacity: 1;
   pointer-events: all;
 }
+
+
+/* --- CAN (HP) BARI, YÜZEN HEDEF BARLARI VE HASAR SAYILARI --- */
+#combat-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+  overflow: hidden;
+}
+
+#player-hp-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: 94px;
+  transform: translateX(-50%);
+  width: 286px;
+  padding: 6px 10px 7px;
+  border-radius: 12px;
+  background: rgba(10, 15, 25, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  backdrop-filter: blur(8px);
+  z-index: 22;
+  pointer-events: none;
+}
+
+.player-hp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #e2e8f0;
+}
+
+.player-hp-label {
+  color: #94a3b8;
+}
+
+.player-hp-track {
+  position: relative;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  overflow: hidden;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
+}
+
+#player-hp-delay {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: rgba(251, 146, 60, 0.65);
+  transition: width 0.35s ease-out;
+}
+
+#player-hp-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: linear-gradient(90deg, #16a34a 0%, #4ade80 100%);
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
+  transition: width 0.12s ease-out;
+}
+
+#player-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  min-height: 0;
+}
+
+#player-hp-wrap.control-locked {
+  border-color: rgba(250, 204, 21, 0.92);
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.55), inset 0 0 10px rgba(168, 85, 247, 0.3);
+}
+
+#player-meter-row,
+.target-meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 3px;
+}
+
+#player-meter-row:empty,
+.target-meter-row:empty {
+  display: none;
+}
+
+.status-meter-wrap {
+  width: 100%;
+}
+
+.status-meter-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.status-meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+
+.status-meter-wrap.is-active .status-meter-track {
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow: 0 0 8px rgba(251, 146, 60, 0.65);
+}
+
+.target-hp-plate {
+  position: fixed;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  min-width: 118px;
+  padding: 4px 7px 5px;
+  border-radius: 9px;
+  background: rgba(10, 15, 24, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(5px);
+  display: none;
+  text-align: center;
+}
+
+.target-hp-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #f1f5f9;
+  margin-bottom: 3px;
+  white-space: nowrap;
+}
+
+.target-hp-nums {
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.target-hp-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  overflow: hidden;
+}
+
+.target-hp-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ef4444 0%, #f97316 100%);
+  transition: width 0.08s linear;
+}
+
+.target-status-row {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+}
+
+.status-badge {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid currentColor;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.dmg-popup {
+  position: fixed;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  font: 800 15px/1 system-ui, -apple-system, sans-serif;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.88);
+  pointer-events: none;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+.dmg-popup.is-dot {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dmg-popup.is-boosted {
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}

@@ -68,9 +68,26 @@
     </div>
   </div>
 
+  <!-- Yüzen Hedef Can Barları ve Hasar Sayıları Katmanı -->
+  <div id="combat-overlay" aria-hidden="true"></div>
+
+  <!-- Oyuncu Can (HP) Barı -->
+  <div id="player-hp-wrap" aria-label="Oyuncu Can Barı">
+    <div class="player-hp-head">
+      <span class="player-hp-label">CAN (HP)</span>
+      <span id="player-hp-text">1000 / 1000</span>
+    </div>
+    <div class="player-hp-track">
+      <div id="player-hp-delay"></div>
+      <div id="player-hp-fill"></div>
+    </div>
+    <div id="player-meter-row"></div>
+    <div id="player-status-row"></div>
+  </div>
+
   <!-- Alt Yetenek Slotları -->
   <div id="ability-bar">
-    <button id="slot-1" class="ability-slot active" type="button">
+    <button id="slot-1" class="ability-slot active" data-slot="1" type="button">
       <span class="ability-key">1</span>
       <span class="ability-icon">🔥</span>
       <span class="ability-name">Ateş Topu</span>
@@ -79,10 +96,19 @@
       </div>
     </button>
 
-    <button id="slot-2" class="ability-slot" type="button">
+    <button id="slot-2" class="ability-slot" data-slot="2" type="button">
       <span class="ability-key">2</span>
       <span class="ability-icon">🐉</span>
       <span class="ability-name">Alev Nefesi</span>
+    </button>
+
+    <button id="slot-3" class="ability-slot" data-slot="3" type="button" style="display: none;">
+      <span class="ability-key">3</span>
+      <span class="ability-icon">💨</span>
+      <span class="ability-name">Duman Formu</span>
+      <div id="slot-3-cd-bar" class="slot-cd-bar">
+        <div id="slot-3-cd-fill" class="slot-cd-fill"></div>
+      </div>
     </button>
   </div>
 
@@ -121,11 +147,13 @@
           <aside class="pause-info-col">
             <div class="section-label">Savaş, Nişan &amp; Ortam</div>
             <div class="info-list">
-              <div class="info-row"><kbd>1</kbd> / <kbd>2</kbd><span>Yetenek Slotunu Seç</span></div>
+              <div class="info-row"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd><span>Yetenek Slotunu Seç</span></div>
               <div class="info-row"><kbd>F</kbd><span>Yetenek Kullan / Şarj Et</span></div>
               <div class="info-row"><kbd>Sağ Tık</kbd><span>Nişan (Aim) Modu</span></div>
               <div class="info-row"><kbd>Fare</kbd><span>Serbest Kamera &amp; Zoom</span></div>
               <div class="info-row"><kbd>T</kbd> / <kbd>H</kbd><span>Zaman &amp; Hava Değiştir</span></div>
+              <div class="info-row"><kbd>F4</kbd> / <kbd>F5</kbd><span>Talim Kuklaları Aç &amp; Çağır</span></div>
+              <div class="info-row"><kbd>F6</kbd><span>Çarpılma (1.5sn) Test Et</span></div>
               <div class="info-row"><kbd>M</kbd><span>Sesi Aç / Kapat</span></div>
             </div>
             <p class="info-note">Nişan modunda kamera kafaya yaklaşır; boyun ve atışlar nişangâha hizalanır.</p>

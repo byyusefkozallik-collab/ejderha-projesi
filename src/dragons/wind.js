@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { envState } from '../core/environment.js';
 import { HOVER_FORWARD_SPEED } from './dragonBase.js';
 import {
@@ -25,6 +26,7 @@ export const WIND_ARROW_CONFIG = {
   arrowMaxLife: 2.2,
   tierRadius: { 1: 5.5, 2: 10.0, 3: 17.5 },     // Boğaz ölçeğine oranlı patlama yarıçapı (m)
   tierImpulse: { 1: 11.0, 2: 22.0, 3: 44.0 },   // 1x / 2x / 4x itme kuvveti
+  regenRateMultiplier: 1.33, // Ok dolma hızı +%33 güçlendirme
   regenTimeByHudSpeed(hudSpeed) {
     if (hudSpeed > 300) return 2.5;
     if (hudSpeed > 250) return 4.0;
@@ -565,7 +567,7 @@ export const windDragonDef = {
 
       if (!isLowState && state.arrowTier === 1 && state.arrowCount < 4) {
         const tPerArrow = WIND_ARROW_CONFIG.regenTimeByHudSpeed(hudSpeed);
-        state.regenProgress += safeDt / tPerArrow;
+        state.regenProgress += (safeDt * WIND_ARROW_CONFIG.regenRateMultiplier) / tPerArrow;
         if (state.regenProgress >= 1.0) {
           state.arrowCount = Math.min(4, state.arrowCount + 1);
           state.regenProgress = state.arrowCount >= 4 ? 0.0 : state.regenProgress - 1.0;
@@ -763,9 +765,27 @@ export const windDragonDef = {
           const py = proj.prevPos.y + proj.dir.y * stepDist * frac;
           const pz = proj.prevPos.z + proj.dir.z * stepDist * frac;
 
-          // Önce test hedefleriyle doğrudan çarpışma kontrolü
-          if (ctx.checkWindTestTargetHit && ctx.checkWindTestTargetHit(px, py, pz, 1.2 + proj.tier * 0.5)) {
+          // Önce test hedefleriyle doğrudan çarpışma kontrolü + hız & tier ölçekli hasar
+          const directTarget = ctx.queryEntityHitSphere
+            ? ctx.queryEntityHitSphere(px, py, pz, 1.2 + proj.tier * 0.5)
+            : null;
+          if (directTarget) {
             proj.pos.set(px, py, pz);
+            if (ctx.dealEntityDamage) {
+              const cfg = COMBAT_CONFIG.dragons.wind;
+              const spdT = THREE.MathUtils.clamp(
+                (dragonSys.flight.speed - cfg.speedRefMin) / Math.max(1, cfg.speedRefMax - cfg.speedRefMin),
+                0,
+                1
+              );
+              const speedMult = THREE.MathUtils.lerp(cfg.speedScaleMin, cfg.speedScaleMax, spdT);
+              const tierMult = 1.0 + (proj.tier || 0) * cfg.arrowTierMult;
+              ctx.dealEntityDamage(directTarget, {
+                amount: cfg.arrowBaseDamage,
+                element: 'wind',
+                extraMult: speedMult * tierMult
+              });
+            }
             detonateAirArrow(proj, proj.pos, 'target');
             hitDetected = true;
             break;
@@ -807,6 +827,11 @@ export const windDragonDef = {
         }
       }
 
+      // Dalış Kalkanı savunma durumunu her kare oyuncu varlığına aktar (-%45 alınan hasar!)
+      if (ctx.playerEntity) {
+        ctx.playerEntity.setWindShield(state.windShieldActive);
+      }
+
       // ============================================================
       // İLERLEYEN SİLİNDİRİK RÜZGAR DALGALARI GÜNCELLEMESİ
       // ============================================================
@@ -836,8 +861,10 @@ export const windDragonDef = {
           w.rings[r].mat.opacity = fade * 0.65;
         }
 
-        // Ortak silindirik çarpışma ve mesafe kademeli itme (hedefler + zehir gazları)
+        // Ortak silindirik çarpışma, mesafe kademeli itme VE dalga alan hasarı (kalkan/enerji bonuslu!)
         if (ctx.applyWindCylinderForce) {
+          const wCfg = COMBAT_CONFIG.dragons.wind;
+          const waveDmg = wCfg.pushWaveBaseDamage + wCfg.pushWavePowerBonus * (w.powerE || 0);
           ctx.applyWindCylinderForce(
             w.origin,
             w.dir,
@@ -846,7 +873,8 @@ export const windDragonDef = {
             WIND_SHIELD_CONFIG.waveRadius,
             WIND_SHIELD_CONFIG.waveBaseImpulse * (0.5 + 0.5 * w.powerE),
             w.hitTargets,
-            maxRange
+            maxRange,
+            waveDmg
           );
         }
 
