@@ -324,20 +324,39 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
 
   const tmpAimMouth = new THREE.Vector3();
   const tmpAimBodyFwd = new THREE.Vector3();
+  const tmpAimClampedEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   function getDragonAimDirection(outVec) {
     dragonRoot.updateMatrixWorld(true);
     tmpAimBodyFwd.set(0, 0, 1).applyQuaternion(dragonRoot.quaternion).normalize();
 
-    if (aimState && aimState.active && aimState.hasTargetPoint) {
-      mouthAnchor.getWorldPosition(tmpAimMouth);
-      outVec.subVectors(aimState.targetWorldPoint, tmpAimMouth);
-      if (outVec.lengthSq() > 9.0) {
-        outVec.normalize();
-        if (outVec.dot(tmpAimBodyFwd) > -0.25) {
-          return outVec;
+    if (aimState && aimState.active) {
+      // Kafa/boyun sınırları içindeki güncel hedef yönü (kamera sınır dışına çıksa bile 0'a dönmez, son sınır açısında kalır)
+      const clampedYaw = aimState.targetYaw || 0.0;
+      const clampedPitch = aimState.targetPitch || 0.0;
+      tmpAimClampedEuler.set(-clampedPitch, clampedYaw, 0, 'YXZ');
+      const clampedDir = outVec.set(0, 0, 1).applyEuler(tmpAimClampedEuler).applyQuaternion(dragonRoot.quaternion).normalize();
+
+      if (aimState.hasTargetPoint) {
+        mouthAnchor.getWorldPosition(tmpAimMouth);
+        const toTargetX = aimState.targetWorldPoint.x - tmpAimMouth.x;
+        const toTargetY = aimState.targetWorldPoint.y - tmpAimMouth.y;
+        const toTargetZ = aimState.targetWorldPoint.z - tmpAimMouth.z;
+        const lenSq = toTargetX * toTargetX + toTargetY * toTargetY + toTargetZ * toTargetZ;
+        if (lenSq > 9.0) {
+          const invLen = 1.0 / Math.sqrt(lenSq);
+          const tx = toTargetX * invLen;
+          const ty = toTargetY * invLen;
+          const tz = toTargetZ * invLen;
+          // Hedef nokta, kafanın dönebildiği sınır yönüne yakınsa doğrudan nişangaha at; sınır dışındaysa kafanın kaldığı son açıda at
+          const dotClamped = tx * clampedDir.x + ty * clampedDir.y + tz * clampedDir.z;
+          if (dotClamped > 0.92) {
+            return outVec.set(tx, ty, tz);
+          }
         }
       }
+
+      return clampedDir;
     }
 
     return outVec.copy(tmpAimBodyFwd);

@@ -37,6 +37,94 @@ const MAIN_CAVE = {
   exitEndZ: -510.0
 };
 
+// Üst Şelale Mağarası (Uçan adalar ile zirve arası, y≈774m–870m):
+// Tünel yok — Batı (-X) dağ yüzünde doğrudan büyük mağara salonuna açılan geniş doğal kapı!
+// Kuş bakışı düzen: Ortada aşağıya inen açık şelale tüneli, iki yanında altın çöl kumsalı,
+// arka yarım dairede büyük göl, giriş tarafında küçük göl (organik kıyılı gerçek çukur havuzlar).
+const UPPER_CAVE = {
+  cx: -185.0,
+  cz: 4.0,
+  floorY: 774.0,
+  radius: 104.0,
+  radiusZ: 96.0,
+  height: 96.0,
+  waterY: 773.2,
+  // Doğrudan mağaraya açılan geniş doğal kapı (Batı -X yüzü; yüksekliği kubbenin içinde kalır -> sıfır gökyüzü boşluğu)
+  mouthY: 801.0,
+  mouthZ: 4.0,
+  mouthRx: 46.0,
+  mouthRy: 28.0,
+  mouthStartX: -238.0,
+  mouthEndX: -365.0,
+  // Ortadaki aşağıya inen S-kavisli uçulabilir şelale tüneli:
+  // Üstte zemine tam dik (%100 yatay daire delik -> taşma ve boşluk sıfır),
+  // Altta Ana Mağara tavanına neredeyse dik geniş ağızla çıkar (kolay giriş, sarkan çirkin uzantı yok)
+  shaftTopX: -185.0,
+  shaftTopY: 774.2,
+  shaftTopZ: 4.0,
+  shaftBotX: 62.0,
+  shaftBotY: 611.0,
+  shaftBotZ: 4.0,
+  shaftRadius: 16.5,
+  // Giriş ve yan altın kumsallara rastgele, asimetrik serpiştirilmiş doğal kayalar
+  entryRocks: [
+    { x: -268.0, z: -38.0, radius: 11.0, height: 18.5, rotY: 0.4 },
+    { x: -252.0, z: -61.0, radius: 7.5,  height: 12.0, rotY: 1.9 },
+    { x: -275.0, z: 29.0,  radius: 9.5,  height: 16.0, rotY: 2.7 },
+    { x: -244.0, z: 54.0,  radius: 12.5, height: 21.0, rotY: 0.9 },
+    { x: -262.0, z: -14.0, radius: 5.8,  height: 8.5,  rotY: 4.1 },
+    { x: -215.0, z: -68.0, radius: 8.8,  height: 14.0, rotY: 5.2 },
+    { x: -196.0, z: 66.0,  radius: 7.2,  height: 11.5, rotY: 3.3 }
+  ]
+};
+
+// Üst Mağara kuş bakışı organik göl sınırları (büyük göl arkada +X, küçük göl önde -X, yanlar altın kumsal)
+function evalUpperCaveLakeDepth(x, z) {
+  const uc = UPPER_CAVE;
+  const lx = x - uc.cx;
+  const lz = z - uc.cz;
+  const dShaft = Math.hypot(x - uc.shaftTopX, z - uc.shaftTopZ);
+  if (dShaft < uc.shaftRadius + 2.5) return 0.0;
+
+  // 1) Büyük Göl (+X / arka yarı — mağaranın arka duvarına kadar yayılır, dalgalı kıyıyla orta tünele yaslanır)
+  const bigShoreX =
+    14.0 +
+    Math.sin(lz * 0.058 + 1.15) * 14.0 +
+    Math.cos(lz * 0.11 - 0.4) * 5.5 +
+    Math.pow(Math.abs(lz) / 88.0, 2.0) * 12.0;
+  let bigDepth = 0.0;
+  if (lx > bigShoreX - 6.0) {
+    const tBig = THREE.MathUtils.smoothstep(lx, bigShoreX - 6.0, bigShoreX + 20.0);
+    bigDepth = 15.0 * tBig;
+  }
+
+  // 2) Küçük Göl (-X / giriş tarafı koyu — yanlarda geniş altın kumsal bırakarak önde kıvrılır, orta tünele yaslanır)
+  const smallShoreX =
+    -19.0 -
+    Math.pow(Math.abs(lz) / 62.0, 1.9) * 44.0 +
+    Math.sin(lz * 0.08 - 0.5) * 7.0;
+  const frontLimitX = -74.0 + Math.sin(lz * 0.09) * 5.0;
+  let smallDepth = 0.0;
+  if (lx < smallShoreX + 5.0 && lx > frontLimitX - 5.0 && Math.abs(lz) < 62.0) {
+    const tIn = 1.0 - THREE.MathUtils.smoothstep(lx, smallShoreX - 14.0, smallShoreX + 5.0);
+    const tFront = THREE.MathUtils.smoothstep(lx, frontLimitX - 4.0, frontLimitX + 12.0);
+    const tSide = 1.0 - THREE.MathUtils.smoothstep(Math.abs(lz), 42.0, 62.0);
+    smallDepth = 11.5 * tIn * tFront * tSide;
+  }
+
+  return Math.max(bigDepth, smallDepth);
+}
+
+// Dağın karşı (Doğu, +X) üst yamacından kopmuş dev parça + lav denizine düşmüş karşılığı (yön bulma nirengi noktası)
+const FALLEN_CHUNK = {
+  angle: -0.14,
+  dist: 715.0,
+  x: Math.cos(-0.14) * 715.0,
+  z: Math.sin(-0.14) * 715.0,
+  radius: 44.0,
+  height: 68.0
+};
+
 // Merkez ada: 3 basamaklı doğal sığ su platosu (1. geniş, 2. küçük + yan lob, 3. küçük-orta)
 const CAVE_PLATEAU_TIERS = [
   { cx: 0.0, cz: -4.0, floorY: 500.0, waterY: 500.45, rimH: 1.05, baseR: 46.0, seedA: 1.2, seedB: 2.1 },
@@ -122,13 +210,13 @@ function evalCaveShoreHeight(x, z) {
     h = Math.max(h, southY);
   }
 
-  // Doğu (+X, açı ≈ 0.08): Zirve arenasındaki kum tonuyla yükselen kumsal
-  const eastMask = 1.0 - THREE.MathUtils.smoothstep(Math.abs(wrapAngleDiff(ang, 0.08)), 0.52, 0.96);
+  // Doğu (+X, açı ≈ 0.08): Geniş, düz, kayasız açık çöl kumu kumsalı (çeşmeye/platoya daha yakın)
+  const eastMask = 1.0 - THREE.MathUtils.smoothstep(Math.abs(wrapAngleDiff(ang, 0.08)), 0.68, 1.12);
   if (eastMask > 0.001) {
-    const shoreWave = Math.sin(ang * 5.0) * 8.0 + Math.cos(ang * 9.0) * 4.0;
-    const rBlend = THREE.MathUtils.smoothstep(r, 128.0 + shoreWave, 168.0 + shoreWave);
-    const sandDune = Math.sin(x * 0.045) * Math.cos(z * 0.045) * 1.2;
-    const eastY = THREE.MathUtils.lerp(deepBed, lakeY + 4.8 + sandDune, rBlend * eastMask);
+    const shoreWave = Math.sin(ang * 5.0) * 6.5 + Math.cos(ang * 9.0) * 3.0;
+    const rBlend = THREE.MathUtils.smoothstep(r, 88.0 + shoreWave, 126.0 + shoreWave);
+    const sandDune = Math.sin(x * 0.045) * Math.cos(z * 0.045) * 0.45;
+    const eastY = THREE.MathUtils.lerp(deepBed, lakeY + 3.2 + sandDune, rBlend * eastMask);
     h = Math.max(h, eastY);
   }
 
@@ -182,7 +270,7 @@ function createWaterfallTexture() {
   return tex;
 }
 
-// Engebeli, kabuklu lav tabanı için prosedürel renk ve parıltı dokusu
+// Gerçekçi, parlayan akışkan volkanik lav dokusu (parlak sarı-turuncu magma gölleri + koyu yüzen bazalt kabukları)
 function createLavaCrustTextures() {
   const size = 512;
   const diffCanvas = document.createElement('canvas');
@@ -191,44 +279,97 @@ function createLavaCrustTextures() {
   diffCanvas.height = emiCanvas.height = size;
   const dCtx = diffCanvas.getContext('2d');
   const eCtx = emiCanvas.getContext('2d');
+  const rand = mulberry32(918273);
 
-  dCtx.fillStyle = '#181416';
+  // 1) Ana erimiş magma tabanı (canlı parlak kırmızı-turuncu)
+  dCtx.fillStyle = '#d93800';
   dCtx.fillRect(0, 0, size, size);
-  eCtx.fillStyle = '#000000';
+  eCtx.fillStyle = '#c42e00';
   eCtx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 420; i++) {
-    const x = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-    const y = (Math.sin(i * 78.233) * 24634.6345) % 1;
-    const px = Math.abs(x) * size;
-    const py = Math.abs(y) * size;
-    const r = 8 + (i % 24);
-    dCtx.fillStyle = i % 2 === 0 ? 'rgba(42, 34, 38, 0.55)' : 'rgba(22, 18, 22, 0.65)';
-    dCtx.beginPath();
-    dCtx.arc(px, py, r, 0, Math.PI * 2);
-    dCtx.fill();
+  // Tile (döşeme) sınırlarında kesinti olmaması için sarma (wrap) yardımcı çizici
+  function drawWrappedCircle(ctx, cx, cy, r, fillStyle) {
+    ctx.fillStyle = fillStyle;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = cx + ox * size;
+        const py = cy + oy * size;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
-  for (let i = 0; i < 42; i++) {
-    let x = (i * 73) % size;
-    let y = (i * 137) % size;
-    eCtx.strokeStyle = i % 3 === 0 ? '#ff6a00' : '#d92600';
-    eCtx.lineWidth = i % 4 === 0 ? 4.2 : 2.4;
-    eCtx.beginPath();
-    eCtx.moveTo(x, y);
-    for (let s = 0; s < 6; s++) {
-      x += Math.cos(i * 1.7 + s * 1.3) * 34;
-      y += Math.sin(i * 2.1 + s * 1.1) * 34;
-      eCtx.lineTo(x, y);
-    }
-    eCtx.stroke();
+  // 2) Geniş sıcak turuncu-sarı akışkan lav hücreleri (Minecraft/stilize volkanik derinlik)
+  for (let i = 0; i < 110; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 18 + rand() * 44;
+    const hot = rand();
+    const dCol = hot > 0.65 ? 'rgba(255, 195, 28, 0.72)' : hot > 0.3 ? 'rgba(255, 118, 8, 0.75)' : 'rgba(220, 48, 0, 0.72)';
+    const eCol = hot > 0.65 ? 'rgba(255, 212, 55, 0.85)' : hot > 0.3 ? 'rgba(255, 130, 12, 0.82)' : 'rgba(210, 42, 0, 0.75)';
+    drawWrappedCircle(dCtx, cx, cy, r, dCol);
+    drawWrappedCircle(eCtx, cx, cy, r, eCol);
+  }
 
-    dCtx.strokeStyle = '#5c1808';
-    dCtx.lineWidth = 5.0;
-    dCtx.beginPath();
-    dCtx.moveTo((i * 73) % size, (i * 137) % size);
-    dCtx.lineTo(x, y);
-    dCtx.stroke();
+  // 3) Koyu, soğumaya başlamış yüzen bazalt kabuk adacıkları (parlayan lavın üstünde güçlü kontrast)
+  for (let i = 0; i < 85; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 9 + rand() * 24;
+    // Önce sıcak kızıl kenarlık
+    drawWrappedCircle(dCtx, cx, cy, r + 3.5, 'rgba(138, 28, 6, 0.72)');
+    drawWrappedCircle(eCtx, cx, cy, r + 2.5, 'rgba(120, 22, 0, 0.55)');
+    // Sonra koyu kömür kabuk çekirdeği
+    drawWrappedCircle(dCtx, cx, cy, r, i % 2 === 0 ? 'rgba(34, 18, 16, 0.88)' : 'rgba(22, 13, 14, 0.92)');
+    drawWrappedCircle(eCtx, cx, cy, r * 0.86, 'rgba(12, 4, 2, 0.92)');
+  }
+
+  // 4) Beyaz-sarı kor sıcaklığında kıvrımlı lav damarları ve parlayan benekler
+  for (let i = 0; i < 36; i++) {
+    let x = rand() * size;
+    let y = rand() * size;
+    const pts = [[x, y]];
+    for (let s = 0; s < 5; s++) {
+      x += (rand() - 0.5) * 68;
+      y += (rand() - 0.5) * 68;
+      pts.push([x, y]);
+    }
+    const isWhiteHot = i % 3 === 0;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        dCtx.strokeStyle = isWhiteHot ? 'rgba(255, 240, 135, 0.88)' : 'rgba(255, 168, 22, 0.82)';
+        dCtx.lineWidth = isWhiteHot ? 3.8 : 6.0;
+        dCtx.lineCap = 'round';
+        dCtx.beginPath();
+        dCtx.moveTo(pts[0][0] + ox * size, pts[0][1] + oy * size);
+        for (let s = 1; s < pts.length; s++) {
+          dCtx.lineTo(pts[s][0] + ox * size, pts[s][1] + oy * size);
+        }
+        dCtx.stroke();
+
+        eCtx.strokeStyle = isWhiteHot ? 'rgba(255, 246, 168, 0.95)' : 'rgba(255, 180, 28, 0.88)';
+        eCtx.lineWidth = isWhiteHot ? 3.4 : 5.4;
+        eCtx.lineCap = 'round';
+        eCtx.beginPath();
+        eCtx.moveTo(pts[0][0] + ox * size, pts[0][1] + oy * size);
+        for (let s = 1; s < pts.length; s++) {
+          eCtx.lineTo(pts[s][0] + ox * size, pts[s][1] + oy * size);
+        }
+        eCtx.stroke();
+      }
+    }
+  }
+
+  // 5) Parlak kor kabarcıkları
+  for (let i = 0; i < 95; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 2.5 + rand() * 6.5;
+    drawWrappedCircle(dCtx, cx, cy, r, 'rgba(255, 244, 158, 0.86)');
+    drawWrappedCircle(eCtx, cx, cy, r, 'rgba(255, 248, 182, 0.95)');
   }
 
   const diffuse = new THREE.CanvasTexture(diffCanvas);
@@ -237,7 +378,7 @@ function createLavaCrustTextures() {
   emissive.colorSpace = THREE.SRGBColorSpace;
   [diffuse, emissive].forEach((t) => {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(22, 22);
+    t.repeat.set(20, 20);
   });
   return { diffuse, emissive };
 }
@@ -253,10 +394,10 @@ function createMistBeltTexture() {
 
   ctx.clearRect(0, 0, size, size);
 
-  const baseGrad = ctx.createRadialGradient(cx, cy, size * 0.08, cx, cy, size * 0.49);
-  baseGrad.addColorStop(0.0, 'rgba(218, 228, 238, 0.92)');
-  baseGrad.addColorStop(0.68, 'rgba(206, 218, 232, 0.86)');
-  baseGrad.addColorStop(0.88, 'rgba(195, 210, 226, 0.52)');
+  const baseGrad = ctx.createRadialGradient(cx, cy, size * 0.06, cx, cy, size * 0.5);
+  baseGrad.addColorStop(0.0, 'rgba(218, 228, 238, 1.0)');
+  baseGrad.addColorStop(0.78, 'rgba(208, 220, 234, 1.0)');
+  baseGrad.addColorStop(0.92, 'rgba(198, 212, 228, 0.78)');
   baseGrad.addColorStop(1.0, 'rgba(195, 210, 226, 0.0)');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
@@ -326,9 +467,28 @@ function evalMountainTerrainHeight(x, z) {
     const rockShelf = Math.sin(u * 26.0 + Math.sin(theta * 6.0) * 1.2) * 5.0;
     const lowerNaturalDetail = (spurWave + windGully + rockShelf) * lowerBand;
 
+    // Yalnızca sisin altındaki (y < ~285m) yamaçta keskin, kırıklı volkanik sırt ve yarıklar
+    const belowMistBand =
+      THREE.MathUtils.smoothstep(u, 0.66, 0.75) * (1.0 - THREE.MathUtils.smoothstep(u, 0.90, 0.99));
+    const sharpRidgeA = Math.pow(1.0 - Math.abs(Math.sin(theta * 13.0 + u * 5.8)), 2.2) * 20.0;
+    const sharpRidgeB = Math.pow(1.0 - Math.abs(Math.cos(theta * 23.0 - u * 9.2)), 2.4) * 11.0;
+    const jaggedCrag = (sharpRidgeA + sharpRidgeB - 9.5) * belowMistBand;
+
+    // Üst Mağaranın karşı tarafında (Doğu, açı ≈ -0.14, y ≈ 900m–1040m) dağdan kopmuş büyük kaya parçası yarığı
+    const scarAngDiff = Math.abs(wrapAngleDiff(theta, FALLEN_CHUNK.angle));
+    const scarAngMask = 1.0 - THREE.MathUtils.smoothstep(scarAngDiff, 0.14, 0.36);
+    const scarUMask =
+      THREE.MathUtils.smoothstep(u, 0.06, 0.12) * (1.0 - THREE.MathUtils.smoothstep(u, 0.21, 0.29));
+    const scarJag = 0.85 + Math.abs(Math.sin(theta * 29.0 + u * 38.0)) * 0.3;
+    const tornChunkBite = -86.0 * scarAngMask * scarUMask * scarJag;
+
     const lavaY = evalLavaBasinHeight(x, z);
     const footBlend = THREE.MathUtils.smoothstep(u, 0.85, 1.0);
-    return THREE.MathUtils.lerp(Math.max(lavaY, baseSlopeY + majorRidge + lowerNaturalDetail), lavaY, footBlend);
+    return THREE.MathUtils.lerp(
+      Math.max(lavaY, baseSlopeY + majorRidge + lowerNaturalDetail + jaggedCrag + tornChunkBite),
+      lavaY,
+      footBlend
+    );
   }
 
   return evalLavaBasinHeight(x, z);
@@ -362,29 +522,241 @@ function findHallDomeZ(x, y, signZ) {
   return signZ * MAIN_CAVE.hallRadius * Math.sqrt(rem);
 }
 
-// 1) Lav tabanı bazalt kaya platformları
-function buildRockPlatformSpecs() {
+// 0) Lavdan yükselip sisin üstüne çıkan 8 DEV eğik volkanik kaya kulesi (%75 büyütülmüş, öncelikli yerleşim)
+// Güney (+Z, açı ≈ 1.57) ana mağara girişinden uzak, komşu kuleler asla paralel/aynı yöne eğimli olmayacak şekilde dağıtılır.
+function buildGiantLavaTowerSpecs() {
+  // Her kulenin eğim yönü (leanAngle) komşusundan belirgin biçimde farklı:
+  // Kimi dağa doğru, kimi dışarı, kimi saat yönüne/tersine teğetsel eğimli — yan yana iki kule asla hizalanmaz.
+  const raw = [
+    // 1) Güney-Doğu (ana mağara girişinden açıkta): Dışarı doğru eğimli dev mahmuz
+    { angle: 0.72, dist: 910.0, baseRadius: 84.0, height: 675.0, leanHoriz: 295.0, leanOffsetAng: 0.18, seed: 7.4 },
+    // 2) Doğu: Dağa doğru eğimli dev kıvrık diş
+    { angle: -0.05, dist: 960.0, baseRadius: 88.0, height: 720.0, leanHoriz: 270.0, leanOffsetAng: Math.PI - 0.15, seed: 15.2 },
+    // 3) Kuzey-Doğu: Saat yönü tersine teğetsel + hafif dışa eğimli
+    { angle: -0.82, dist: 865.0, baseRadius: 79.0, height: 640.0, leanHoriz: 265.0, leanOffsetAng: -1.18, seed: 23.9 },
+    // 4) Kuzey: Dışarı doğru eğimli en yüksek dev kule
+    { angle: -1.56, dist: 1015.0, baseRadius: 92.0, height: 765.0, leanHoriz: 330.0, leanOffsetAng: -0.22, seed: 31.6 },
+    // 5) Kuzey-Batı: Dağa doğru eğimli dev kaya kulesi
+    { angle: -2.28, dist: 940.0, baseRadius: 82.0, height: 685.0, leanHoriz: 260.0, leanOffsetAng: Math.PI + 0.24, seed: 42.8 },
+    // 6) Batı: Saat yönüne teğetsel + hafif dışa eğimli
+    { angle: -3.02, dist: 890.0, baseRadius: 86.0, height: 710.0, leanHoriz: 285.0, leanOffsetAng: 1.15, seed: 54.1 },
+    // 7) Güney-Batı: Dışarı doğru eğimli dev mahmuz
+    { angle: 2.58, dist: 990.0, baseRadius: 90.0, height: 745.0, leanHoriz: 320.0, leanOffsetAng: 0.26, seed: 66.5 },
+    // 8) Güney-Batı / Güney kenarı (ana mağara +Z=1.57 koridorundan net uzak): Dağa + yana çapraz eğimli
+    { angle: 2.08, dist: 880.0, baseRadius: 78.0, height: 625.0, leanHoriz: 245.0, leanOffsetAng: Math.PI - 0.68, seed: 78.3 }
+  ];
+  return raw.map((t) => {
+    const dirX = Math.cos(t.angle);
+    const dirZ = Math.sin(t.angle);
+    const x = dirX * t.dist;
+    const z = dirZ * t.dist;
+    const baseY = evalLavaBasinHeight(x, z) - 10.0;
+    const leanAng = t.angle + t.leanOffsetAng;
+    return {
+      ...t,
+      x,
+      z,
+      baseY,
+      leanDirX: Math.cos(leanAng),
+      leanDirZ: Math.sin(leanAng)
+    };
+  });
+}
+
+// Verilen y yüksekliğinde dev lav kulesinin eğik merkez ekseni ve kesit yarıçapı
+function evalGiantTowerSlice(tower, y) {
+  const t = THREE.MathUtils.clamp((y - tower.baseY) / tower.height, 0.0, 1.0);
+  const curve = Math.pow(t, 1.12);
+  const cx = tower.x + tower.leanDirX * tower.leanHoriz * curve;
+  const cz = tower.z + tower.leanDirZ * tower.leanHoriz * curve;
+  const radius = tower.baseRadius * Math.pow(1.0 - t * 0.96, 0.86);
+  return { cx, cz, radius, t };
+}
+
+// 1) Lav tabanı: ~80 ünik konabilir bazalt ada (%35 oran; Büyük / Orta / Küçük sınıflı, genel olarak daha geniş)
+function buildRockPlatformSpecs(giantLavaTowers = []) {
+  const rand = mulberry32(41907);
   const specs = [];
-  const count = 16;
-  for (let i = 0; i < count; i++) {
-    const ang = (i / count) * Math.PI * 2 + 0.2;
-    const dist = 695.0 + (i % 3) * 95.0;
+  let attempts = 0;
+  // Toplam ~230 ada hedefinin %35'i (~80 konabilir ada)
+  while (specs.length < 80 && attempts < 1800) {
+    attempts++;
+    const ang = rand() * Math.PI * 2;
+    const dist = 625.0 + Math.pow(rand(), 0.85) * 715.0;
+
+    // Büyük (%25), Orta (%40), Küçük (%35) sınıf dağılımı — genel olarak biraz daha büyük ve konması rahat
+    const tierRoll = rand();
+    let radius;
+    let topY;
+    let tier;
+    if (tierRoll < 0.25) {
+      tier = 'large';
+      radius = 36.0 + rand() * 18.0;
+      topY = 18.0 + rand() * 14.0;
+    } else if (tierRoll < 0.65) {
+      tier = 'medium';
+      radius = 24.0 + rand() * 11.0;
+      topY = 14.0 + rand() * 10.0;
+    } else {
+      tier = 'small';
+      radius = 15.0 + rand() * 8.0;
+      topY = 10.5 + rand() * 7.5;
+    }
+
     const x = Math.cos(ang) * dist;
     const z = Math.sin(ang) * dist;
-    const radius = 22.0 + (i % 3) * 6.0;
-    const topY = 16.0 + (i % 4) * 4.5;
-    specs.push({ x, z, radius, topY });
+
+    // Öncelik 3 dev kaya kulesinde ve kopmuş dağ parçasında: taban ve yakın etrafını açık bırak
+    if (Math.hypot(x - FALLEN_CHUNK.x, z - FALLEN_CHUNK.z) < FALLEN_CHUNK.radius + radius + 50.0) continue;
+    let blockedByTower = false;
+    for (let ti = 0; ti < giantLavaTowers.length; ti++) {
+      const tw = giantLavaTowers[ti];
+      if (Math.hypot(x - tw.x, z - tw.z) < tw.baseRadius + radius + 55.0) {
+        blockedByTower = true;
+        break;
+      }
+    }
+    if (blockedByTower) continue;
+
+    // Diğer adalarla çakışmasın ve simetrik/paralel dizilim oluşmasın
+    let tooClose = false;
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      const minGap = radius + s.radius + 26.0;
+      if (Math.hypot(x - s.x, z - s.z) < minGap) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    specs.push({
+      x,
+      z,
+      radius,
+      topY,
+      tier,
+      rotY: rand() * Math.PI * 2,
+      seed: rand() * 100.0
+    });
   }
   return specs;
 }
 
-// 2) Alt Yamaç: Dağın içine gerçek oyulmuş 4 küçük pusu/saklanma mağarası
+// 1B) Lav tabanı konsept adaları: ~150 dikenli ada (%65 oran; konmak için değil, gruplu sivri volkanik kaya kuleleri)
+function buildLavaSpireIslandSpecs(rockPlatforms, giantLavaTowers = []) {
+  const rand = mulberry32(73319);
+  const clusters = [];
+  let attempts = 0;
+  // Toplam ~230 ada hedefinin %65'i (~150 dikenli konsept ada)
+  while (clusters.length < 150 && attempts < 3400) {
+    attempts++;
+    const ang = rand() * Math.PI * 2;
+    const dist = 608.0 + Math.pow(rand(), 0.85) * 765.0;
+    const x = Math.cos(ang) * dist;
+    const z = Math.sin(ang) * dist;
+
+    // Dev, orta ve küçük dikenli ada çeşitliliği
+    const sizeRoll = rand();
+    const isGiantCluster = sizeRoll < 0.24;
+    const isMediumCluster = !isGiantCluster && sizeRoll < 0.66;
+    const baseRadius = isGiantCluster
+      ? 22.0 + rand() * 16.0
+      : isMediumCluster
+        ? 13.0 + rand() * 11.0
+        : 7.5 + rand() * 7.5;
+
+    let blocked = false;
+    if (Math.hypot(x - FALLEN_CHUNK.x, z - FALLEN_CHUNK.z) < FALLEN_CHUNK.radius + baseRadius + 46.0) continue;
+    for (let ti = 0; ti < giantLavaTowers.length; ti++) {
+      const tw = giantLavaTowers[ti];
+      if (Math.hypot(x - tw.x, z - tw.z) < tw.baseRadius + baseRadius + 48.0) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    for (let i = 0; i < rockPlatforms.length; i++) {
+      if (Math.hypot(x - rockPlatforms[i].x, z - rockPlatforms[i].z) < baseRadius + rockPlatforms[i].radius + 22.0) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    for (let i = 0; i < clusters.length; i++) {
+      if (Math.hypot(x - clusters[i].x, z - clusters[i].z) < baseRadius + clusters[i].baseRadius + 20.0) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    const spires = [];
+    const pushSpire = (sx, sz, height, rad, tiltSpread) => {
+      const tiltDir = ang + (rand() - 0.5) * tiltSpread;
+      const tiltAmt = 0.06 + rand() * 0.24;
+      spires.push({
+        x: sx,
+        z: sz,
+        baseY: evalLavaBasinHeight(sx, sz) - 2.5,
+        height,
+        rad,
+        rotX: Math.sin(tiltDir) * tiltAmt,
+        rotY: rand() * Math.PI * 2,
+        rotZ: Math.cos(tiltDir) * tiltAmt
+      });
+    };
+
+    if (isGiantCluster) {
+      // Merkez dev diken + onu saran orta ve küçük diken grubu
+      pushSpire(x, z, 86.0 + rand() * 58.0, 9.0 + rand() * 6.5, 1.4);
+      const medCount = 3 + Math.floor(rand() * 3);
+      for (let m = 0; m < medCount; m++) {
+        const ma = (m / medCount) * Math.PI * 2 + (rand() - 0.5) * 0.65;
+        const mr = 6.5 + rand() * (baseRadius * 0.45);
+        pushSpire(x + Math.cos(ma) * mr, z + Math.sin(ma) * mr, 42.0 + rand() * 36.0, 5.2 + rand() * 4.0, 2.0);
+      }
+      const smCount = 4 + Math.floor(rand() * 4);
+      for (let s = 0; s < smCount; s++) {
+        const sa = rand() * Math.PI * 2;
+        const sr = 10.0 + rand() * (baseRadius * 0.75);
+        pushSpire(x + Math.cos(sa) * sr, z + Math.sin(sa) * sr, 16.0 + rand() * 22.0, 2.8 + rand() * 2.8, 2.4);
+      }
+    } else if (isMediumCluster) {
+      pushSpire(x, z, 46.0 + rand() * 34.0, 5.5 + rand() * 3.8, 1.8);
+      const subCount = 2 + Math.floor(rand() * 4);
+      for (let s = 0; s < subCount; s++) {
+        const sa = rand() * Math.PI * 2;
+        const sr = 4.0 + rand() * (baseRadius * 0.7);
+        pushSpire(x + Math.cos(sa) * sr, z + Math.sin(sa) * sr, 18.0 + rand() * 26.0, 2.8 + rand() * 3.0, 2.2);
+      }
+    } else {
+      const subCount = 2 + Math.floor(rand() * 3);
+      for (let s = 0; s < subCount; s++) {
+        const sa = rand() * Math.PI * 2;
+        const sr = s === 0 ? rand() * 2.0 : 3.0 + rand() * (baseRadius * 0.72);
+        pushSpire(x + Math.cos(sa) * sr, z + Math.sin(sa) * sr, 16.0 + rand() * 24.0, 2.6 + rand() * 2.6, 2.2);
+      }
+    }
+
+    clusters.push({ x, z, baseRadius, spires });
+  }
+  return clusters;
+}
+
+// 2) Alt Yamaç (Sisin Altı): Sivri volkanik çıkıntıların arasına gizlenmiş 10 küçük pusu/saklanma mağarası
 function buildSmallAlcoveSpecs() {
   return [
-    { angle: 0.48, floorY: 105.0, halfW: 19.0, wallH: 12.0, depth: 68.0 },
-    { angle: 2.02, floorY: 152.0, halfW: 20.0, wallH: 12.5, depth: 72.0 },
-    { angle: 3.65, floorY: 198.0, halfW: 19.0, wallH: 12.0, depth: 68.0 },
-    { angle: 5.18, floorY: 242.0, halfW: 20.0, wallH: 12.5, depth: 70.0 }
+    { angle: 0.36, floorY: 74.0, halfW: 16.5, wallH: 10.5, depth: 62.0 },
+    { angle: 0.94, floorY: 168.0, halfW: 18.5, wallH: 12.0, depth: 70.0 },
+    { angle: 1.56, floorY: 112.0, halfW: 15.5, wallH: 10.0, depth: 58.0 },
+    { angle: 2.18, floorY: 226.0, halfW: 19.5, wallH: 12.5, depth: 72.0 },
+    { angle: 2.74, floorY: 88.0, halfW: 17.5, wallH: 11.0, depth: 64.0 },
+    { angle: 3.38, floorY: 192.0, halfW: 18.0, wallH: 11.5, depth: 68.0 },
+    { angle: 4.02, floorY: 134.0, halfW: 16.0, wallH: 10.5, depth: 60.0 },
+    { angle: 4.64, floorY: 244.0, halfW: 19.0, wallH: 12.0, depth: 70.0 },
+    { angle: 5.26, floorY: 96.0, halfW: 17.0, wallH: 11.0, depth: 66.0 },
+    { angle: 5.84, floorY: 182.0, halfW: 16.0, wallH: 10.5, depth: 60.0 }
   ].map((a) => {
     const mouthR = approxMountainRadiusAtY(a.floorY + a.wallH * 0.5) + 6.0;
     const dirX = Math.cos(a.angle);
@@ -403,20 +775,13 @@ function buildSmallAlcoveSpecs() {
   });
 }
 
-// 3) Doğu Kumsal ve Batı Kayalık Kıyılarında arkasına saklanılabilen büyük siper kayaları
+// 3) Batı Kayalık Kıyısında ters uçlarda 2 siper kayası (biri büyük, diğeri arkasına saklanılabilecek kadar orta-büyük)
 function buildCaveCoverRockSpecs() {
   const raw = [
-    // Doğu kumsal pusu kayaları
-    { x: 162, z: 54, radius: 14.5, height: 26.0 },
-    { x: 174, z: -8, radius: 16.0, height: 31.0 },
-    { x: 156, z: -64, radius: 13.5, height: 24.0 },
-    { x: 144, z: 18, radius: 10.5, height: 18.0 },
-    // Batı kayalık kıyı büyük siper kayaları
-    { x: -164, z: 52, radius: 17.5, height: 36.0 },
-    { x: -176, z: -12, radius: 19.0, height: 40.0 },
-    { x: -158, z: -68, radius: 16.5, height: 32.0 },
-    { x: -142, z: 22, radius: 13.5, height: 25.0 },
-    { x: -145, z: -38, radius: 12.5, height: 22.0 }
+    // Kuzey-Batı ucu: Büyük ana siper kayası
+    { x: -158, z: -64, radius: 18.5, height: 38.0 },
+    // Güney-Batı ucu: Arkasına saklanılabilecek boyutta, diğerinden daha küçük siper kayası
+    { x: -154, z: 62, radius: 13.0, height: 24.0 }
   ];
   return raw.map((r) => ({
     ...r,
@@ -549,67 +914,138 @@ function createSummitMonolithGeometry(spec, seed) {
   return geo;
 }
 
-// 5) Uçan Adalar: Yeni 1150m ölçeğe uygun (545-895m), yukarı çıktıkça sıklaşır
+// 5) Uçan Adalar & Satürn Halkası Yoğunluğunda Üst Kuşak Kaya Kuşağı (500m – 955m)
 function buildFloatingIslandSpecs() {
   const rand = mulberry32(42071);
 
-  const landable = [
-    { angle: 0.45, distOffset: 115, y: 550, radius: 34.0, depth: 32.0, lush: true },
-    { angle: 2.55, distOffset: 130, y: 600, radius: 32.0, depth: 30.0, lush: false },
-    { angle: 4.35, distOffset: 110, y: 645, radius: 38.0, depth: 36.0, lush: true },
-    { angle: 1.25, distOffset: 140, y: 690, radius: 31.0, depth: 29.0, lush: true },
-    { angle: 3.45, distOffset: 120, y: 732, radius: 36.0, depth: 34.0, lush: false },
-    { angle: 5.42, distOffset: 132, y: 770, radius: 34.0, depth: 32.0, lush: true },
-    { angle: 2.02, distOffset: 148, y: 805, radius: 40.0, depth: 38.0, lush: false },
-    { angle: 0.08, distOffset: 135, y: 836, radius: 35.0, depth: 33.0, lush: true },
-    { angle: 2.95, distOffset: 125, y: 864, radius: 33.0, depth: 31.0, lush: false },
-    { angle: 4.92, distOffset: 142, y: 888, radius: 37.0, depth: 35.0, lush: true }
-  ].map((s) => {
-    const mR = approxMountainRadiusAtY(s.y);
-    const r = mR + s.distOffset;
-    return {
-      x: Math.cos(s.angle) * r,
-      y: s.y,
-      z: Math.sin(s.angle) * r,
-      topY: s.y,
-      radius: s.radius,
-      depth: s.depth,
-      lush: s.lush,
-      rotY: rand() * Math.PI * 2
-    };
-  });
-
-  const decorative = [];
-  const decoCount = 54;
-  for (let i = 0; i < decoCount; i++) {
-    const altBias = 1.0 - Math.pow(rand(), 1.85);
-    const y = 535.0 + altBias * 365.0;
+  // A) Konulabilir Uçan Adalar: 10 -> 24 adet (510m – 925m arası, Üst Mağara Batı girişini kapatmadan dağıtılır)
+  const landable = [];
+  let lAttempts = 0;
+  while (landable.length < 24 && lAttempts < 420) {
+    lAttempts++;
+    const altT = Math.pow(rand(), 0.82); // Yukarı çıktıkça daha sık
+    const y = 510.0 + altT * 415.0;
     const mR = approxMountainRadiusAtY(y);
     const ang = rand() * Math.PI * 2;
-    const dist = mR + 68.0 + rand() * 240.0;
-    const x = Math.cos(ang) * dist;
-    const z = Math.sin(ang) * dist;
+    const distOffset = 98.0 + rand() * 195.0;
+    const r = mR + distOffset;
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const radius = 26.0 + rand() * 20.0;
+    const depth = radius * (0.85 + rand() * 0.35);
+
+    // Üst Mağara Batı (-X) giriş koridorunu açık bırak
+    if (x < -240.0 && y > 755.0 && y < 870.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 105.0) continue;
 
     let tooClose = false;
     for (let j = 0; j < landable.length; j++) {
-      const l = landable[j];
-      const d = Math.hypot(x - l.x, y - l.y, z - l.z);
-      if (d < l.radius + 26.0) {
+      const o = landable[j];
+      const horiz = Math.hypot(x - o.x, z - o.z);
+      const vert = Math.abs(y - o.y);
+      if (horiz < radius + o.radius + 42.0 && vert < 62.0) {
         tooClose = true;
         break;
       }
     }
     if (tooClose) continue;
 
-    const radius = 6.5 + rand() * 9.5;
+    landable.push({
+      x,
+      y,
+      z,
+      topY: y,
+      radius,
+      depth,
+      lush: rand() > (y > 835.0 ? 0.65 : 0.38),
+      rotY: rand() * Math.PI * 2
+    });
+  }
+
+  // B) Üzerine Konulamayan Uçan Kaya Parçaları:
+  // 1) Orta-üst katman (500m – 815m): ~140 adet, yükseldikçe artan yoğunluk
+  // 2) Üst sınır Satürn Halkası kuşağı (815m – 955m): ~540 adet çok yoğun uçan kaya ve taş parçaları!
+  const decorative = [];
+
+  function isBlockedForDeco(x, y, z, pad) {
+    if (x < -240.0 && y > 760.0 && y < 865.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 92.0) return true;
+    for (let j = 0; j < landable.length; j++) {
+      const l = landable[j];
+      if (Math.hypot(x - l.x, y - l.y, z - l.z) < l.radius + pad) return true;
+    }
+    return false;
+  }
+
+  // Katman 1: Orta-üst yükselen uçan kayalar (~140 adet)
+  for (let i = 0; i < 165 && decorative.length < 140; i++) {
+    const altBias = 1.0 - Math.pow(rand(), 1.9);
+    const y = 500.0 + altBias * 315.0;
+    const mR = approxMountainRadiusAtY(y);
+    const ang = rand() * Math.PI * 2;
+    const dist = mR + 62.0 + rand() * 290.0;
+    const x = Math.cos(ang) * dist;
+    const z = Math.sin(ang) * dist;
+    if (isBlockedForDeco(x, y, z, 20.0)) continue;
+
+    const radius = 4.2 + rand() * 8.8;
     decorative.push({
       x,
       y,
       z,
       radius,
-      depth: radius * (1.25 + rand() * 0.7),
-      lush: rand() > 0.48,
-      rotY: rand() * Math.PI * 2
+      depth: radius * (0.85 + rand() * 0.9),
+      sx: 0.78 + rand() * 0.45,
+      sz: 0.78 + rand() * 0.45,
+      lush: y < 785.0 && radius > 6.5 && rand() > 0.58,
+      rotX: (rand() - 0.5) * 1.4,
+      rotY: rand() * Math.PI * 2,
+      rotZ: (rand() - 0.5) * 1.4
+    });
+  }
+
+  // Katman 2: SATÜRN HALKASI — Üst sınıra yakın (y ≈ 815m – 955m) çok yoğun uçan taş ve kaya halkası (~540 adet)
+  const saturnTarget = decorative.length + 540;
+  for (let i = 0; i < 660 && decorative.length < saturnTarget; i++) {
+    const ang = rand() * Math.PI * 2;
+    // Halka hafif yörüngesel eğimli (Satürn halkası hissi) ve merkez bandı (860m – 925m) en yoğun
+    const ringTiltY = Math.sin(ang + 0.65) * 22.0 + Math.cos(ang * 2.0 - 0.4) * 8.0;
+    // Gaussian benzeri dağılım: halka merkezinde çok sık, alt/üst kenarlarda yumuşak dağılım
+    const spread = (rand() + rand() + rand() - 1.5) * 44.0;
+    const y = THREE.MathUtils.clamp(888.0 + ringTiltY + spread, 815.0, 958.0);
+    const mR = approxMountainRadiusAtY(y);
+    // Halkanın iç ve dış kuşakları (dağ yüzeyinden +48m -> +440m dışarıya kadar uzanan geniş yörünge halkası)
+    const bandRoll = rand();
+    const distOffset =
+      bandRoll < 0.55
+        ? 54.0 + rand() * 165.0
+        : bandRoll < 0.85
+          ? 200.0 + rand() * 145.0
+          : 330.0 + rand() * 130.0;
+    const dist = mR + distOffset;
+    const x = Math.cos(ang) * dist;
+    const z = Math.sin(ang) * dist;
+    if (isBlockedForDeco(x, y, z, 15.0)) continue;
+
+    // Boyut çeşitliliği: çoğu küçük/orta kaya parçası ve minik taşlar, arada büyükçe asteroit blokları
+    const sizeRoll = rand();
+    const radius =
+      sizeRoll < 0.52
+        ? 1.5 + rand() * 2.4   // Minik taş parçaları (yoğun halka tozu/çakılı)
+        : sizeRoll < 0.86
+          ? 3.8 + rand() * 3.6 // Küçük-orta uçan kayalar
+          : 7.4 + rand() * 4.2; // Büyükçe çarpışmalı uçan kaya blokları
+
+    decorative.push({
+      x,
+      y,
+      z,
+      radius,
+      depth: radius * (0.65 + rand() * 0.95),
+      sx: 0.68 + rand() * 0.65,
+      sz: 0.68 + rand() * 0.65,
+      lush: false,
+      rotX: rand() * Math.PI * 2,
+      rotY: rand() * Math.PI * 2,
+      rotZ: rand() * Math.PI * 2
     });
   }
 
@@ -666,6 +1102,93 @@ function sdSmallAlcove(alc, x, y, z) {
   const dProf = sdDProfile(side, up, alc.halfW, alc.wallH, alc.archR);
   const dLen = Math.max(-16.0 - along, along - alc.depth);
   return Math.max(dProf, dLen);
+}
+
+// 5) Üst Şelale Mağarası Doğrudan Açılan Geniş Doğal Giriş Kapısı SDF (Batı -X yüzü)
+function sdUpperMouth(x, y, z) {
+  const dy = y - UPPER_CAVE.mouthY;
+  const dz = z - UPPER_CAVE.mouthZ;
+  const ang = Math.atan2(dy, dz);
+  const organic = 1.0 + Math.sin(ang * 3.0 + 0.6) * 0.11 + Math.cos(ang * 5.0 - 0.9) * 0.06;
+  const nz = dz / (UPPER_CAVE.mouthRx * organic);
+  const ny = dy / (UPPER_CAVE.mouthRy * organic);
+  const dEllip = (Math.hypot(nz, ny) - 1.0) * 44.0;
+  const dFloor = -(y - (UPPER_CAVE.floorY - 1.5));
+  const dX = Math.max(UPPER_CAVE.mouthEndX - x, x - UPPER_CAVE.mouthStartX);
+  return Math.max(dEllip, dFloor, dX);
+}
+
+// 6) Üst Şelale Mağarası Orta Boyutlu Ana Oda SDF
+function sdUpperChamber(x, y, z) {
+  const dFloor = -(y - (UPPER_CAVE.floorY - 1.5));
+  const nx = (x - UPPER_CAVE.cx) / UPPER_CAVE.radius;
+  const nz = (z - UPPER_CAVE.cz) / UPPER_CAVE.radiusZ;
+  const ny = Math.max(0.0, y - UPPER_CAVE.floorY) / UPPER_CAVE.height;
+  const dDome = (Math.sqrt(nx * nx + nz * nz + ny * ny) - 1.0) * 76.0;
+  return Math.max(dFloor, dDome);
+}
+
+// 7) Üst Mağarayı Ana Mağaraya Bağlayan S-Kavisli Şelale Tüneli ekseni ve SDF'i
+// t=0: Ana Mağara tavan ağzı (62, 611, 4) -> t=1: Üst Mağara zemin deliği (-185, 774.2, 4)
+const UPPER_SHAFT_BEZIER = {
+  p0: { x: 62.0,   y: 611.0, z: 4.0 },
+  p1: { x: 35.0,   y: 678.0, z: 4.0 },
+  p2: { x: -185.0, y: 718.0, z: 4.0 },
+  p3: { x: -185.0, y: 774.2, z: 4.0 }
+};
+
+function evalUpperShaftCenter(t) {
+  const { p0, p1, p2, p3 } = UPPER_SHAFT_BEZIER;
+  const u = 1.0 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * p0.x + 3 * u2 * t * p1.x + 3 * u * t2 * p2.x + t2 * t * p3.x,
+    y: u2 * u * p0.y + 3 * u2 * t * p1.y + 3 * u * t2 * p2.y + t2 * t * p3.y,
+    z: u2 * u * p0.z + 3 * u2 * t * p1.z + 3 * u * t2 * p2.z + t2 * t * p3.z
+  };
+}
+
+function evalUpperShaftTangent(t) {
+  const { p0, p1, p2, p3 } = UPPER_SHAFT_BEZIER;
+  const ct = THREE.MathUtils.clamp(t, 0.0, 1.0);
+  const u = 1.0 - ct;
+  const dx = 3 * u * u * (p1.x - p0.x) + 6 * u * ct * (p2.x - p1.x) + 3 * ct * ct * (p3.x - p2.x);
+  const dy = 3 * u * u * (p1.y - p0.y) + 6 * u * ct * (p2.y - p1.y) + 3 * ct * ct * (p3.y - p2.y);
+  const dz = 3 * u * u * (p1.z - p0.z) + 6 * u * ct * (p2.z - p1.z) + 3 * ct * ct * (p3.z - p2.z);
+  const len = Math.max(0.0001, Math.hypot(dx, dy, dz));
+  return { x: dx / len, y: dy / len, z: dz / len };
+}
+
+const UPPER_SHAFT_SAMPLES = [];
+for (let i = 0; i <= 20; i++) {
+  UPPER_SHAFT_SAMPLES.push(evalUpperShaftCenter(i / 20));
+}
+
+function sdUpperShaft(x, y, z) {
+  if (y < 582.0 || y > 794.0 || x < -215.0 || x > 92.0 || Math.abs(z - 4.0) > 36.0) {
+    return 9999.0;
+  }
+  let bestDistSq = 1e12;
+  for (let i = 0; i < UPPER_SHAFT_SAMPLES.length - 1; i++) {
+    const a = UPPER_SHAFT_SAMPLES[i];
+    const b = UPPER_SHAFT_SAMPLES[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const abLenSq = abx * abx + aby * aby + abz * abz;
+    const t = THREE.MathUtils.clamp(((x - a.x) * abx + (y - a.y) * aby + (z - a.z) * abz) / abLenSq, 0.0, 1.0);
+    const dx = x - (a.x + abx * t);
+    const dy = y - (a.y + aby * t);
+    const dz = z - (a.z + abz * t);
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (dSq < bestDistSq) bestDistSq = dSq;
+  }
+  return Math.sqrt(bestDistSq) - UPPER_CAVE.shaftRadius;
+}
+
+function evalUpperCaveUnionSD(x, y, z) {
+  return Math.min(sdUpperMouth(x, y, z), sdUpperChamber(x, y, z), sdUpperShaft(x, y, z));
 }
 
 // --- MAĞARA GÖRSEL GEOMETRİ & YÜZEYE BİREBİR OTURAN SIZDIRMAZ KAYA YAKASI ÜRETİCİLERİ ---
@@ -851,6 +1374,7 @@ function createMainHallDomeGeometry() {
 
       if (cz > 140.0 && sdMainEntry(cx, cy, cz) < 1.2) continue;
       if (cz < -90.0 && sdMainExit(cx, cy, cz) < 1.2) continue;
+      if (cy > 580.0 && sdUpperShaft(cx, cy, cz) < 1.4) continue;
 
       indices.push(a, b, c, b, d, c);
     }
@@ -874,9 +1398,9 @@ function createCaveFloorAndShoresGeometry() {
   const indices = [];
 
   const colDeepMud = new THREE.Color(0x13191f);
-  const colSandDark = new THREE.Color(0x52473d);
-  const colSandMid = new THREE.Color(0x746552);   // Zirve arenasındaki kum tonu (mağara içi hafif sönük)
-  const colSandDust = new THREE.Color(0x837562);
+  const colSandDark = new THREE.Color(0xc29e5c);  // Sıcak altın-çöl kumu gölge tonu
+  const colSandMid = new THREE.Color(0xdfc07a);   // Açık sarı çöl kumu ana tonu
+  const colSandDust = new THREE.Color(0xf0d99c);  // Parlak açık kum dokusu
   const colWestRock = new THREE.Color(0x283038);
   const colWestHigh = new THREE.Color(0x3b444e);
   const colSouthStone = new THREE.Color(0x343c44);
@@ -893,7 +1417,7 @@ function createCaveFloorAndShoresGeometry() {
       const y = evalCaveShoreHeight(x, z);
       positions.push(x, y, z);
 
-      const eastMask = 1.0 - THREE.MathUtils.smoothstep(Math.abs(wrapAngleDiff(ang, 0.08)), 0.55, 0.98);
+      const eastMask = 1.0 - THREE.MathUtils.smoothstep(Math.abs(wrapAngleDiff(ang, 0.08)), 0.70, 1.14);
       const westMask = 1.0 - THREE.MathUtils.smoothstep(Math.abs(wrapAngleDiff(ang, Math.PI - 0.06)), 0.52, 0.95);
       const aboveWater = THREE.MathUtils.smoothstep(y, MAIN_CAVE.lakeY - 0.6, MAIN_CAVE.lakeY + 1.8);
 
@@ -1202,7 +1726,9 @@ export function createMountainMap(scene) {
     }
   });
 
-  const rockPlatforms = buildRockPlatformSpecs();
+  const giantLavaTowers = buildGiantLavaTowerSpecs();
+  const rockPlatforms = buildRockPlatformSpecs(giantLavaTowers);
+  const lavaSpireIslands = buildLavaSpireIslandSpecs(rockPlatforms, giantLavaTowers);
   const smallAlcoves = buildSmallAlcoveSpecs();
   const caveCoverRocks = buildCaveCoverRockSpecs();
   const summitMonoliths = buildSummitMonolithSpecs();
@@ -1286,7 +1812,8 @@ export function createMountainMap(scene) {
   function isMountainSurfaceCavePortal(x, y, z) {
     if (z > 370.0 && sdMainEntry(x, y, z) < 1.2) return true;
     if (z < -330.0 && sdMainExit(x, y, z) < 1.2) return true;
-    if (y >= 95.0 && y <= 290.0) {
+    if (x < -195.0 && y >= 755.0 && y <= 875.0 && sdUpperMouth(x, y, z) < 4.5) return true;
+    if (y >= 65.0 && y <= 290.0) {
       for (let i = 0; i < smallAlcoves.length; i++) {
         if (sdSmallAlcove(smallAlcoves[i], x, y, z) < 0.8) return true;
       }
@@ -1714,9 +2241,9 @@ export function createMountainMap(scene) {
       sz: s * 1.3
     });
   }
-  for (let i = 0; i < 64; i++) {
-    const isEast = i < 32;
-    const baseAng = isEast ? 0.08 : Math.PI - 0.06;
+  // Doğal kıyı yeşilliği yalnızca Batı kayalık kıyıda (Doğu kumsal sade ve açık kalır)
+  for (let i = 0; i < 36; i++) {
+    const baseAng = Math.PI - 0.06;
     const ang = baseAng + (caveRand() - 0.5) * 1.55;
     const r = 138.0 + caveRand() * 58.0;
     const gx = Math.cos(ang) * r;
@@ -2028,6 +2555,541 @@ export function createMountainMap(scene) {
     disposableGeos.push(alcFlange);
   });
 
+  // I) ÜST ŞELALE MAĞARASI (y≈774m–840m): Doğal Oval Giriş + Sarkıtlar + 1 Orta & 1 Küçük Göl +
+  // Ana Mağaraya İnen Dar Uçulabilir Şelale Tüneli + Sarı Kumsala Vuran Doğal Güneş Işığı Hüzmesi
+  {
+    const uc = UPPER_CAVE;
+    const upperRand = mulberry32(44192);
+    const colUpOuter = new THREE.Color(0x6b727c);
+    const colUpMid = new THREE.Color(0x4b5563);
+    const colUpDeep = new THREE.Color(0x28323e);
+    const colUpWarm = new THREE.Color(0x7c7666);
+
+    // 1) Batı (-X) doğrudan mağaraya açılan doğal kapı kemeri
+    // Kapı yüksekliği (829m) yüksek kubbenin (870m) tamamen altında kaldığından kubbe ön duvarını kesintisiz deler — SIFIR GÖKYÜZÜ BOŞLUĞU!
+    const mouthOuterX = -approxMountainRadiusAtY(uc.mouthY) - 24.0;
+    const mouthInnerX = -246.0; // Kubbe ön duvarının (-289m..-253m) tam içine oturur
+    const uMouthGeo = createDTubeShellGeometry(
+      10,
+      32,
+      (t, s, seed, outC) => {
+        const ang = s * Math.PI * 2;
+        const organic = 1.0 + Math.sin(ang * 3.0 + 0.6) * 0.11 + Math.cos(ang * 5.0 - 0.9) * 0.06;
+        const outerFlare = Math.pow(1.0 - t, 2.0) * 0.12;
+        const innerFlare = Math.pow(t, 2.0) * 0.22;
+        const flare = 1.0 + outerFlare + innerFlare;
+        const rough = Math.sin(t * 10.0 + ang * 7.0 + seed) * 1.4;
+        const x = THREE.MathUtils.lerp(mouthOuterX, mouthInnerX, t);
+        const z = uc.mouthZ + Math.cos(ang) * (uc.mouthRx * organic * flare + rough);
+        const y = Math.max(uc.floorY - 4.0, uc.mouthY + Math.sin(ang) * (uc.mouthRy * organic * flare + rough * 0.8));
+        outC.copy(colUpOuter).lerp(colUpMid, THREE.MathUtils.smoothstep(t, 0.05, 0.85));
+        return { x, y, z };
+      },
+      false,
+      4.2
+    );
+    root.add(new THREE.Mesh(uMouthGeo, caveShellMat));
+    disposableGeos.push(uMouthGeo);
+
+    // Kapı iç ağzından kubbenin dış kabuğuna oturan sızdırmaz iç kaya yakası (kenar boşluklarını %100 kapatır)
+    const uMouthInnerSeal = createPortalFlangeGeometry(
+      32,
+      36.0,
+      (s, expand, f, seed) => {
+        const ang = s * Math.PI * 2;
+        const organic = 1.0 + Math.sin(ang * 3.0 + 0.6) * 0.11 + Math.cos(ang * 5.0 - 0.9) * 0.06;
+        const rough = Math.sin(ang * 7.0 + seed) * 1.4 * (1.0 - f * 0.5);
+        const z = uc.mouthZ + Math.cos(ang) * (uc.mouthRx * organic * 1.22 + expand + rough);
+        const y = Math.max(uc.floorY - 6.0, uc.mouthY + Math.sin(ang) * (uc.mouthRy * organic * 1.22 + expand * 0.85 + rough));
+        // Genişledikçe tam kubbe elipsoidinin hemen arkasına (+4m dışına) yapışır
+        const nz = (z - uc.cz) / uc.radiusZ;
+        const ny = Math.max(0.0, y - uc.floorY) / uc.height;
+        const rem = Math.max(0.04, 1.0 - nz * nz - ny * ny);
+        const domeWallX = uc.cx - uc.radius * Math.sqrt(rem) - 4.0;
+        const x = THREE.MathUtils.lerp(mouthInnerX, domeWallX, Math.pow(f, 0.7));
+        return { x, y, z };
+      },
+      0x454e5a,
+      4.2
+    );
+    root.add(new THREE.Mesh(uMouthInnerSeal, caveShellMat));
+    disposableGeos.push(uMouthInnerSeal);
+
+    // Geniş doğal giriş dış sızdırmaz kaya yakası (dış dağ yüzeyiyle kesintisiz birleşir)
+    const uMouthFlange = createPortalFlangeGeometry(
+      32,
+      34.0,
+      (s, expand, f, seed) => {
+        const ang = s * Math.PI * 2;
+        const organic = 1.0 + Math.sin(ang * 3.0 + 0.6) * 0.11 + Math.cos(ang * 5.0 - 0.9) * 0.06;
+        const rough = Math.sin(ang * 11.0 + seed) * 2.8 * f;
+        const z = uc.mouthZ + Math.cos(ang) * (uc.mouthRx * organic * 1.12 + expand + rough);
+        const y = Math.max(uc.floorY - 6.0, uc.mouthY + Math.sin(ang) * (uc.mouthRy * organic * 1.12 + expand + rough * 0.8));
+        const x = mouthOuterX + Math.pow(f, 1.2) * 32.0;
+        return { x, y, z };
+      },
+      0x68707a,
+      3.1
+    );
+    root.add(new THREE.Mesh(uMouthFlange, caveShellMat));
+    disposableGeos.push(uMouthFlange);
+
+    // 2) Üst Mağara Kubbesi — tam kapalı elipsoid kubbe, yalnızca kapı ağzının içi oyulur (sıfır mavi boşluk!)
+    function evalUpperDomePoint(ang, elev) {
+      const cosE = Math.cos(elev);
+      const sinE = Math.sin(elev);
+      const rough = Math.sin(ang * 6.0 + elev * 9.0) * 2.2 + Math.cos(ang * 11.0 - elev * 13.0) * 1.2;
+      const rx = uc.radius + rough;
+      const rz = uc.radiusZ + rough;
+      return {
+        x: uc.cx + Math.cos(ang) * cosE * rx,
+        y: uc.floorY - 8.0 + sinE * (uc.height + 8.0) + rough * 0.4,
+        z: uc.cz + Math.sin(ang) * cosE * rz
+      };
+    }
+
+    const uSegA = 60;
+    const uSegV = 26;
+    const uPos = [];
+    const uCol = [];
+    const uIdx = [];
+    const tmpUC = new THREE.Color();
+    for (let vi = 0; vi <= uSegV; vi++) {
+      const elev = (vi / uSegV) * (Math.PI * 0.5);
+      for (let ai = 0; ai <= uSegA; ai++) {
+        const ang = (ai / uSegA) * Math.PI * 2;
+        const pt = evalUpperDomePoint(ang, elev);
+        uPos.push(pt.x, pt.y, pt.z);
+        tmpUC.copy(colUpDeep).lerp(colUpWarm, Math.sin(elev) * 0.52 + Math.max(0, -Math.cos(ang)) * 0.30);
+        uCol.push(tmpUC.r, tmpUC.g, tmpUC.b);
+      }
+    }
+    const uStride = uSegA + 1;
+    for (let vi = 0; vi < uSegV; vi++) {
+      for (let ai = 0; ai < uSegA; ai++) {
+        const a = vi * uStride + ai;
+        const b = a + 1;
+        const c = a + uStride;
+        const d = c + 1;
+        const cx = (uPos[a * 3] + uPos[d * 3]) * 0.5;
+        const cy = (uPos[a * 3 + 1] + uPos[d * 3 + 1]) * 0.5;
+        const cz = (uPos[a * 3 + 2] + uPos[d * 3 + 2]) * 0.5;
+        // Sadece kapı açıklığının tam içini oy (y < 832m ve x < -246m) — üst kubbe tamamen sağlam kalır!
+        if (cx < -244.0 && sdUpperMouth(cx, cy, cz) < -1.0) continue;
+        uIdx.push(a, b, c, b, d, c);
+      }
+    }
+    const uDomeGeo = new THREE.BufferGeometry();
+    uDomeGeo.setAttribute('position', new THREE.Float32BufferAttribute(uPos, 3));
+    uDomeGeo.setAttribute('color', new THREE.Float32BufferAttribute(uCol, 3));
+    uDomeGeo.setIndex(uIdx);
+    uDomeGeo.computeVertexNormals();
+    root.add(new THREE.Mesh(uDomeGeo, caveShellMat));
+    disposableGeos.push(uDomeGeo);
+
+    // 3) Üst Mağara Kuş Bakışı Yüksek Çözünürlüklü Tabanı:
+    // - Arka yarı (+X): Büyük organik göl çukuru | Ön koy (-X): Küçük organik göl çukuru
+    // - Sol & Sağ yanlar (-Z ve +Z): Aşağıdaki Doğu kumsalıyla birebir aynı açık sarı altın çöl kumu!
+    // - Tam ortada: Aşağıya inen tamamen açık şelale tüneli
+    const fgSegX = 56;
+    const fgSegZ = 50;
+    const fgMinX = mouthOuterX + 4.0;
+    const fgMaxX = uc.cx + uc.radius + 10.0;
+    const fgMinZ = uc.cz - uc.radiusZ - 6.0;
+    const fgMaxZ = uc.cz + uc.radiusZ + 6.0;
+    const fgPos = [];
+    const fgCol = [];
+    const fgIdx = [];
+    // Aşağıdaki altın çöl kumsalıyla birebir aynı renk paleti
+    const colUpSandDark = new THREE.Color(0xc29e5c);
+    const colUpSandMid = new THREE.Color(0xdfc07a);
+    const colUpSandDust = new THREE.Color(0xf0d99c);
+    const colUpLakeBed = new THREE.Color(0x1b2d36);
+    const colUpRimRock = new THREE.Color(0x5a5042);
+    const tmpFC = new THREE.Color();
+    const tmpUpSand = new THREE.Color();
+
+    function evalUpperFloorHeight(x, z) {
+      let y = uc.floorY + Math.sin(x * 0.055 + z * 0.05) * 0.75 + Math.cos(x * 0.11 - z * 0.085) * 0.35;
+      // Giriş eşiğinde hafif engebeli doğal geçiş
+      if (x < -258.0) {
+        const entryFactor = THREE.MathUtils.smoothstep(-x, 258.0, 295.0);
+        const sideLift = THREE.MathUtils.smoothstep(Math.abs(z - uc.mouthZ), 16.0, 48.0) * 3.8;
+        y += (Math.sin(x * 0.13 + z * 0.15) * 1.1 + sideLift) * entryFactor;
+      }
+      // Organik büyük göl ve küçük göl çukurları
+      const lakeDepth = evalUpperCaveLakeDepth(x, z);
+      y -= lakeDepth;
+
+      // Ortadaki şelale tüneli ağzı kenarını yumuşakça aşağı eğ
+      const dShaft = Math.hypot(x - uc.shaftTopX, z - uc.shaftTopZ);
+      if (dShaft < uc.shaftRadius + 9.0) {
+        const funnel = 1.0 - THREE.MathUtils.smoothstep(dShaft, uc.shaftRadius * 0.78, uc.shaftRadius + 9.0);
+        y -= funnel * 4.5;
+      }
+      return y;
+    }
+
+    for (let zi = 0; zi <= fgSegZ; zi++) {
+      const z = THREE.MathUtils.lerp(fgMinZ, fgMaxZ, zi / fgSegZ);
+      for (let xi = 0; xi <= fgSegX; xi++) {
+        const x = THREE.MathUtils.lerp(fgMinX, fgMaxX, xi / fgSegX);
+        const y = evalUpperFloorHeight(x, z);
+        fgPos.push(x, y, z);
+
+        const nS = Math.sin(x * 0.06 + z * 0.05) * 0.5 + 0.5;
+        const nD = Math.cos(x * 0.09 - z * 0.08) * 0.5 + 0.5;
+        tmpUpSand.copy(colUpSandDark).lerp(colUpSandMid, nS * 0.72).lerp(colUpSandDust, nD * 0.35);
+
+        const wetMask = 1.0 - THREE.MathUtils.smoothstep(y, uc.waterY - 2.2, uc.waterY + 0.45);
+        const shaftMask = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - uc.shaftTopX, z - uc.shaftTopZ), uc.shaftRadius + 1.0, uc.shaftRadius + 9.0);
+        tmpFC.copy(tmpUpSand).lerp(colUpRimRock, shaftMask * 0.72).lerp(colUpLakeBed, wetMask);
+        const shade = 0.88 + Math.sin(x * 0.05 + z * 0.045) * 0.12;
+        fgCol.push(tmpFC.r * shade, tmpFC.g * shade, tmpFC.b * shade);
+      }
+    }
+
+    const fgStride = fgSegX + 1;
+    for (let zi = 0; zi < fgSegZ; zi++) {
+      for (let xi = 0; xi < fgSegX; xi++) {
+        const a = zi * fgStride + xi;
+        const b = a + 1;
+        const c = a + fgStride;
+        const d = c + 1;
+        const cx = (fgPos[a * 3] + fgPos[d * 3]) * 0.5;
+        const cz = (fgPos[a * 3 + 2] + fgPos[d * 3 + 2]) * 0.5;
+        const inChamber = Math.hypot((cx - uc.cx) / (uc.radius + 8.0), (cz - uc.cz) / (uc.radiusZ + 8.0)) <= 1.05;
+        const inMouth = cx <= -240.0 && Math.abs(cz - uc.mouthZ) <= uc.mouthRx * 1.24;
+        if (!inChamber && !inMouth) continue;
+        // Ortadaki dikey şelale tüneli deliğini KESKİN ve TAM DAİRESEL oy (tünel üstte tam dik girdiğinden kenar boşluğu sıfır!)
+        const shaftElip = Math.hypot(cx - uc.shaftTopX, cz - uc.shaftTopZ) / (uc.shaftRadius * 0.96);
+        if (shaftElip < 1.0) continue;
+        fgIdx.push(a, c, b, b, c, d);
+      }
+    }
+
+    const uFloorGeo = new THREE.BufferGeometry();
+    uFloorGeo.setAttribute('position', new THREE.Float32BufferAttribute(fgPos, 3));
+    uFloorGeo.setAttribute('color', new THREE.Float32BufferAttribute(fgCol, 3));
+    uFloorGeo.setIndex(fgIdx);
+    uFloorGeo.computeVertexNormals();
+    const uFloorMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.05,
+      flatShading: true,
+      side: THREE.DoubleSide
+    });
+    root.add(new THREE.Mesh(uFloorGeo, uFloorMat));
+    disposableGeos.push(uFloorGeo);
+    disposableMats.push(uFloorMat);
+
+    // Giriş ve yan altın kumsallarda asimetrik/rastgele serpiştirilmiş doğal kayalar
+    uc.entryRocks.forEach((er) => {
+      const rMesh = new THREE.Mesh(coverRockGeo, caveDarkRockMat);
+      const ey = evalUpperFloorHeight(er.x, er.z);
+      rMesh.scale.set(er.radius, er.height * 0.58, er.radius * 0.88);
+      rMesh.position.set(er.x, ey + er.height * 0.24, er.z);
+      rMesh.rotation.set(0.16, er.rotY, 0.11);
+      root.add(rMesh);
+    });
+
+    // 4) Üst Mağara Tavan Sarkıtları — yalnızca gerçek sağlam tavanın iç yüzeyine gömülü (dışarıdan taşmaz, havada kalmaz!)
+    const uStalItems = [];
+    let stalTries = 0;
+    while (uStalItems.length < 76 && stalTries < 360) {
+      stalTries++;
+      const ang = upperRand() * Math.PI * 2;
+      const elev = 0.54 + upperRand() * 0.98;
+      const pt = evalUpperDomePoint(ang, elev);
+      // Kapı kesiminden ve ön kenardan net uzak tut
+      if (pt.x < -238.0) continue;
+      if (pt.y < uc.floorY + 42.0) continue;
+      const len = 8.5 + upperRand() * 16.5;
+      const rad = 1.2 + upperRand() * 2.4;
+      // Üst tabanı tavan iç yüzeyinin tam hizasında (+0.5m içine gömülü), asla kubbenin üst dışından taşmaz
+      uStalItems.push({ x: pt.x, y: pt.y - len * 0.5 + 0.5, z: pt.z, r: rad, h: len });
+    }
+    const uStalInst = new THREE.InstancedMesh(stalactiteGeo, stalactiteMat, uStalItems.length);
+    uStalItems.forEach((st, idx) => {
+      dummy.position.set(st.x, st.y, st.z);
+      dummy.rotation.set(0, idx * 0.7, 0);
+      dummy.scale.set(st.r, st.h, st.r);
+      dummy.updateMatrix();
+      uStalInst.setMatrixAt(idx, dummy.matrix);
+    });
+    uStalInst.instanceMatrix.needsUpdate = true;
+    root.add(uStalInst);
+
+    // 5) Büyük & Küçük Organik Çukur Göllerin Suyu (kıyılara duvar-duvara oturan organik su yüzeyi + tünele taşan akıntılar)
+    const uPoolMat = new THREE.MeshStandardMaterial({
+      color: 0x16809e,
+      emissive: new THREE.Color(0x062c38),
+      emissiveIntensity: 0.45,
+      roughness: 0.14,
+      metalness: 0.16,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide
+    });
+    disposableMats.push(uPoolMat);
+
+    // Organik çukur havuzların tamamını dolduran tek su yüzeyi (yuvarlak değil, çukur kıyısını birebir takip eder)
+    const wPos = [];
+    const wIdx = [];
+    for (let zi = 0; zi <= fgSegZ; zi++) {
+      const z = THREE.MathUtils.lerp(fgMinZ, fgMaxZ, zi / fgSegZ);
+      for (let xi = 0; xi <= fgSegX; xi++) {
+        const x = THREE.MathUtils.lerp(fgMinX, fgMaxX, xi / fgSegX);
+        wPos.push(x, uc.waterY, z);
+      }
+    }
+    for (let zi = 0; zi < fgSegZ; zi++) {
+      for (let xi = 0; xi < fgSegX; xi++) {
+        const a = zi * fgStride + xi;
+        const b = a + 1;
+        const c = a + fgStride;
+        const d = c + 1;
+        const cx = (wPos[a * 3] + wPos[d * 3]) * 0.5;
+        const cz = (wPos[a * 3 + 2] + wPos[d * 3 + 2]) * 0.5;
+        if (Math.hypot((cx - uc.cx) / (uc.radius + 4.0), (cz - uc.cz) / (uc.radiusZ + 4.0)) > 1.03) continue;
+        if (Math.hypot((cx - uc.shaftTopX) / (uc.shaftRadius * 1.12), (cz - uc.shaftTopZ) / (uc.shaftRadius * 0.96)) < 1.0) continue;
+        // Yalnızca gerçek göl çukuru oyulmuş bölgelerde su yüzeyi çiz
+        if (evalUpperCaveLakeDepth(cx, cz) < 0.35) continue;
+        wIdx.push(a, c, b, b, c, d);
+      }
+    }
+    const uWaterGeo = new THREE.BufferGeometry();
+    uWaterGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+    uWaterGeo.setIndex(wIdx);
+    uWaterGeo.computeVertexNormals();
+    root.add(new THREE.Mesh(uWaterGeo, uPoolMat));
+    disposableGeos.push(uWaterGeo);
+
+    // İki gölden de ortadaki açık şelale tüneli ağzına taşan su akıntıları
+    [-1, 1].forEach((dirSign) => {
+      const streamGeo = new THREE.PlaneGeometry(9.0, 14.0);
+      streamGeo.rotateX(-Math.PI / 2);
+      const streamMesh = new THREE.Mesh(streamGeo, waterfallMat);
+      streamMesh.position.set(uc.shaftTopX + dirSign * (uc.shaftRadius + 3.0), uc.waterY + 0.16, uc.shaftTopZ);
+      streamMesh.rotation.y = dirSign > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+      root.add(streamMesh);
+      disposableGeos.push(streamGeo);
+    });
+
+    // 5) Üst Mağaradan Ana Mağara tavanına inen S-kavisli uçulabilir şelale tüneli
+    // Üstte zemine %100 dik yatay daireyle oturur (silindir izi ve yan boşluk sıfır!);
+    // Altta Ana Mağara tavanına neredeyse dik geniş ağızla (~3m yumuşak dudakla) bağlanır (sıfır mavi boşluk, kolay giriş!)
+    const sRight = new THREE.Vector3(0, 0, -1); // Tünel XY düzleminde kıvrılır, sağ eksen daima -Z
+
+    function evalShaftCrossBasis(t) {
+      const tan = evalUpperShaftTangent(t); // Aşağıdan yukarıya birim teğet (tan.x <= 0, tan.y > 0)
+      // floorDir: tünelin eğimli alt taş tabanına (daima fy <= 0 aşağı) bakan dik birim vektör
+      const fx = -tan.y;
+      const fy = tan.x;
+      const fl = Math.max(0.0001, Math.hypot(fx, fy));
+      return {
+        tan,
+        floorX: fx / fl,
+        floorY: fy / fl
+      };
+    }
+
+    const shaftGeo = createDTubeShellGeometry(
+      28,
+      24,
+      (t, s, seed, outC) => {
+        const ang = s * Math.PI * 2;
+        // t=0 ucunda çok hafif (~3m) dışarı taşan yumuşak dudak, t=1 ucunda zemine tam gömülü temiz ağız
+        const curveT = THREE.MathUtils.lerp(-0.025, 1.0, t);
+        const clampedT = THREE.MathUtils.clamp(curveT, 0.0, 1.0);
+        const c = evalUpperShaftCenter(clampedT);
+        const basis = evalShaftCrossBasis(clampedT);
+        let cx = c.x;
+        let cy = c.y;
+        let cz = c.z;
+        if (curveT < 0.0) {
+          cx += basis.tan.x * (curveT * 140.0);
+          cy += basis.tan.y * (curveT * 140.0);
+        }
+        // Üst ağızda (t->1) zeminin hemen altında hafifçe (+2.4m) açılarak zemin deliğini sızdırmaz kapatır (göllere taşmaz!)
+        const topLipFlare = Math.pow(Math.max(0.0, (t - 0.9) / 0.1), 2.0) * 2.4;
+        const rough = Math.sin(t * 22.0 + ang * 5.0 + seed) * 0.85 * (1.0 - Math.pow(t, 6.0) * 0.7);
+        const r = uc.shaftRadius + topLipFlare + rough;
+        const cR = Math.cos(ang) * r;
+        const cF = Math.sin(ang) * r;
+        const vx = cx + sRight.x * cR + basis.floorX * cF;
+        let vy = cy + sRight.y * cR + basis.floorY * cF;
+        const vz = cz + sRight.z * cR;
+        if (t > 0.92) {
+          // Üst zemin deliği kenarı, zemin yüksekliğinin üstüne asla taşmaz
+          const maxFloorY = evalUpperFloorHeight(vx, vz) - 0.1;
+          if (vy > maxFloorY) vy = maxFloorY;
+        }
+        outC.copy(colUpDeep).lerp(colUpWarm, t * 0.58);
+        return { x: vx, y: vy, z: vz };
+      },
+      false,
+      7.9
+    );
+    root.add(new THREE.Mesh(shaftGeo, caveShellMat));
+    disposableGeos.push(shaftGeo);
+
+    // Ana Mağara tavanına sızdırmaz geniş kaya yakası (t=0 çıkış halkasını kubbe kabuğuna tam kapatır — sıfır mavi boşluk!)
+    const botCenter = evalUpperShaftCenter(0.0);
+    const botBasis = evalShaftCrossBasis(0.0);
+    const shaftDomeFlange = createPortalFlangeGeometry(
+      24,
+      58.0,
+      (s, expand, f, seed) => {
+        const ang = s * Math.PI * 2;
+        const baseR = uc.shaftRadius * 0.98;
+        const rough = Math.sin(ang * 5.0 + seed) * 0.85 * (1.0 - f * 0.6);
+        const r0 = baseR + rough;
+        const x0 = botCenter.x + sRight.x * Math.cos(ang) * r0 + botBasis.floorX * Math.sin(ang) * r0;
+        const y0 = botCenter.y + sRight.y * Math.cos(ang) * r0 + botBasis.floorY * Math.sin(ang) * r0;
+        const z0 = botCenter.z + sRight.z * Math.cos(ang) * r0;
+
+        const dirOutX = x0 - botCenter.x;
+        const dirOutZ = z0 - botCenter.z;
+        const dirOutLen = Math.max(0.001, Math.hypot(dirOutX, dirOutZ));
+        const x = x0 + (dirOutX / dirOutLen) * expand;
+        const z = z0 + (dirOutZ / dirOutLen) * expand;
+        const domeRadSq = (x * x + z * z) / (MAIN_CAVE.hallRadius * MAIN_CAVE.hallRadius);
+        const domeY = MAIN_CAVE.hallFloorY + MAIN_CAVE.hallHeight * Math.sqrt(Math.max(0.04, 1.0 - domeRadSq));
+        const y = THREE.MathUtils.lerp(y0, domeY + 4.5, Math.pow(f, 0.55));
+        return { x, y, z };
+      },
+      0x2a333e,
+      7.9
+    );
+    root.add(new THREE.Mesh(shaftDomeFlange, caveShellMat));
+    disposableGeos.push(shaftDomeFlange);
+
+    // 6) Tek Parça, S-Kavisli Tünelin Tam İç Taş Tabanına Yapışık Doğal Şelale (ASLA havadan akmaz, kırılma yok!)
+    const wfPoints = [];
+    const wfWidths = [];
+    const wfCradles = [];
+
+    const chuteSegs = 28;
+    const chuteOffset = uc.shaftRadius - 1.05;
+    // t=1.0 (Üst Mağara zemin deliği) -> t=0.0 (Ana Mağara tavan çıkış dudağı)
+    for (let i = 0; i <= chuteSegs; i++) {
+      const t = 1.0 - i / chuteSegs;
+      const c = evalUpperShaftCenter(t);
+      const basis = evalShaftCrossBasis(t);
+      // Tünelin tam alt kaya tabanına (floorDir yönünde) yapışır
+      const px = c.x + basis.floorX * chuteOffset;
+      const py = c.y + basis.floorY * chuteOffset;
+      const pz = c.z;
+      wfPoints.push(new THREE.Vector3(px, py, pz));
+      wfWidths.push(THREE.MathUtils.lerp(8.2, 6.8, i / chuteSegs));
+      wfCradles.push(1.0);
+    }
+
+    // Tünelin alt çıkış dudağından (pLip) aynı çıkış teğetiyle yumuşak kavisle Ana Mağara büyük gölüne (x=72, z=4) düşüş
+    const pLip = wfPoints[wfPoints.length - 1].clone();
+    const exitDownDir = new THREE.Vector3(-botBasis.tan.x, -botBasis.tan.y, 0).normalize();
+    const pCtrl1 = pLip.clone().addScaledVector(exitDownDir, 34.0);
+    const lakeHitX = 72.0;
+    const lakeHitZ = uc.shaftBotZ;
+    const pCtrl2 = new THREE.Vector3(lakeHitX, pLip.y - 68.0, lakeHitZ);
+    const pLake = new THREE.Vector3(lakeHitX, MAIN_CAVE.lakeY - 1.5, lakeHitZ);
+
+    const dropSegs = 26;
+    for (let i = 1; i <= dropSegs; i++) {
+      const u = i / dropSegs;
+      const inv = 1.0 - u;
+      const pt = new THREE.Vector3(
+        inv * inv * inv * pLip.x + 3 * inv * inv * u * pCtrl1.x + 3 * inv * u * u * pCtrl2.x + u * u * u * pLake.x,
+        inv * inv * inv * pLip.y + 3 * inv * inv * u * pCtrl1.y + 3 * inv * u * u * pCtrl2.y + u * u * u * pLake.y,
+        inv * inv * inv * pLip.z + 3 * inv * inv * u * pCtrl1.z + 3 * inv * u * u * pCtrl2.z + u * u * u * pLake.z
+      );
+      wfPoints.push(pt);
+      // Serbest düşüşte su doğal olarak hafifçe genişler ve köpüklenir
+      wfWidths.push(THREE.MathUtils.lerp(6.8, 11.2, Math.pow(u, 0.85)));
+      wfCradles.push(Math.max(0.0, 1.0 - u * 4.0));
+    }
+
+    function buildContinuousWaterfallRibbon(normalOffset, widthScale, archDepth) {
+      const cols = 6;
+      const wPos = [];
+      const wUv = [];
+      const wIdx = [];
+      let arcLen = 0.0;
+      const tmpTan = new THREE.Vector3();
+      const tmpNorm = new THREE.Vector3();
+
+      for (let i = 0; i < wfPoints.length; i++) {
+        if (i > 0) arcLen += wfPoints[i].distanceTo(wfPoints[i - 1]);
+        const prev = wfPoints[Math.max(0, i - 1)];
+        const next = wfPoints[Math.min(wfPoints.length - 1, i + 1)];
+        tmpTan.subVectors(next, prev).normalize();
+        // Dışa/yukarı bakan yüzey normali
+        tmpNorm.crossVectors(sRight, tmpTan).normalize();
+        if (tmpNorm.y < 0 && i <= chuteSegs) tmpNorm.negate();
+
+        const halfW = wfWidths[i] * 0.5 * widthScale;
+        const cradle = wfCradles[i];
+        const vCoord = arcLen * 0.035;
+
+        for (let ci = 0; ci <= cols; ci++) {
+          const uFrac = ci / cols;
+          const signed = uFrac * 2.0 - 1.0; // -1 .. +1
+          // Tüneldeyken taş tabana yapışık içbükey oluk, havada süzülürken hafif dışbükey yumuşak su perdesi
+          const edgeCurl = cradle > 0.01 ? signed * signed * 1.15 * cradle : (1.0 - signed * signed) * archDepth;
+          const nOff = normalOffset + edgeCurl;
+          const px = wfPoints[i].x + sRight.x * (signed * halfW) + tmpNorm.x * nOff;
+          const py = wfPoints[i].y + sRight.y * (signed * halfW) + tmpNorm.y * nOff;
+          const pz = wfPoints[i].z + sRight.z * (signed * halfW) + tmpNorm.z * nOff;
+          wPos.push(px, py, pz);
+          wUv.push(uFrac, vCoord);
+        }
+      }
+
+      const stride = cols + 1;
+      for (let i = 0; i < wfPoints.length - 1; i++) {
+        for (let ci = 0; ci < cols; ci++) {
+          const a = i * stride + ci;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          wIdx.push(a, c, b, b, c, d);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
+      geo.setIndex(wIdx);
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // Ana tek parça kıvrımlı su şelalesi + derinlik/hacim veren ikinci yumuşak su perdesi
+    const wfMainGeo = buildContinuousWaterfallRibbon(0.0, 1.0, 1.15);
+    const wfInnerGeo = buildContinuousWaterfallRibbon(-1.35, 0.78, -0.85);
+    root.add(new THREE.Mesh(wfMainGeo, waterfallMat));
+    root.add(new THREE.Mesh(wfInnerGeo, waterfallMat));
+    disposableGeos.push(wfMainGeo, wfInnerGeo);
+
+    // Suyun Ana Mağara gölüne düştüğü noktada beyaz köpük dalgası
+    const splashGeo = new THREE.RingGeometry(2.5, 11.5, 24);
+    splashGeo.rotateX(-Math.PI / 2);
+    const splashMat = new THREE.MeshBasicMaterial({
+      color: 0xdff6ff,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const splashMesh = new THREE.Mesh(splashGeo, splashMat);
+    splashMesh.position.set(lakeHitX, MAIN_CAVE.lakeY + 0.25, lakeHitZ);
+    root.add(splashMesh);
+    disposableGeos.push(splashGeo);
+    disposableMats.push(splashMat);
+  }
+
   // --- 4) ZİRVE ARENASI YIPRANMIŞ TAŞ PLAKALAR & KENAR BORDÜRÜ ---
   const arenaRand = mulberry32(88241);
 
@@ -2144,33 +3206,478 @@ export function createMountainMap(scene) {
   const lavaMat = new THREE.MeshStandardMaterial({
     map: lavaTex.diffuse,
     emissiveMap: lavaTex.emissive,
-    emissive: new THREE.Color(0xff5511),
-    emissiveIntensity: 1.35,
-    roughness: 0.82,
-    metalness: 0.14
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 1.55,
+    roughness: 0.62,
+    metalness: 0.08
   });
   root.add(new THREE.Mesh(lavaGeo, lavaMat));
   disposableGeos.push(lavaGeo);
   disposableMats.push(lavaMat);
 
-  const platGeo = new THREE.CylinderGeometry(1.0, 1.28, 1.0, 9);
+  // Keskin, çok yüzeyli sivri volkanik bazalt kule/iğne geometrisi (y=0 taban -> y=1 sivri uç)
+  function createJaggedSpireGeometry() {
+    const sides = 5;
+    const rings = [
+      { y: 0.0, r: 1.0, twist: 0.0, jag: 0.16 },
+      { y: 0.24, r: 0.78, twist: 0.18, jag: 0.22 },
+      { y: 0.54, r: 0.48, twist: -0.14, jag: 0.24 },
+      { y: 0.80, r: 0.20, twist: 0.22, jag: 0.18 }
+    ];
+    const positions = [];
+    const colors = [];
+    const indices = [];
+    const colBase = new THREE.Color(0x2d1e1c);
+    const colMid = new THREE.Color(0x23272e);
+    const colTip = new THREE.Color(0x313640);
+    const tmpC = new THREE.Color();
+
+    rings.forEach((rg, ri) => {
+      for (let si = 0; si < sides; si++) {
+        const ang = (si / sides) * Math.PI * 2 + rg.twist;
+        const asym = 1.0 + Math.sin(si * 2.7 + ri * 1.9) * rg.jag;
+        const rad = rg.r * asym;
+        positions.push(Math.cos(ang) * rad, rg.y, Math.sin(ang) * rad);
+        tmpC.copy(colBase).lerp(colMid, THREE.MathUtils.smoothstep(rg.y, 0.0, 0.48)).lerp(colTip, THREE.MathUtils.smoothstep(rg.y, 0.5, 1.0));
+        colors.push(tmpC.r, tmpC.g, tmpC.b);
+      }
+    });
+    // Sivri tepe noktası (hafif eksen dışı keskin uç)
+    const tipIndex = rings.length * sides;
+    positions.push(0.06, 1.0, -0.04);
+    colors.push(colTip.r, colTip.g, colTip.b);
+
+    for (let ri = 0; ri < rings.length - 1; ri++) {
+      for (let si = 0; si < sides; si++) {
+        const nextSi = (si + 1) % sides;
+        const a = ri * sides + si;
+        const b = ri * sides + nextSi;
+        const c = (ri + 1) * sides + si;
+        const d = (ri + 1) * sides + nextSi;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    const topRingStart = (rings.length - 1) * sides;
+    for (let si = 0; si < sides; si++) {
+      const nextSi = (si + 1) % sides;
+      indices.push(topRingStart + si, tipIndex, topRingStart + nextSi);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    const nonIndexed = geo.toNonIndexed();
+    nonIndexed.computeVertexNormals();
+    geo.dispose();
+    return nonIndexed;
+  }
+
+  const jaggedSpireGeo = createJaggedSpireGeometry();
+  const jaggedSpireMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.14,
+    flatShading: true
+  });
+  disposableGeos.push(jaggedSpireGeo);
+  disposableMats.push(jaggedSpireMat);
+
+  // A) Konabilir ünik lav adaları (InstancedMesh ile yüksek performans + kırıklı etek kayaları)
+  const platGeo = new THREE.CylinderGeometry(1.0, 1.24, 1.0, 7);
   const platMat = new THREE.MeshStandardMaterial({
-    color: 0x3b383d,
-    roughness: 0.86,
-    metalness: 0.1,
+    color: 0x2b292e,
+    roughness: 0.88,
+    metalness: 0.12,
     flatShading: true
   });
   disposableGeos.push(platGeo);
   disposableMats.push(platMat);
 
+  const platInst = new THREE.InstancedMesh(platGeo, platMat, rockPlatforms.length);
+  const islandSkirtTransforms = [];
+  const islandRand = mulberry32(61423);
   rockPlatforms.forEach((p, idx) => {
-    const h = p.topY + 5.0;
-    const mesh = new THREE.Mesh(platGeo, platMat);
-    mesh.scale.set(p.radius, h, p.radius);
-    mesh.position.set(p.x, p.topY - h * 0.5, p.z);
-    mesh.rotation.y = idx * 0.7;
-    root.add(mesh);
+    const h = p.topY + 6.0;
+    dummy.position.set(p.x, p.topY - h * 0.5, p.z);
+    dummy.rotation.set(0, p.rotY, 0);
+    dummy.scale.set(p.radius, h, p.radius);
+    dummy.updateMatrix();
+    platInst.setMatrixAt(idx, dummy.matrix);
+
+    // Her adanın çevresinde ünik, düzensiz kırıklı kaya etekleri (konma yüzeyini engellemeden silueti kırar)
+    const cragCount = p.tier === 'large' ? 5 : p.tier === 'medium' ? 4 : 3;
+    for (let c = 0; c < cragCount; c++) {
+      const ca = p.rotY + (c / cragCount) * Math.PI * 2 + (islandRand() - 0.5) * 0.55;
+      const cr = p.radius * (0.95 + islandRand() * 0.22);
+      const ch = p.topY * (0.55 + islandRand() * 0.42);
+      const cw = 3.2 + islandRand() * (p.radius * 0.22);
+      islandSkirtTransforms.push({
+        x: p.x + Math.cos(ca) * cr,
+        y: evalLavaBasinHeight(p.x + Math.cos(ca) * cr, p.z + Math.sin(ca) * cr) - 2.0,
+        z: p.z + Math.sin(ca) * cr,
+        sx: cw,
+        sy: ch,
+        sz: cw * (0.75 + islandRand() * 0.5),
+        rx: (islandRand() - 0.5) * 0.28,
+        ry: islandRand() * Math.PI * 2,
+        rz: (islandRand() - 0.5) * 0.28
+      });
+    }
   });
+  platInst.instanceMatrix.needsUpdate = true;
+  root.add(platInst);
+
+  // B) Konsept lav adaları: Konmak için değil, yalnızca sivri volkanik kaya iğnelerinden oluşan adalar
+  const lavaSpireFlat = [];
+  lavaSpireIslands.forEach((cluster) => {
+    cluster.spires.forEach((sp) => {
+      lavaSpireFlat.push(sp);
+    });
+  });
+
+  // C) Yalnızca Sisin Altındaki Dağ Yüzeyi (y < 285m):
+  // Dev diken grupları (etrafı orta+küçük dikenlerle sarılı) + tekil orta dikenler + boşlukları dolduran yoğun küçük dikenler
+  const slopeSpireRand = mulberry32(314159);
+  const slopeSpires = [];
+
+  function isCaveMouthBlocked(sx, surfY, sz, extraPad) {
+    for (let c = 0; c < smallAlcoves.length; c++) {
+      const alc = smallAlcoves[c];
+      const dx = sx - alc.mouthX;
+      const dz = sz - alc.mouthZ;
+      const dy = surfY - (alc.floorY + alc.wallH * 0.5);
+      const rLim = alc.halfW + extraPad;
+      if (dx * dx + dz * dz < rLim * rLim && Math.abs(dy) < alc.wallH + extraPad) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function tryPushSlopeSpire(sx, sz, baseH, baseW, leanMin, leanMax, cavePad) {
+    const surfY = evalMountainTerrainHeight(sx, sz);
+    if (surfY < 8.0 || surfY > MOUNTAIN_CONFIG.mistMinY - 10.0) return false;
+    if (isCaveMouthBlocked(sx, surfY, sz, cavePad)) return false;
+
+    const ang = Math.atan2(sz, sx);
+    const outX = Math.cos(ang);
+    const outZ = Math.sin(ang);
+    // Sisin üstüne taşmayı önleyen tavan kısıcı
+    const mistCap = THREE.MathUtils.clamp((MOUNTAIN_CONFIG.mistMinY + 12.0 - surfY) / 95.0, 0.24, 1.0);
+    const h = baseH * mistCap;
+    const w = baseW * (0.65 + mistCap * 0.35);
+    const leanOut = leanMin + slopeSpireRand() * (leanMax - leanMin);
+    const leanSide = (slopeSpireRand() - 0.5) * 0.18;
+
+    slopeSpires.push({
+      x: sx,
+      y: surfY - Math.min(9.0, h * 0.18),
+      z: sz,
+      sx: w,
+      sy: h,
+      sz: w * (0.68 + slopeSpireRand() * 0.56),
+      rx: outZ * leanOut + outX * leanSide,
+      ry: slopeSpireRand() * Math.PI * 2,
+      rz: -outX * leanOut + outZ * leanSide
+    });
+    return true;
+  }
+
+  // 1. Katman: Dev diken grupları (46 grup — dev diken asla yalnız kalmaz; etrafı orta ve küçük dikenlerle sarılır)
+  let giantGroups = 0;
+  for (let i = 0; i < 120 && giantGroups < 46; i++) {
+    const ang = slopeSpireRand() * Math.PI * 2;
+    const targetY = 18.0 + Math.pow(slopeSpireRand(), 1.08) * 198.0;
+    const r = approxMountainRadiusAtY(targetY) + (slopeSpireRand() - 0.5) * 20.0;
+    const cx = Math.cos(ang) * r;
+    const cz = Math.sin(ang) * r;
+
+    // Merkez DEV diken
+    const giantH = 78.0 + slopeSpireRand() * 56.0;
+    const giantW = 12.0 + slopeSpireRand() * 8.0;
+    if (!tryPushSlopeSpire(cx, cz, giantH, giantW, 0.05, 0.17, 13.0)) continue;
+    giantGroups++;
+
+    // Dev dikeni saran 3-5 ORTA diken
+    const medCount = 3 + Math.floor(slopeSpireRand() * 3);
+    for (let m = 0; m < medCount; m++) {
+      const ma = (m / medCount) * Math.PI * 2 + (slopeSpireRand() - 0.5) * 0.55;
+      const md = giantW * (0.85 + slopeSpireRand() * 0.95);
+      tryPushSlopeSpire(
+        cx + Math.cos(ma) * md,
+        cz + Math.sin(ma) * md,
+        34.0 + slopeSpireRand() * 34.0,
+        6.2 + slopeSpireRand() * 4.8,
+        0.08,
+        0.24,
+        10.5
+      );
+    }
+
+    // Grubun eteklerini saran 5-7 KÜÇÜK keskin diken
+    const smCount = 5 + Math.floor(slopeSpireRand() * 3);
+    for (let s = 0; s < smCount; s++) {
+      const sa = slopeSpireRand() * Math.PI * 2;
+      const sd = giantW * (1.25 + slopeSpireRand() * 1.45);
+      tryPushSlopeSpire(
+        cx + Math.cos(sa) * sd,
+        cz + Math.sin(sa) * sd,
+        14.0 + slopeSpireRand() * 18.0,
+        3.2 + slopeSpireRand() * 3.0,
+        0.1,
+        0.3,
+        9.0
+      );
+    }
+  }
+
+  // 2. Katman: Yalnız (veya ikili) duran ORTA dikenler (~130 adet)
+  let soloMediums = 0;
+  for (let i = 0; i < 240 && soloMediums < 130; i++) {
+    const ang = slopeSpireRand() * Math.PI * 2;
+    const targetY = 14.0 + Math.pow(slopeSpireRand(), 0.94) * 244.0;
+    const r = approxMountainRadiusAtY(targetY) + (slopeSpireRand() - 0.5) * 24.0;
+    const sx = Math.cos(ang) * r;
+    const sz = Math.sin(ang) * r;
+    if (tryPushSlopeSpire(sx, sz, 28.0 + slopeSpireRand() * 32.0, 5.5 + slopeSpireRand() * 4.8, 0.06, 0.24, 10.5)) {
+      soloMediums++;
+    }
+  }
+
+  // 3. Katman: Yüzeydeki çoğu boşluğu keskin volkanik dişlerle dolduran yoğun KÜÇÜK dikenler (~520 adet)
+  let fillerSmalls = 0;
+  for (let i = 0; i < 820 && fillerSmalls < 520; i++) {
+    const ang = slopeSpireRand() * Math.PI * 2;
+    const targetY = 12.0 + Math.pow(slopeSpireRand(), 0.92) * 256.0;
+    const r = approxMountainRadiusAtY(targetY) + (slopeSpireRand() - 0.5) * 26.0;
+    const sx = Math.cos(ang) * r;
+    const sz = Math.sin(ang) * r;
+    if (tryPushSlopeSpire(sx, sz, 11.0 + slopeSpireRand() * 18.0, 2.8 + slopeSpireRand() * 3.4, 0.08, 0.3, 8.5)) {
+      fillerSmalls++;
+    }
+  }
+
+  // Tüm sivri volkanik çıkıntıları (ada etekleri + konsept lav kuleleri + sis altı dağ çıkıntıları) tek InstancedMesh'te çiz
+  const totalSpireCount = islandSkirtTransforms.length + lavaSpireFlat.length + slopeSpires.length;
+  const allSpiresInst = new THREE.InstancedMesh(jaggedSpireGeo, jaggedSpireMat, totalSpireCount);
+  let spireIdx = 0;
+
+  islandSkirtTransforms.forEach((t) => {
+    dummy.position.set(t.x, t.y, t.z);
+    dummy.rotation.set(t.rx, t.ry, t.rz);
+    dummy.scale.set(t.sx, t.sy, t.sz);
+    dummy.updateMatrix();
+    allSpiresInst.setMatrixAt(spireIdx++, dummy.matrix);
+  });
+
+  lavaSpireFlat.forEach((sp) => {
+    dummy.position.set(sp.x, sp.baseY, sp.z);
+    dummy.rotation.set(sp.rotX, sp.rotY, sp.rotZ);
+    dummy.scale.set(sp.rad, sp.height, sp.rad * 0.86);
+    dummy.updateMatrix();
+    allSpiresInst.setMatrixAt(spireIdx++, dummy.matrix);
+  });
+
+  slopeSpires.forEach((sp) => {
+    dummy.position.set(sp.x, sp.y, sp.z);
+    dummy.rotation.set(sp.rx, sp.ry, sp.rz);
+    dummy.scale.set(sp.sx, sp.sy, sp.sz);
+    dummy.updateMatrix();
+    allSpiresInst.setMatrixAt(spireIdx++, dummy.matrix);
+  });
+
+  allSpiresInst.instanceMatrix.needsUpdate = true;
+  root.add(allSpiresInst);
+
+  // D) Lavdan çıkıp sisin üstüne (y≈430–480m) uzanan 3 DEV eğik katmanlı volkanik kaya kulesi (referans görsel stili)
+  function createGiantLavaTowerGeometry(tower) {
+    const segV = 22;
+    const sides = 9;
+    const positions = [];
+    const colors = [];
+    const indices = [];
+
+    const colBase = new THREE.Color(0x3a201b); // Lav yansıması alan koyu taban
+    const colMid = new THREE.Color(0x282b33);  // Sisin altı sert volkanik bazalt
+    const colTip = new THREE.Color(0x4b515d);  // Sisin üstüne çıkan aşınmış sivri kaya ucu
+    const tmpC = new THREE.Color();
+
+    // Ana gövde + referanstaki gibi üst üste binmiş eğik kaya kaburga/diş katmanları
+    for (let vi = 0; vi <= segV; vi++) {
+      const t = vi / segV;
+      const y = tower.baseY + t * tower.height;
+      const slice = evalGiantTowerSlice(tower, y);
+      // Katmanlı keskin kırık basamakları
+      const ledgeStep = 1.0 + Math.sin(t * 26.0 + tower.seed) * 0.12 + Math.cos(t * 47.0 - tower.seed) * 0.06;
+
+      for (let si = 0; si < sides; si++) {
+        const ang = (si / sides) * Math.PI * 2 + t * 0.35;
+        // Eğim ekseni boyunca keskin bıçak/mahmuz profili
+        const alignDot = Math.cos(ang - Math.atan2(tower.leanDirZ, tower.leanDirX));
+        const bladeStretch = 1.0 + Math.abs(alignDot) * 0.38;
+        const jag = 1.0 + Math.sin(si * 2.9 + vi * 0.85 + tower.seed) * 0.22;
+        const rad = Math.max(0.8, slice.radius * bladeStretch * ledgeStep * jag);
+
+        const vx = slice.cx + Math.cos(ang) * rad;
+        const vz = slice.cz + Math.sin(ang) * rad;
+        const vy = y + Math.sin(si * 3.4 + tower.seed) * (1.0 - t) * 4.5;
+        positions.push(vx, vy, vz);
+
+        tmpC
+          .copy(colBase)
+          .lerp(colMid, THREE.MathUtils.smoothstep(t, 0.0, 0.42))
+          .lerp(colTip, THREE.MathUtils.smoothstep(t, 0.62, 0.96));
+        const shade = 0.82 + Math.sin(si * 2.3 + vi * 1.4) * 0.18;
+        colors.push(tmpC.r * shade, tmpC.g * shade, tmpC.b * shade);
+      }
+    }
+
+    // En üstte jilet gibi keskin kaya ucu
+    const tipSlice = evalGiantTowerSlice(tower, tower.baseY + tower.height);
+    const tipIdx = (segV + 1) * sides;
+    positions.push(
+      tipSlice.cx + tower.leanDirX * 8.0,
+      tower.baseY + tower.height + 16.0,
+      tipSlice.cz + tower.leanDirZ * 8.0
+    );
+    colors.push(colTip.r * 1.06, colTip.g * 1.06, colTip.b * 1.06);
+
+    for (let vi = 0; vi < segV; vi++) {
+      for (let si = 0; si < sides; si++) {
+        const nextSi = (si + 1) % sides;
+        const a = vi * sides + si;
+        const b = vi * sides + nextSi;
+        const c = (vi + 1) * sides + si;
+        const d = (vi + 1) * sides + nextSi;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    const topRing = segV * sides;
+    for (let si = 0; si < sides; si++) {
+      const nextSi = (si + 1) % sides;
+      indices.push(topRing + si, tipIdx, topRing + nextSi);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    const nonIndexed = geo.toNonIndexed();
+    nonIndexed.computeVertexNormals();
+    geo.dispose();
+    return nonIndexed;
+  }
+
+  const giantTowerMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.12,
+    flatShading: true
+  });
+  disposableMats.push(giantTowerMat);
+
+  // Her dev kulenin ana gövdesi + yanlarına kaynaşmış katmanlı keskin kaya dişleri (referans görseldeki katmanlı siluet)
+  const giantFlankSpireList = [];
+  const giantFlankRand = mulberry32(90917);
+  giantLavaTowers.forEach((tw) => {
+    const tGeo = createGiantLavaTowerGeometry(tw);
+    disposableGeos.push(tGeo);
+    root.add(new THREE.Mesh(tGeo, giantTowerMat));
+
+    // Kulenin eğim yönüne paralel 9 katmanlı yan kaya mahmuzu/dişi (%75 büyütülmüş ölçeğe uyumlu)
+    const tiltAngle = Math.atan2(tw.leanHoriz, tw.height);
+    const leanAxisX = tw.leanDirX;
+    const leanAxisZ = tw.leanDirZ;
+    for (let k = 0; k < 9; k++) {
+      const t = 0.04 + (k / 9) * 0.64;
+      const y = tw.baseY + t * tw.height;
+      const sl = evalGiantTowerSlice(tw, y);
+      const sideAng = (k / 9) * Math.PI * 2 + giantFlankRand() * 0.7;
+      const offR = sl.radius * (0.52 + giantFlankRand() * 0.34);
+      const spurH = (1.0 - t * 0.62) * (155.0 + giantFlankRand() * 185.0);
+      const spurW = sl.radius * (0.34 + giantFlankRand() * 0.24);
+      const localTilt = tiltAngle * (0.9 + giantFlankRand() * 0.28);
+      giantFlankSpireList.push({
+        x: sl.cx + Math.cos(sideAng) * offR,
+        y: y - 22.0,
+        z: sl.cz + Math.sin(sideAng) * offR,
+        sx: spurW,
+        sy: spurH,
+        sz: spurW * 0.78,
+        rx: leanAxisZ * localTilt,
+        ry: giantFlankRand() * Math.PI * 2,
+        rz: -leanAxisX * localTilt
+      });
+    }
+  });
+
+  const giantFlankInst = new THREE.InstancedMesh(jaggedSpireGeo, jaggedSpireMat, giantFlankSpireList.length);
+  giantFlankSpireList.forEach((sp, idx) => {
+    dummy.position.set(sp.x, sp.y, sp.z);
+    dummy.rotation.set(sp.rx, sp.ry, sp.rz);
+    dummy.scale.set(sp.sx, sp.sy, sp.sz);
+    dummy.updateMatrix();
+    giantFlankInst.setMatrixAt(idx, dummy.matrix);
+  });
+  giantFlankInst.instanceMatrix.needsUpdate = true;
+  root.add(giantFlankInst);
+
+  // E) Yukarıdaki kopmuş dağ yarığından (Doğu, açı ≈ -0.14) lav denizine düşmüş DEV DAĞ PARÇASI (yön bulma nirengisi)
+  {
+    const fcBaseY = evalLavaBasinHeight(FALLEN_CHUNK.x, FALLEN_CHUNK.z);
+    const chunkGeo = new THREE.DodecahedronGeometry(1.0, 1);
+    const cPos = chunkGeo.attributes.position;
+    const cCols = [];
+    const colGranite = new THREE.Color(0x88847e); // Üst dağ taşı rengi — koyu lav adalarından hemen ayrışır
+    const colFracture = new THREE.Color(0x6d6a66);
+    const colScorched = new THREE.Color(0x3a2018); // Lavla temas eden yanık taban
+    const tmpFC = new THREE.Color();
+    for (let i = 0; i < cPos.count; i++) {
+      let vx = cPos.getX(i);
+      let vy = cPos.getY(i);
+      let vz = cPos.getZ(i);
+      // Kırık, düzensiz kopmuş kaya bloğu formu (üst tarafı hafif düz/konulabilir)
+      const jag = 1.0 + Math.sin(vx * 5.2 + vy * 3.7) * 0.16 + Math.cos(vz * 4.8 - vx * 3.1) * 0.12;
+      vx *= FALLEN_CHUNK.radius * jag;
+      vz *= FALLEN_CHUNK.radius * 0.92 * jag;
+      vy = vy > 0.42 ? FALLEN_CHUNK.height * 0.44 : vy * FALLEN_CHUNK.height * 0.56 * jag;
+      cPos.setXYZ(i, vx, vy, vz);
+
+      const hNorm = THREE.MathUtils.clamp((vy + FALLEN_CHUNK.height * 0.4) / FALLEN_CHUNK.height, 0, 1);
+      tmpFC.copy(colScorched).lerp(colFracture, THREE.MathUtils.smoothstep(hNorm, 0.05, 0.42)).lerp(colGranite, THREE.MathUtils.smoothstep(hNorm, 0.45, 0.92));
+      cCols.push(tmpFC.r, tmpFC.g, tmpFC.b);
+    }
+    chunkGeo.setAttribute('color', new THREE.Float32BufferAttribute(cCols, 3));
+    chunkGeo.computeVertexNormals();
+    const chunkMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0.08,
+      flatShading: true
+    });
+    const chunkMesh = new THREE.Mesh(chunkGeo, chunkMat);
+    chunkMesh.position.set(FALLEN_CHUNK.x, fcBaseY + FALLEN_CHUNK.height * 0.24, FALLEN_CHUNK.z);
+    chunkMesh.rotation.set(0.12, FALLEN_CHUNK.angle + 0.5, -0.14);
+    root.add(chunkMesh);
+    disposableGeos.push(chunkGeo);
+    disposableMats.push(chunkMat);
+
+    // Düşme/çarpma noktasında parlayan kızgın magma halkası
+    const impactRingGeo = new THREE.RingGeometry(FALLEN_CHUNK.radius * 0.88, FALLEN_CHUNK.radius * 1.42, 28);
+    impactRingGeo.rotateX(-Math.PI / 2);
+    const impactRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffaa22,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide
+    });
+    const impactRing = new THREE.Mesh(impactRingGeo, impactRingMat);
+    impactRing.position.set(FALLEN_CHUNK.x, fcBaseY + 1.2, FALLEN_CHUNK.z);
+    root.add(impactRing);
+    disposableGeos.push(impactRingGeo);
+    disposableMats.push(impactRingMat);
+  }
 
   // --- 6) ZİRVE ARENASI: 5 DEV KAVİSLİ MONOLİT + KENAR DÖKÜNTÜ KAYALARI ---
   const monolithMat = new THREE.MeshStandardMaterial({
@@ -2311,8 +3818,8 @@ export function createMountainMap(scene) {
   const lushDecoIndices = [];
   decorativeRocks.forEach((dr, idx) => {
     dummy.position.set(dr.x, dr.y, dr.z);
-    dummy.rotation.set(0.2, dr.rotY, 0.15);
-    dummy.scale.set(dr.radius, dr.depth * 0.65, dr.radius);
+    dummy.rotation.set(dr.rotX || 0.2, dr.rotY, dr.rotZ || 0.15);
+    dummy.scale.set(dr.radius * (dr.sx || 1.0), dr.depth * 0.65, dr.radius * (dr.sz || 1.0));
     dummy.updateMatrix();
     decoInst.setMatrixAt(idx, dummy.matrix);
     if (dr.lush) lushDecoIndices.push(idx);
@@ -2336,31 +3843,38 @@ export function createMountainMap(scene) {
     root.add(capInst);
   }
 
-  // --- 8) GÖRÜŞ KESEN 3 KATMANLI SİS / BULUT BANDI (302m, 318m, 336m) ---
+  // --- 8) GÖRÜŞÜ TAM KESEN 5 KATMANLI YOĞUN SİS / BULUT BANDI (296m – 342m) ---
+  // Alt katmandaki parlak lavın sisin üstünden görülmesini tamamen engeller
   const mistTex = createMistBeltTexture();
   disposableTexs.push(mistTex);
 
   const mistLayers = [];
-  const mistHeights = [302.0, 318.0, 336.0];
-  const mistGeo = new THREE.PlaneGeometry(3100, 3100);
+  const mistSpecs = [
+    { y: 296.0, opacity: 0.88, color: 0xc5d3e2 },
+    { y: 308.0, opacity: 0.96, color: 0xd0ddea },
+    { y: 318.0, opacity: 1.0,  color: 0xdbe6f2 },
+    { y: 330.0, opacity: 0.94, color: 0xd0ddea },
+    { y: 342.0, opacity: 0.84, color: 0xc8d6e6 }
+  ];
+  const mistGeo = new THREE.PlaneGeometry(4400, 4400);
   mistGeo.rotateX(-Math.PI / 2);
   disposableGeos.push(mistGeo);
 
-  mistHeights.forEach((my, idx) => {
+  mistSpecs.forEach((ms, idx) => {
     const mat = new THREE.MeshBasicMaterial({
       map: mistTex,
-      color: idx === 1 ? 0xd8e4f0 : 0xcbd8e6,
+      color: ms.color,
       transparent: true,
-      opacity: idx === 1 ? 0.8 : 0.64,
+      opacity: ms.opacity,
       side: THREE.DoubleSide,
-      depthWrite: false
+      depthWrite: idx === 2
     });
     const mesh = new THREE.Mesh(mistGeo, mat);
-    mesh.position.set(0, my, 0);
-    mesh.rotation.y = idx * 1.1;
+    mesh.position.set(0, ms.y, 0);
+    mesh.rotation.y = idx * 0.95;
     root.add(mesh);
     disposableMats.push(mat);
-    mistLayers.push({ mesh, mat, baseOpacity: mat.opacity, speed: (idx % 2 === 0 ? 1 : -1) * (0.008 + idx * 0.004) });
+    mistLayers.push({ mesh, mat, baseOpacity: ms.opacity, speed: (idx % 2 === 0 ? 1 : -1) * (0.006 + idx * 0.003) });
   });
 
   // --- BİRLEŞİK MAĞARA SDF + PLATO/KULE/KIYI 3D HİBRİT ÇARPIŞMA MOTORU ---
@@ -2376,7 +3890,10 @@ export function createMountainMap(scene) {
     if (y >= 360.0 && y <= 635.0) {
       best = Math.min(best, evalMainCaveUnionSD(x, y, z));
     }
-    if (y >= 95.0 && y <= 290.0) {
+    if (y >= 565.0 && y <= 890.0) {
+      best = Math.min(best, evalUpperCaveUnionSD(x, y, z));
+    }
+    if (y >= 60.0 && y <= 290.0) {
       for (let i = 0; i < smallAlcoves.length; i++) {
         best = Math.min(best, sdSmallAlcove(smallAlcoves[i], x, y, z));
       }
@@ -2417,7 +3934,23 @@ export function createMountainMap(scene) {
         return null;
       }
     }
-    if (y >= 98.0 && y <= 285.0) {
+    if (y >= 565.0 && y <= 885.0) {
+      if (evalUpperCaveUnionSD(x, y, z) < 4.5) {
+        // Şelale bacası içindeyken veya baca ağzındayken taban döndürme ki aşağı/yukarı serbest dalınabilsin
+        if (y < UPPER_CAVE.floorY - 2.0 || Math.hypot(x - UPPER_CAVE.shaftTopX, z - UPPER_CAVE.shaftTopZ) <= UPPER_CAVE.shaftRadius * 1.12) {
+          return null;
+        }
+        // Büyük ve küçük organik göl çukurları su bölgesidir: deniz/göl gibi üstüne basılamaz (null döner)
+        if (evalUpperCaveLakeDepth(x, z) > 0.65) {
+          return null;
+        }
+        if (sdUpperChamber(x, y, z) < 4.5 || sdUpperMouth(x, y, z) < 4.5) {
+          return UPPER_CAVE.floorY;
+        }
+        return null;
+      }
+    }
+    if (y >= 62.0 && y <= 285.0) {
       for (let i = 0; i < smallAlcoves.length; i++) {
         if (sdSmallAlcove(smallAlcoves[i], x, y, z) < 2.5) {
           return smallAlcoves[i].floorY;
@@ -2440,6 +3973,9 @@ export function createMountainMap(scene) {
     if (y >= 460.0 && y <= 625.0 && evalMainCaveUnionSD(x, y, z) < 4.0) {
       return 0.0;
     }
+    if (y >= 565.0 && y <= 890.0 && evalUpperCaveUnionSD(x, y, z) < 5.5) {
+      return 0.0;
+    }
 
     let bestH = evalMountainTerrainHeight(x, z);
 
@@ -2458,6 +3994,16 @@ export function createMountainMap(scene) {
       const dz = z - isl.z;
       if (dx * dx + dz * dz <= isl.radius * isl.radius && y >= isl.topY - 3.2 && isl.topY > bestH) {
         bestH = isl.topY;
+      }
+    }
+
+    // Kopmuş dev dağ parçası üstüne konulabilir yüzey
+    {
+      const fdx = x - FALLEN_CHUNK.x;
+      const fdz = z - FALLEN_CHUNK.z;
+      const fcTopY = evalLavaBasinHeight(FALLEN_CHUNK.x, FALLEN_CHUNK.z) + FALLEN_CHUNK.height * 0.66;
+      if (fdx * fdx + fdz * fdz <= (FALLEN_CHUNK.radius * 0.82) ** 2 && y + 4.0 >= fcTopY && fcTopY > bestH) {
+        bestH = fcTopY;
       }
     }
 
@@ -2489,16 +4035,44 @@ export function createMountainMap(scene) {
       }
     }
 
-    // 3) Kıyı siper kayaları
+    // 3) Kıyı siper kayaları (görsel dodecahedron elipsoidiyle birebir uyumlu hitbox)
     if (y >= MAIN_CAVE.lakeY - 2.0 && y <= MAIN_CAVE.lakeY + 52.0) {
       for (let i = 0; i < caveCoverRocks.length; i++) {
         const cr = caveCoverRocks[i];
-        const dx = x - cr.x;
-        const dz = z - cr.z;
-        const effR = cr.radius + pad;
-        if (dx * dx + dz * dz <= effR * effR && y <= cr.baseY + cr.height + pad) {
+        const cy = cr.baseY + cr.height * 0.34;
+        const rx = cr.radius * 0.90 + pad;
+        const ry = cr.height * 0.56 + pad;
+        const rz = cr.radius * 0.84 + pad;
+        const nx = (x - cr.x) / rx;
+        const ny = (y - cy) / ry;
+        const nz = (z - cr.z) / rz;
+        if (nx * nx + ny * ny + nz * nz <= 1.0) {
           return true;
         }
+      }
+    }
+
+    // 3B) Lavdan çıkıp sisi delen 8 dev eğik kaya kulesi
+    if (y <= 820.0) {
+      for (let i = 0; i < giantLavaTowers.length; i++) {
+        const tw = giantLavaTowers[i];
+        if (y < tw.baseY - 4.0 || y > tw.baseY + tw.height + 18.0 + pad) continue;
+        const sl = evalGiantTowerSlice(tw, y);
+        const effR = sl.radius * 1.08 + pad;
+        const dx = x - sl.cx;
+        const dz = z - sl.cz;
+        if (dx * dx + dz * dz <= effR * effR) return true;
+      }
+    }
+
+    // 3C) Lav denizine düşmüş dev dağ parçası (yön nirengisi)
+    if (y <= 90.0) {
+      const fdx = x - FALLEN_CHUNK.x;
+      const fdz = z - FALLEN_CHUNK.z;
+      const fcBase = evalLavaBasinHeight(FALLEN_CHUNK.x, FALLEN_CHUNK.z);
+      const effR = FALLEN_CHUNK.radius * 0.96 + pad;
+      if (fdx * fdx + fdz * fdz <= effR * effR && y <= fcBase + FALLEN_CHUNK.height * 0.68 + pad) {
+        return true;
       }
     }
 
@@ -2654,19 +4228,28 @@ export function createMountainMap(scene) {
         }
       }
 
-      // C) Doğu Kumsal ve Batı Kayalık Kıyı Siper Kayaları
+      // C) Batı Kayalık Kıyı Siper Kayaları (görsel elipsoid ile uyumlu 3D çarpışma)
       if (pos.y >= MAIN_CAVE.lakeY - 2.0 && pos.y <= MAIN_CAVE.lakeY + 52.0) {
         for (let i = 0; i < caveCoverRocks.length; i++) {
           const cr = caveCoverRocks[i];
+          const cy = cr.baseY + cr.height * 0.34;
+          const rx = cr.radius * 0.90 + radius;
+          const ry = cr.height * 0.56 + radius;
+          const rz = cr.radius * 0.84 + radius;
           const dx = pos.x - cr.x;
+          const dy = pos.y - cy;
           const dz = pos.z - cr.z;
-          const effR = cr.radius + radius;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < effR * effR && pos.y < cr.baseY + cr.height + radius * 0.5) {
-            const d = Math.max(0.001, Math.sqrt(dSq));
-            tmpNormal.set(dx / d, 0, dz / d);
-            pos.x = cr.x + tmpNormal.x * effR;
-            pos.z = cr.z + tmpNormal.z * effR;
+          const nx = dx / rx;
+          const ny = dy / ry;
+          const nz = dz / rz;
+          const ellSq = nx * nx + ny * ny + nz * nz;
+          if (ellSq < 1.0) {
+            const ellDist = Math.max(0.001, Math.sqrt(ellSq));
+            const scaleOut = 1.0 / ellDist;
+            pos.x = cr.x + dx * scaleOut;
+            pos.y = cy + dy * scaleOut;
+            pos.z = cr.z + dz * scaleOut;
+            tmpNormal.set(dx / (rx * rx), dy / (ry * ry), dz / (rz * rz)).normalize();
             if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
           }
         }
@@ -2678,6 +4261,33 @@ export function createMountainMap(scene) {
         if (shoreY < MAIN_CAVE.lakeY + 0.15) {
           pos.y = MAIN_CAVE.lakeY + radius + 0.35;
           if (vel.y < 0) vel.y = 0;
+        }
+      }
+
+      // D2) Üst Mağara organik büyük/küçük göl su bölgesi sıyırma (deniz/göl gibi suya basılmaz) + kumsal kayaları çarpışması
+      if (pos.y >= UPPER_CAVE.floorY - 12.0 && pos.y <= UPPER_CAVE.floorY + 32.0 && sdUpperChamber(pos.x, pos.y, pos.z) < 6.0) {
+        if (evalUpperCaveLakeDepth(pos.x, pos.z) > 0.65 && pos.y < UPPER_CAVE.waterY + radius + 0.35) {
+          pos.y = UPPER_CAVE.waterY + radius + 0.35;
+          if (vel.y < 0) vel.y = 0;
+        }
+        for (let ri = 0; ri < UPPER_CAVE.entryRocks.length; ri++) {
+          const er = UPPER_CAVE.entryRocks[ri];
+          const cy = UPPER_CAVE.floorY + er.height * 0.24;
+          const rx = er.radius * 0.9 + radius;
+          const ry = er.height * 0.52 + radius;
+          const rz = er.radius * 0.82 + radius;
+          const dx = pos.x - er.x;
+          const dy = pos.y - cy;
+          const dz = pos.z - er.z;
+          const ellSq = (dx / rx) ** 2 + (dy / ry) ** 2 + (dz / rz) ** 2;
+          if (ellSq < 1.0) {
+            const d = Math.max(0.001, Math.sqrt(ellSq));
+            pos.x = er.x + dx / d;
+            pos.y = cy + dy / d;
+            pos.z = er.z + dz / d;
+            tmpNormal.set(dx / (rx * rx), dy / (ry * ry), dz / (rz * rz)).normalize();
+            if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+          }
         }
       }
 
@@ -2712,6 +4322,70 @@ export function createMountainMap(scene) {
         tmpNormal.set(dx / dist, 0, dz / dist);
         pos.x = p.x + tmpNormal.x * effR;
         pos.z = p.z + tmpNormal.z * effR;
+        if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+      }
+    }
+
+    // 1B) Konsept lav kule adaları (sivri volkanik iğneler) küme-bazlı hızlı çarpışma koruması
+    if (pos.y < 160.0 && pos.x * pos.x + pos.z * pos.z > 575.0 * 575.0) {
+      for (let ci = 0; ci < lavaSpireIslands.length; ci++) {
+        const cl = lavaSpireIslands[ci];
+        const cdx = pos.x - cl.x;
+        const cdz = pos.z - cl.z;
+        const cLim = cl.baseRadius + 24.0 + radius;
+        if (cdx * cdx + cdz * cdz > cLim * cLim) continue;
+        for (let si = 0; si < cl.spires.length; si++) {
+          const sp = cl.spires[si];
+          if (pos.y < sp.baseY - 2.0 || pos.y > sp.baseY + sp.height) continue;
+          const hFrac = THREE.MathUtils.clamp((pos.y - sp.baseY) / sp.height, 0.0, 1.0);
+          const coneR = sp.rad * (1.0 - hFrac * 0.88) + radius;
+          const dx = pos.x - sp.x;
+          const dz = pos.z - sp.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < coneR * coneR) {
+            const d = Math.max(0.001, Math.sqrt(dSq));
+            tmpNormal.set(dx / d, 0.18, dz / d).normalize();
+            pos.x = sp.x + (dx / d) * coneR;
+            pos.z = sp.z + (dz / d) * coneR;
+            if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+          }
+        }
+      }
+    }
+
+    // 1C) Lavdan çıkıp sisi delen 8 dev eğik kaya kulesi (eğimli eksene tam uyumlu 3D çarpışma — altına/etrafına uçulabilir)
+    if (pos.y <= 820.0 && pos.x * pos.x + pos.z * pos.z > 520.0 * 520.0) {
+      for (let i = 0; i < giantLavaTowers.length; i++) {
+        const tw = giantLavaTowers[i];
+        if (pos.y < tw.baseY - 4.0 || pos.y > tw.baseY + tw.height + 18.0 + radius) continue;
+        const sl = evalGiantTowerSlice(tw, pos.y);
+        const effR = sl.radius * 1.08 + radius;
+        const dx = pos.x - sl.cx;
+        const dz = pos.z - sl.cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < effR * effR) {
+          const d = Math.max(0.001, Math.sqrt(dSq));
+          tmpNormal.set(dx / d, 0.12, dz / d).normalize();
+          pos.x = sl.cx + (dx / d) * effR;
+          pos.z = sl.cz + (dz / d) * effR;
+          if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+        }
+      }
+    }
+
+    // 1D) Lav denizine düşmüş dev dağ parçası çarpışma koruması
+    if (pos.y <= 92.0) {
+      const fdx = pos.x - FALLEN_CHUNK.x;
+      const fdz = pos.z - FALLEN_CHUNK.z;
+      const fcBase = evalLavaBasinHeight(FALLEN_CHUNK.x, FALLEN_CHUNK.z);
+      const fcTop = fcBase + FALLEN_CHUNK.height * 0.66;
+      const effR = FALLEN_CHUNK.radius * 0.96 + radius;
+      const dSq = fdx * fdx + fdz * fdz;
+      if (dSq < effR * effR && pos.y < fcTop - 0.8) {
+        const d = Math.max(0.001, Math.sqrt(dSq));
+        tmpNormal.set(fdx / d, 0.08, fdz / d).normalize();
+        pos.x = FALLEN_CHUNK.x + (fdx / d) * effR;
+        pos.z = FALLEN_CHUNK.z + (fdz / d) * effR;
         if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
       }
     }
@@ -2760,20 +4434,22 @@ export function createMountainMap(scene) {
       }
     }
 
-    // 4) Büyük dekoratif uçan kayalar
-    for (let i = 0; i < decorativeRocks.length; i++) {
-      const dr = decorativeRocks[i];
-      if (dr.radius < 8.5) continue;
-      const dx = pos.x - dr.x;
-      const dy = pos.y - dr.y;
-      const dz = pos.z - dr.z;
-      const effR = dr.radius + radius * 0.8;
-      const dSq = dx * dx + dy * dy + dz * dz;
-      if (dSq < effR * effR) {
-        const d = Math.max(0.001, Math.sqrt(dSq));
-        tmpNormal.set(dx / d, dy / d, dz / d);
-        pos.set(dr.x + tmpNormal.x * effR, dr.y + tmpNormal.y * effR, dr.z + tmpNormal.z * effR);
-        if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+    // 4) Büyük dekoratif uçan kayalar (yalnızca uçan ada kuşağında kontrol edilir — yüksek performans)
+    if (pos.y >= 490.0 && pos.y <= 980.0) {
+      for (let i = 0; i < decorativeRocks.length; i++) {
+        const dr = decorativeRocks[i];
+        if (dr.radius < 8.0) continue;
+        const dx = pos.x - dr.x;
+        const dy = pos.y - dr.y;
+        const dz = pos.z - dr.z;
+        const effR = dr.radius + radius * 0.8;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < effR * effR) {
+          const d = Math.max(0.001, Math.sqrt(dSq));
+          tmpNormal.set(dx / d, dy / d, dz / d);
+          pos.set(dr.x + tmpNormal.x * effR, dr.y + tmpNormal.y * effR, dr.z + tmpNormal.z * effR);
+          if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+        }
       }
     }
 
@@ -2831,6 +4507,13 @@ export function createMountainMap(scene) {
     const r = Math.hypot(x, z);
     if (y >= 1090.0 && r <= 240.0) return 'Zirve Arenası';
     if (y >= MOUNTAIN_CONFIG.spaceStartY) return 'Üst Kuşak – Uzay Geçişi';
+    if (y >= 565.0 && y <= 860.0) {
+      if (sdUpperChamber(x, y, z) < 2.0 || sdUpperMouth(x, y, z) < 2.0) return 'Üst Şelale Mağarası';
+      if (sdUpperShaft(x, y, z) < 2.0) return 'Şelale Dalış Tüneli';
+    }
+    if (y <= 110.0 && Math.hypot(x - FALLEN_CHUNK.x, z - FALLEN_CHUNK.z) < FALLEN_CHUNK.radius + 35.0) {
+      return 'Kopmuş Dağ Parçası';
+    }
     if (y >= MOUNTAIN_CONFIG.mistMaxY) return 'Orta-Üst Kuşak – Uçan Adalar';
     if (y >= MOUNTAIN_CONFIG.mistMinY) return 'Görüş Kesen Sis Kuşağı';
     if (y >= 95.0) return 'Rüzgarlı Pusu Yamacı';
@@ -2860,7 +4543,10 @@ export function createMountainMap(scene) {
       starField.position.copy(cameraPos);
     }
 
-    lavaMat.emissiveIntensity = 1.2 + Math.sin(elapsed * 1.8) * 0.22;
+    lavaMat.emissiveIntensity = 1.48 + Math.sin(elapsed * 1.9) * 0.22;
+    lavaTex.diffuse.offset.x = (lavaTex.diffuse.offset.x + dt * 0.012) % 1.0;
+    lavaTex.diffuse.offset.y = (lavaTex.diffuse.offset.y + dt * 0.008) % 1.0;
+    lavaTex.emissive.offset.copy(lavaTex.diffuse.offset);
     mossMat.emissiveIntensity = 0.68 + Math.sin(elapsed * 1.3) * 0.1;
 
     // Şelale su akış animasyonu

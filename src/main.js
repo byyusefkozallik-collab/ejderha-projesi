@@ -16,10 +16,10 @@ const CAMERA_TUNING = {
   defaultDistance: 24.0,
   minDistance: 14.0,
   maxDistance: 42.0,
-  aimDistance: 8.6,
-  aimShoulderRight: 2.55,
-  aimHeadUp: 1.45,
-  aimBlendSpeed: 10.5,
+  aimDistance: 7.2,
+  aimShoulderRight: 3.4,
+  aimHeadUp: 2.35,
+  aimBlendSpeed: 7.5,
   freeFollowSpeed: 7.2,
   aimFollowSpeed: 15.0,
   aimRayMaxDist: 185.0
@@ -791,7 +791,12 @@ function updateCamera(dt, elapsed) {
   tmpFinalLookTarget.lerpVectors(tmpFreeLookTarget, tmpAimLookTarget, aimCamBlend);
 
   // Kamera duvar koruması (pull-in): Dağ yamacı, mağara veya kaya duvarı araya girerse kamerayı yaklaştır
-  tmpPivotPos.set(dragonRoot.position.x, dragonRoot.position.y + 2.0, dragonRoot.position.z);
+  // Zoom (sağ tık) sırasında pivot kafa/omuz yakınına kayar; böylece kaya arkasında kamera ejderhanın sırtına gömülmez
+  tmpPivotPos.set(
+    THREE.MathUtils.lerp(dragonRoot.position.x, tmpHeadWorldPos.x + tmpAimRightVec.x * 1.1, aimCamBlend),
+    THREE.MathUtils.lerp(dragonRoot.position.y + 2.0, tmpHeadWorldPos.y + 1.2, aimCamBlend),
+    THREE.MathUtils.lerp(dragonRoot.position.z, tmpHeadWorldPos.z + tmpAimRightVec.z * 1.1, aimCamBlend)
+  );
   mapManager.clipCameraRay(tmpPivotPos, tmpFinalCamPos, 2.2);
 if (!mapManager.usesCustomAtmosphere()) {
     const groundAtCam = Math.max(0.0, mapManager.getTerrainHeight(tmpFinalCamPos.x, tmpFinalCamPos.z));
@@ -825,10 +830,21 @@ if (!mapManager.usesCustomAtmosphere()) {
   camera.lookAt(camLookTarget);
 
   // 4) Nişan Durumunu ve Paralaksız 3D Hedef Noktasını Güncelle
-  aimState.active = isAiming;
-  aimState.targetYaw = aimYaw;
-  aimState.targetPitch = aimPitch;
+  // Sağ tık artık yalnızca kamera yakınlaştırma (zoom); kafa takibi ve F ile nişana ateş her zaman aktif
+  aimState.active = !isPaused;
   if (isAiming) {
+    aimState.targetYaw = aimYaw;
+    aimState.targetPitch = aimPitch;
+  } else {
+    aimState.targetYaw = THREE.MathUtils.clamp(wrapAngle(freeYawOffset), -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+    aimState.targetPitch = THREE.MathUtils.clamp(
+      freeLookPitch - flight.pitch,
+      AIM_LIMITS.maxPitchDown,
+      AIM_LIMITS.maxPitchUp
+    );
+  }
+  if (!isPaused) {
+    tmpAimLookDir.subVectors(camLookTarget, smoothCamPos).normalize();
     updateAimTargetPoint(smoothCamPos, tmpAimLookDir);
   } else {
     aimState.hasTargetPoint = false;
