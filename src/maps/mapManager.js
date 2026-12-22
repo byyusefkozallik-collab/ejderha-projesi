@@ -1,6 +1,7 @@
 import { createBosphorusMap } from './bosphorus.js';
 import { createMountainMap, MOUNTAIN_CONFIG } from './mountain.js';
 import { emitEvent, WORLD_EVENTS } from '../core/events.js';
+import { patchSceneAerialPerspective } from '../core/postAndAtmosphere.js';
 
 const MAP_CATALOG = [
   {
@@ -45,6 +46,9 @@ export function createMapManager(scene, initialMapId = 'bosphorus') {
 
     activeMapId = entry.id;
     activeMap = entry.create(scene);
+    if (activeMap && activeMap.root) {
+      patchSceneAerialPerspective(activeMap.root);
+    }
 
     if (typeof emitEvent === 'function' && WORLD_EVENTS && WORLD_EVENTS.MAP_CHANGED) {
       emitEvent(WORLD_EVENTS.MAP_CHANGED, { id: activeMapId, name: entry.name });
@@ -98,6 +102,10 @@ export function createMapManager(scene, initialMapId = 'bosphorus') {
       activeMap && typeof activeMap.getLocationName === 'function'
         ? activeMap.getLocationName(x, z, y)
         : '',
+    getAtmosphereSnapshot: () =>
+      activeMap && typeof activeMap.getAtmosphereSnapshot === 'function'
+        ? activeMap.getAtmosphereSnapshot()
+        : null,
     update: (dt, elapsed, cameraPos) => {
       if (activeMap && typeof activeMap.update === 'function') {
         activeMap.update(dt, elapsed, cameraPos);

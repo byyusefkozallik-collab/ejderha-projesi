@@ -85,19 +85,26 @@ export function createEnvironmentSystem(scene) {
     uTopColor: { value: new THREE.Color(TIME_MODES[0].skyTop) },
     uHorizonColor: { value: new THREE.Color(TIME_MODES[0].skyHorizon) },
     uSunDir: { value: envState.sunDir.clone() },
-    uSunColor: { value: new THREE.Color(TIME_MODES[0].sunColor) }
+    uSunColor: { value: new THREE.Color(TIME_MODES[0].sunColor) },
+    uTime: { value: 0.0 },
+    uWindSpeed: { value: 1.0 },
+    uCloudCoverage: { value: 0.48 },
+    uNightFactor: { value: 0.0 },
+    uCloudLitColor: { value: new THREE.Color(0xffc98a) },
+    uCloudShadowColor: { value: new THREE.Color(0x3a2a46) }
   };
 
-  const skyGeo = new THREE.SphereGeometry(2800, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(2800, 36, 24);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
     uniforms: skyUniforms,
     vertexShader: `
-      varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
       void main() {
+        vLocalDir = normalize(position);
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -106,14 +113,96 @@ export function createEnvironmentSystem(scene) {
       uniform vec3 uHorizonColor;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
-      varying vec3 vWorldPos;
+      uniform float uTime;
+      uniform float uWindSpeed;
+      uniform float uCloudCoverage;
+      uniform float uNightFactor;
+      uniform vec3 uCloudLitColor;
+      uniform vec3 uCloudShadowColor;
+      varying vec3 vLocalDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float noise2D(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbmClouds(vec2 p) {
+        float v = 0.0;
+        float amp = 0.52;
+        mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+        for (int i = 0; i < 4; i++) {
+          v += amp * noise2D(p);
+          p = rot * p * 2.04 + vec2(17.1, 9.7);
+          amp *= 0.50;
+        }
+        return v;
+      }
+
       void main() {
-        vec3 dir = normalize(vWorldPos);
-        float h = clamp(dir.y * 1.35 + 0.08, 0.0, 1.0);
-        vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.62));
-        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-        col += uSunColor * pow(sunAmt, 42.0) * 0.78;
-        col += uSunColor * pow(sunAmt, 6.0) * 0.24;
+        vec3 dir = normalize(vLocalDir);
+        vec3 sunD = normalize(uSunDir);
+        float sunAmt = max(dot(dir, sunD), 0.0);
+
+        // Çok katmanlı atmosferik gün batımı / gökyüzü gradyanı
+        float h = clamp(dir.y * 1.28 + 0.06, 0.0, 1.0);
+        vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.58));
+
+        // Ufuk boyunca sıcak gün batımı / güneş kuşağı saçılması
+        float horizonGlow = pow(1.0 - clamp(abs(dir.y), 0.0, 1.0), 4.5);
+        col += uSunColor * horizonGlow * (0.14 + pow(sunAmt, 2.5) * 0.34) * (1.0 - uNightFactor * 0.72);
+
+        // Güneş halesi ve kalibre güneş diski (Bloom için kontrollü HDR)
+        float sunHalo = pow(sunAmt, 8.0) * 0.28 + pow(sunAmt, 48.0) * 0.55;
+        float sunDisc = smoothstep(0.9982, 0.9994, sunAmt) * (1.35 - uNightFactor * 0.75);
+        col += uSunColor * (sunHalo + sunDisc);
+
+        // Gece yıldız parıltıları (yalnızca üst gökyüzünde)
+        if (uNightFactor > 0.05 && dir.y > 0.08) {
+          vec2 starUV = floor(dir.xz / (dir.y + 0.25) * 190.0);
+          float sVal = hash21(starUV);
+          float star = smoothstep(0.9955, 0.9995, sVal) * smoothstep(0.08, 0.42, dir.y);
+          float twinkle = 0.7 + 0.3 * sin(uTime * 2.6 + sVal * 90.0);
+          col += vec3(0.82, 0.90, 1.0) * star * twinkle * uNightFactor * 0.95;
+        }
+
+        // Prosedürel 2D FBM Bulut Katmanı (hafif, akıcı, güneş kenar ışıklı)
+        if (dir.y > 0.015) {
+          vec2 domeUV = dir.xz / (dir.y + 0.16);
+          vec2 drift = vec2(uTime * 0.014, uTime * 0.006) * uWindSpeed;
+          float n1 = fbmClouds(domeUV * 1.32 + drift);
+          float n2 = fbmClouds(domeUV * 2.65 - drift * 0.65 + vec2(n1 * 0.75));
+          float density = mix(n1, n2, 0.36);
+
+          float lowThresh = mix(0.60, 0.30, uCloudCoverage);
+          float cloudMask = smoothstep(lowThresh, lowThresh + 0.26, density);
+          // Ufukta yumuşak erime (keskin çizgi oluşmaz)
+          cloudMask *= smoothstep(0.015, 0.20, dir.y);
+
+          // Güneş yönlü aydınlanma + gümüş/altın kenar parıltısı (silver lining)
+          float lightSample = smoothstep(lowThresh - 0.05, lowThresh + 0.34, n1);
+          float silverLining = pow(sunAmt, 5.0) * (1.0 - cloudMask * 0.45) * (0.65 - uNightFactor * 0.4);
+          vec3 cCol = mix(uCloudShadowColor, uCloudLitColor, clamp(lightSample * 0.72 + pow(sunAmt, 2.5) * 0.38, 0.0, 1.0));
+          cCol += uSunColor * silverLining * 0.55;
+
+          // Ufuk sisinde uzak bulutları ufuk rengiyle harmanla
+          float distFade = smoothstep(0.02, 0.26, dir.y);
+          cCol = mix(uHorizonColor, cCol, distFade);
+
+          col = mix(col, cCol, cloudMask * mix(0.76, 0.92, uCloudCoverage));
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -207,6 +296,21 @@ export function createEnvironmentSystem(scene) {
     skyUniforms.uHorizonColor.value.setHex(tMode.skyHorizon);
     skyUniforms.uSunDir.value.copy(envState.sunDir);
     skyUniforms.uSunColor.value.setHex(tMode.sunColor);
+    skyUniforms.uWindSpeed.value = wMode.wind;
+    skyUniforms.uNightFactor.value = tMode.isNight ? 1.0 : 0.0;
+    skyUniforms.uCloudCoverage.value =
+      wMode.rain > 0.4 ? 0.84 : wMode.snow > 0.4 ? 0.76 : 0.46;
+
+    if (tMode.id === 'sunset') {
+      skyUniforms.uCloudLitColor.value.setHex(wMode.rain > 0.4 ? 0x8a6d72 : 0xffbe7d);
+      skyUniforms.uCloudShadowColor.value.setHex(wMode.rain > 0.4 ? 0x262938 : 0x3b2a47);
+    } else if (tMode.id === 'noon') {
+      skyUniforms.uCloudLitColor.value.setHex(wMode.rain > 0.4 ? 0x94a3b8 : 0xf8fafc);
+      skyUniforms.uCloudShadowColor.value.setHex(wMode.rain > 0.4 ? 0x334155 : 0x64748b);
+    } else {
+      skyUniforms.uCloudLitColor.value.setHex(0x475e85);
+      skyUniforms.uCloudShadowColor.value.setHex(0x0b1326);
+    }
 
     scene.fog.color.setHex(tMode.fogColor);
     scene.fog.density = tMode.fogDensity * wMode.fogMul;
@@ -252,6 +356,7 @@ export function createEnvironmentSystem(scene) {
   }
 
   function update(dt, elapsed, focusPos) {
+    skyUniforms.uTime.value = elapsed;
     if (focusPos) {
       skyDome.position.copy(focusPos);
     }
@@ -312,6 +417,24 @@ export function createEnvironmentSystem(scene) {
     precipMat.dispose();
   }
 
+  function getAtmosphereSnapshot() {
+    const tMode = getCurrentTimeMode();
+    const wMode = getCurrentWeatherMode();
+    const isOvercast = wMode.rain > 0.4 || wMode.snow > 0.4;
+    const aerialStrength = tMode.isNight ? 0.22 : isOvercast ? 0.28 : tMode.id === 'sunset' ? 0.62 : 0.42;
+    return {
+      key: `bosphorus_${tMode.id}_${wMode.id}`,
+      topColor: tMode.skyTop,
+      horizonColor: tMode.skyHorizon,
+      bottomColor: tMode.hemiGround,
+      sunDir: envState.sunDir,
+      sunColor: tMode.sunColor,
+      sunStrength: tMode.isNight ? 0.55 : isOvercast ? 0.7 : 1.25,
+      aerialColor: tMode.sunSpecColor,
+      aerialStrength
+    };
+  }
+
   applySettings();
 
   return {
@@ -320,6 +443,7 @@ export function createEnvironmentSystem(scene) {
     cycleWeatherMode,
     getCurrentTimeMode,
     getCurrentWeatherMode,
+    getAtmosphereSnapshot,
     addWeatherZone,
     isPointInWeatherZone,
     update,

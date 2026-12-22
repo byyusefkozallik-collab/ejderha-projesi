@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { envState } from '../core/environment.js';
 import { audio, playWingFlap } from '../core/audio.js';
+import { attachElementalMorphKits } from './elementalMorphs.js';
 
 export const AIM_LIMITS = {
   maxYaw: THREE.MathUtils.degToRad(80),       // Sağ / Sol ±80°
@@ -76,19 +77,45 @@ export function createDragonScaleTextures(cacheKey, palette) {
   const diffuse = new THREE.CanvasTexture(dC);
   const bump = new THREE.CanvasTexture(bC);
   const roughness = new THREE.CanvasTexture(rC);
+
+  // Pul kabartmasından gerçek tangent-space Normal Haritası üret (güneş + PMREM yansıması için)
+  const bImg = bCtx.getImageData(0, 0, size, size).data;
+  const nData = new Uint8Array(size * size * 4);
+  const bAt = (x, y) => bImg[((((y + size) % size) * size + ((x + size) % size)) * 4)] / 255.0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (bAt(x - 1, y) - bAt(x + 1, y)) * 2.6;
+      const ny = (bAt(x, y - 1) - bAt(x, y + 1)) * 2.6;
+      const nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      const o = (y * size + x) * 4;
+      nData[o] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      nData[o + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      nData[o + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+      nData[o + 3] = 255;
+    }
+  }
+  const normal = new THREE.DataTexture(nData, size, size, THREE.RGBAFormat);
+  normal.colorSpace = THREE.NoColorSpace;
+  normal.generateMipmaps = true;
+  normal.minFilter = THREE.LinearMipmapLinearFilter;
+  normal.magFilter = THREE.LinearFilter;
+  normal.needsUpdate = true;
+
   diffuse.colorSpace = THREE.SRGBColorSpace;
-  [diffuse, bump, roughness].forEach((t) => {
+  [diffuse, bump, roughness, normal].forEach((t) => {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(3, 3);
   });
 
-  const result = { diffuse, bump, roughness };
+  const result = { diffuse, bump, roughness, normal };
   scaleTexCache.set(cacheKey, result);
   return result;
 }
 
 function createWingMembraneMaterial(sunDirVec, themeObj) {
   const uniforms = {
+    uTime: { value: 0.0 },
     uSunDir: { value: sunDirVec.clone() },
     uBaseColor: { value: new THREE.Color(themeObj.wingBase) },
     uSubsurfaceColor: { value: new THREE.Color(themeObj.wingSubsurface) },
@@ -113,6 +140,7 @@ function createWingMembraneMaterial(sunDirVec, themeObj) {
       }
     `,
     fragmentShader: `
+      uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uBaseColor;
       uniform vec3 uSubsurfaceColor;
@@ -124,17 +152,28 @@ function createWingMembraneMaterial(sunDirVec, themeObj) {
       varying vec3 vLocalPos;
       void main() {
         vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
-        float diff = abs(dot(N, L)) * 0.55 + 0.35;
-        float backlit = pow(max(dot(V, -L), 0.0), 2.5);
-        float rim = pow(1.0 - abs(dot(N, V)), 2.2);
 
-        float veinWave = abs(sin(vLocalPos.x * 2.8 + sin(vLocalPos.z * 2.1) * 1.4));
-        float vein = pow(1.0 - clamp(veinWave, 0.0, 1.0), 7.0) * uVeinIntensity;
+        // Temel zar aydınlanması
+        float diff = abs(dot(N, L)) * 0.52 + 0.32;
+
+        // Aşama 4: Güneşe karşı arka ışık geçirgenliği (Sahte SSS — Subsurface Scattering)
+        // Zarın ince orta bölgeleri güneşten daha sıcak ve yarı saydam ışık geçirir
+        vec3 sssHalf = normalize(-L + N * 0.38);
+        float sssTrans = pow(clamp(dot(V, sssHalf), 0.0, 1.0), 2.8);
+        float thinMask = clamp(0.45 + 0.55 * sin(abs(vLocalPos.z) * 0.85), 0.35, 1.0);
+        float sssGlow = sssTrans * thinMask * 1.15;
+
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+
+        // Canlı akışkan element damarları
+        float veinWave = abs(sin(vLocalPos.x * 2.6 + sin(vLocalPos.z * 2.1 - uTime * 1.8) * 1.45));
+        float vein = pow(1.0 - clamp(veinWave, 0.0, 1.0), 7.5) * uVeinIntensity;
 
         vec3 col = uBaseColor * diff
-          + uSubsurfaceColor * (backlit * 0.85 + rim * (0.42 + uGlowBoost) + uGlowBoost * 0.55 + vein * 1.35);
+          + uSubsurfaceColor * (sssGlow + rim * (0.44 + uGlowBoost * 0.8) + uGlowBoost * 0.42 + vein * 1.2);
         gl_FragColor = vec4(col, uOpacity);
       }
     `
@@ -219,34 +258,57 @@ function buildDragonRig(mats) {
   headGroup.position.set(0, 0.08, neckLengths[2]);
   neckParent.add(headGroup);
 
-  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.68, 1.18), mats.coreMat);
-  skull.position.set(0, 0.1, 0.45);
+  // Aşama 4: Kutusal olmayan, keskin hatlı heykelsi ejderha kafası (kaş sırtları, sivrilen burun, çene dişleri)
+  const skull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 1), mats.coreMat);
+  skull.scale.set(0.84, 0.64, 1.18);
+  skull.position.set(0, 0.14, 0.48);
   headGroup.add(skull);
 
-  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.44, 1.28), mats.coreMat);
-  snout.position.set(0, 0.04, 1.48);
+  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 1.38, 6), mats.coreMat);
+  snout.rotation.x = Math.PI * 0.5;
+  snout.scale.set(1.05, 1.0, 0.72);
+  snout.position.set(0, 0.06, 1.45);
   headGroup.add(snout);
 
+  // Burun ucu sırtı ve keskin üst kaş plakaları
+  const noseCrest = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.45, 4), mats.metalMat);
+  noseCrest.position.set(0, 0.25, 1.98);
+  noseCrest.rotation.x = -0.75;
+  headGroup.add(noseCrest);
+
   const jawPivot = new THREE.Group();
-  jawPivot.position.set(0, -0.18, 0.72);
-  const lowerJaw = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.24, 1.32), mats.coreMat);
-  lowerJaw.position.set(0, -0.04, 0.68);
+  jawPivot.position.set(0, -0.16, 0.72);
+  const lowerJaw = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 1.35, 6), mats.coreMat);
+  lowerJaw.rotation.x = Math.PI * 0.5;
+  lowerJaw.scale.set(1.0, 1.0, 0.52);
+  lowerJaw.position.set(0, -0.04, 0.66);
   jawPivot.add(lowerJaw);
+  [-0.14, 0.14].forEach((tx) => {
+    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.18, 4), mats.hornMat);
+    fang.position.set(tx, 0.09, 1.12);
+    jawPivot.add(fang);
+  });
   headGroup.add(jawPivot);
 
   [-1, 1].forEach((sideSign) => {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), mats.eyeMat);
-    eye.position.set(sideSign * 0.44, 0.2, 0.85);
+    const browRidge = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.62), mats.metalMat);
+    browRidge.position.set(sideSign * 0.38, 0.34, 0.76);
+    browRidge.rotation.set(0.18, sideSign * -0.18, sideSign * -0.22);
+    headGroup.add(browRidge);
+
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), mats.eyeMat);
+    eye.scale.set(0.85, 0.85, 1.25);
+    eye.position.set(sideSign * 0.42, 0.2, 0.88);
     headGroup.add(eye);
 
-    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.14, 1.65, 6), mats.hornMat);
-    horn.position.set(sideSign * 0.36, 0.56, -0.12);
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.55, 6), mats.hornMat);
+    horn.position.set(sideSign * 0.34, 0.54, -0.14);
     horn.rotation.x = -1.18;
     horn.rotation.z = sideSign * -0.22;
     headGroup.add(horn);
 
     const cheekHorn = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.82, 5), mats.metalMat);
-    cheekHorn.position.set(sideSign * 0.48, 0.06, 0.12);
+    cheekHorn.position.set(sideSign * 0.46, 0.05, 0.14);
     cheekHorn.rotation.x = -1.35;
     cheekHorn.rotation.z = sideSign * -0.45;
     headGroup.add(cheekHorn);
@@ -433,8 +495,8 @@ export function createDragonSystem(scene, mapManager, decals) {
 
   const dragonScaleMat = new THREE.MeshStandardMaterial({
     map: initTex.diffuse,
-    bumpMap: initTex.bump,
-    bumpScale: 0.25,
+    normalMap: initTex.normal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: initTex.roughness,
     roughness: 0.52,
     metalness: 0.24
@@ -506,6 +568,7 @@ export function createDragonSystem(scene, mapManager, decals) {
     crystalMat: wingCrystalMat,
     wingMat: wingMembraneMat
   });
+  const morphKits = attachElementalMorphKits(rig);
   dragonRoot.add(rig.model);
 
   const extraGroup = new THREE.Group();
@@ -554,16 +617,66 @@ export function createDragonSystem(scene, mapManager, decals) {
     windStreaks.push({ mesh, mat, baseAngle: angle, rad, offset: Math.random() * 6.0 });
   }
 
+  // Aşama 4: Hıza bağlı 3D daralan şerit kanat ucu rüzgar izi (Contrail Ribbon)
   function createWingTrail() {
-    const maxPts = 32;
-    const positions = new Float32Array(maxPts * 3);
+    const maxPts = 36;
+    const history = Array.from({ length: maxPts }, () => new THREE.Vector3());
+    const vertCount = maxPts * 2;
+    const positions = new Float32Array(vertCount * 3);
+    const alphas = new Float32Array(vertCount);
+    const indices = [];
+    for (let i = 0; i < maxPts; i++) {
+      const t = i / (maxPts - 1);
+      // Uçta yumuşak başlar, gövdede parlar, kuyrukta 0'a sönümlenir
+      const fade = Math.sin(Math.min(1.0, t * 5.0) * Math.PI * 0.5) * Math.pow(1.0 - t, 1.55);
+      alphas[i * 2] = fade;
+      alphas[i * 2 + 1] = fade;
+      if (i < maxPts - 1) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.LineBasicMaterial({ color: 0xffe4c4, transparent: true, opacity: 0.45 });
-    const line = new THREE.Line(geo, mat);
-    line.frustumCulled = false;
-    scene.add(line);
-    return { line, geo, positions, maxPts, initialized: false };
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+    geo.setIndex(indices);
+
+    const uniforms = {
+      uColor: { value: new THREE.Color(0xffe4c4) },
+      uOpacity: { value: 0.45 }
+    };
+    const mat = new THREE.ShaderMaterial({
+      uniforms,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        attribute float aAlpha;
+        varying float vAlpha;
+        void main() {
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vAlpha;
+        void main() {
+          float a = vAlpha * uOpacity;
+          if (a < 0.005) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    return { mesh, geo, positions, history, uniforms, maxPts, initialized: false };
   }
   const leftTrail = createWingTrail();
   const rightTrail = createWingTrail();
@@ -665,12 +778,13 @@ export function createDragonSystem(scene, mapManager, decals) {
 
     [dragonScaleMat, dragonCoreMat].forEach((m) => {
       m.map = scaleTex.diffuse;
-      m.bumpMap = scaleTex.bump;
+      m.normalMap = scaleTex.normal;
       m.roughnessMap = scaleTex.roughness;
       m.metalness = theme.metalness !== undefined ? theme.metalness : 0.26;
       m.roughness = theme.roughness !== undefined ? theme.roughness : 0.5;
       m.needsUpdate = true;
     });
+    morphKits.setElement(dragonId);
 
     dragonGoldMat.color.setHex(theme.metalColor);
     dragonChestPlateMat.color.setHex(theme.metalColor);
@@ -718,8 +832,8 @@ export function createDragonSystem(scene, mapManager, decals) {
     wingMembraneUniforms.uVeinIntensity.value = theme.wingVeinIntensity || 0.0;
     wingMembraneUniforms.uOpacity.value = theme.wingOpacity !== undefined ? theme.wingOpacity : 0.88;
 
-    leftTrail.line.material.color.setHex(theme.trailColor);
-    rightTrail.line.material.color.setHex(theme.trailColor);
+    leftTrail.uniforms.uColor.value.setHex(theme.trailColor);
+    rightTrail.uniforms.uColor.value.setHex(theme.trailColor);
 
     mouthChargeCoreMat.color.setHex(theme.mouthCoreColor);
     mouthChargeAuraMat.color.setHex(theme.mouthAuraColor);
@@ -809,8 +923,8 @@ export function createDragonSystem(scene, mapManager, decals) {
 
         const sMat = new THREE.MeshStandardMaterial({
           map: scaleTex.diffuse,
-          bumpMap: scaleTex.bump,
-          bumpScale: 0.28,
+          normalMap: scaleTex.normal,
+          normalScale: new THREE.Vector2(0.85, 0.85),
           roughnessMap: scaleTex.roughness,
           roughness: theme.roughness !== undefined ? theme.roughness : 0.46,
           metalness: theme.metalness !== undefined ? theme.metalness : 0.26
@@ -852,6 +966,8 @@ export function createDragonSystem(scene, mapManager, decals) {
 
         sRig.chestCore.visible = !!theme.hasChestCore;
         sRig.wingCrystalGroups.forEach((grp) => { grp.visible = !!theme.hasWingCrystals; });
+        const sMorphs = attachElementalMorphKits(sRig);
+        sMorphs.setElement(def.id);
         if (theme.silhouetteScale) {
           sRig.model.scale.set(theme.silhouetteScale.x, theme.silhouetteScale.y, theme.silhouetteScale.z);
         }
@@ -1500,29 +1616,51 @@ export function createDragonSystem(scene, mapManager, decals) {
         (activeTheme.wingGlowBoost || 0) + (envState.isNight && activeTheme.nightGlowIntensity ? 0.16 : 0);
     }
 
-    // Kanat ucu hava izleri
+    // Aşama 4: Kanat zar SSS güneş yönü + canlı damar akışı + özgün element parça animasyonları
+    wingMembraneUniforms.uTime.value = elapsed;
+    wingMembraneUniforms.uSunDir.value.copy(envState.sunDir);
+    morphKits.update(elapsed, activeDragonId, flight.speed);
+
+    // Kanat ucu 3D rüzgar izi şeritleri (hıza bağlı genişleyen Contrail Ribbon)
     dragonRoot.updateMatrixWorld(true);
     rig.leftWingTip.getWorldPosition(tmpLTip);
     rig.rightWingTip.getWorldPosition(tmpRTip);
+    const speedFactor = isGrounded ? 0.0 : THREE.MathUtils.clamp((flight.speed - 14.0) / 62.0, 0.0, 1.35);
+    const ribbonOpacity = isGrounded ? 0.0 : THREE.MathUtils.clamp(speedFactor * 0.56, 0.0, 0.58);
+    const upOffsetX = Math.sin(flight.roll) * 0.5;
+    const upOffsetY = Math.cos(flight.roll);
+
     [
       [leftTrail, tmpLTip],
       [rightTrail, tmpRTip]
     ].forEach(([tr, pt]) => {
       if (!tr.initialized) {
         for (let i = 0; i < tr.maxPts; i++) {
-          tr.positions[i * 3] = pt.x;
-          tr.positions[i * 3 + 1] = pt.y;
-          tr.positions[i * 3 + 2] = pt.z;
+          tr.history[i].copy(pt);
         }
         tr.initialized = true;
       } else {
-        tr.positions.copyWithin(3, 0, (tr.maxPts - 1) * 3);
-        tr.positions[0] = pt.x;
-        tr.positions[1] = pt.y;
-        tr.positions[2] = pt.z;
+        for (let i = tr.maxPts - 1; i > 0; i--) {
+          tr.history[i].copy(tr.history[i - 1]);
+        }
+        tr.history[0].copy(pt);
+      }
+
+      const maxHalfW = 0.14 + speedFactor * 0.42;
+      for (let i = 0; i < tr.maxPts; i++) {
+        const t = i / (tr.maxPts - 1);
+        const w = maxHalfW * (0.28 + Math.sin(Math.min(1.0, t * 3.5) * Math.PI * 0.5) * 0.72) * (1.0 - t * 0.78);
+        const h = tr.history[i];
+        const o = i * 6;
+        tr.positions[o] = h.x - upOffsetX * w;
+        tr.positions[o + 1] = h.y - upOffsetY * w;
+        tr.positions[o + 2] = h.z;
+        tr.positions[o + 3] = h.x + upOffsetX * w;
+        tr.positions[o + 4] = h.y + upOffsetY * w;
+        tr.positions[o + 5] = h.z;
       }
       tr.geo.attributes.position.needsUpdate = true;
-      tr.line.material.opacity = isGrounded ? 0.0 : THREE.MathUtils.clamp(flight.speed / 110, 0.14, 0.48);
+      tr.uniforms.uOpacity.value = ribbonOpacity;
     });
   }
 

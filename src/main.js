@@ -6,6 +6,13 @@ import { createMapManager } from './maps/mapManager.js';
 import { createDragonSystem, AIM_LIMITS } from './dragons/dragonBase.js';
 import { createDragonRegistry } from './dragons/registry.js';
 import { createCombatCore } from './dragons/combatCore.js';
+import {
+  applyRendererGraphics,
+  getGraphicsConfig,
+  cycleGraphicsQuality
+} from './core/graphicsConfig.js';
+import { createPerfMonitor } from './core/perfMonitor.js';
+import { createPostAndAtmosphereSystem } from './core/postAndAtmosphere.js';
 
 // --- KAMERA, NİŞAN VE FPS KİLİDİ İNCE AYAR BLOĞU ---
 const CAMERA_TUNING = {
@@ -34,10 +41,11 @@ const userSettings = {
 // --- 1. RENDERER, SAHNE VE KAMERA ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+applyRendererGraphics(renderer);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.14;
+renderer.toneMappingExposure = 1.08;
 document.body.appendChild(renderer.domElement);
+const perfMonitor = createPerfMonitor(renderer);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
@@ -54,6 +62,8 @@ const decals = createDecalSystem(scene, () => mapManager.getActiveMap());
 const dragonSys = createDragonSystem(scene, mapManager, decals);
 const dragonRegistry = createDragonRegistry();
 const combat = createCombatCore(scene, mapManager, envSys, dragonSys, dragonRegistry);
+const postAtmo = createPostAndAtmosphereSystem(renderer, scene, camera);
+postAtmo.patchSceneAerialPerspective(scene);
 
 const { dragonRoot, rig, flight, aimState, visualState } = dragonSys;
 
@@ -96,6 +106,8 @@ const btnCrosshairEl = document.getElementById('btn-crosshair');
 const btnAimModeEl = document.getElementById('btn-aim-mode');
 const btnPointerLockEl = document.getElementById('btn-pointer-lock');
 const btnMuteEl = document.getElementById('btn-mute');
+const btnGraphicsQualityEl = document.getElementById('btn-graphics-quality');
+const valGraphicsQualityEl = document.getElementById('val-graphics-quality');
 
 const valCrosshairEl = document.getElementById('val-crosshair');
 const valAimModeEl = document.getElementById('val-aim-mode');
@@ -229,6 +241,9 @@ function syncEnvAndSettingsUi() {
   }
   if (valMuteEl) {
     valMuteEl.textContent = audio.muted ? 'Kapalı' : 'Açık';
+  }
+  if (valGraphicsQualityEl) {
+    valGraphicsQualityEl.textContent = getGraphicsConfig().label;
   }
   syncCrosshairUi();
 }
@@ -423,6 +438,12 @@ window.addEventListener('keydown', (e) => {
   initAudio();
 
   // Sağ tık ile eşzamanlı F basışlarında olayı kaçırmamak için durum tabanlı yakalama
+  if (e.code === 'F3') {
+    e.preventDefault();
+    perfMonitor.toggle();
+    return;
+  }
+
   if (e.code === 'KeyF') {
     if (!keys.KeyF) {
       keys.KeyF = true;
@@ -469,6 +490,12 @@ window.addEventListener('keydown', (e) => {
 }, { passive: false });
 
 window.addEventListener('keyup', (e) => {
+  if (e.code === 'F3') {
+    e.preventDefault();
+    perfMonitor.toggle();
+    return;
+  }
+
   if (e.code === 'KeyF') {
     if (keys.KeyF) {
       keys.KeyF = false;
@@ -549,6 +576,12 @@ if (btnMuteEl) {
     initAudio();
     audio.muted = !audio.muted;
     if (audio.muted) silenceAllAudio();
+    syncEnvAndSettingsUi();
+  });
+}
+if (btnGraphicsQualityEl) {
+  btnGraphicsQualityEl.addEventListener('click', () => {
+    cycleGraphicsQuality(renderer);
     syncEnvAndSettingsUi();
   });
 }
@@ -933,13 +966,25 @@ function animate() {
     }
   }
 
-  renderer.render(scene, camera);
+  // Aşama 2: PMREM ortam yansıması (yalnızca bölge/mod değişince yeniden üretilir) + Sıcak Atmosferik Sis (Aerial Perspective)
+  const atmoSnap = mapManager.usesCustomAtmosphere()
+    ? mapManager.getAtmosphereSnapshot()
+    : envSys.getAtmosphereSnapshot();
+  if (atmoSnap) {
+    postAtmo.rebuildEnvironmentMap(atmoSnap);
+    postAtmo.updateAerialUniforms(atmoSnap.sunDir, atmoSnap.aerialColor, atmoSnap.aerialStrength);
+  }
+
+  postAtmo.render();
+  perfMonitor.update(dt);
 }
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  applyRendererGraphics(renderer);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  postAtmo.resize();
 });
 
 animate();

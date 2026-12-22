@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { TIME_MODES, WEATHER_MODES, envState } from '../core/environment.js';
 import { onEvent, onWorldImpact, WORLD_EVENTS } from '../core/events.js';
+import {
+  getWaterNormalTexture,
+  getCityBuildingSurfaceMaps,
+  getTerrainSurfaceMaps
+} from '../core/proceduralTextures.js';
+import {
+  buildKizKulesiLandmark,
+  enhanceBosphorusBridgeDetails
+} from '../core/landmarks.js';
 
 function smoothstep(edge0, edge1, x) {
   const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
@@ -208,16 +217,25 @@ export function createBosphorusMap(scene) {
   const curTime = TIME_MODES[envState.timeIdx];
   const curWeather = WEATHER_MODES[envState.weatherIdx];
 
-  // --- 1. ÖZEL GLSL İSTANBUL BOĞAZI SU SHADER'I ---
+  // --- 1. ÖZEL GLSL İSTANBUL BOĞAZI SU SHADER'I (Aşama 3: Çift Katmanlı Kayan Normal, Güçlü Fresnel, Güneş Yolu & Kıyı Köpüğü) ---
+  const waterNormalTex = getWaterNormalTexture();
+  const maidenFoamZ = 520.0;
+  const maidenFoamX = getBosphorusCenterX(maidenFoamZ) + 88.0;
+
   const waterUniforms = {
     uTime: { value: 0 },
+    uNormalMap: { value: waterNormalTex },
     uSunDir: { value: envState.sunDir.clone() },
     uSunColor: { value: new THREE.Color(curTime.sunSpecColor) },
+    uSkyTopColor: { value: new THREE.Color(curTime.skyTop) },
+    uSkyHorizonColor: { value: new THREE.Color(curTime.skyHorizon) },
     uShallowColor: { value: new THREE.Color(curTime.waterShallow) },
     uDeepColor: { value: new THREE.Color(curTime.waterDeep) },
     uFogColor: { value: new THREE.Color(curTime.fogColor) },
     uFogDensity: { value: curTime.fogDensity * curWeather.fogMul },
-    uWaveAmp: { value: curWeather.waveMul }
+    uWaveAmp: { value: curWeather.waveMul },
+    uNightFactor: { value: curTime.isNight ? 1.0 : 0.0 },
+    uMaidenPos: { value: new THREE.Vector2(maidenFoamX, maidenFoamZ) }
   };
 
   const waterMat = new THREE.ShaderMaterial({
@@ -229,9 +247,10 @@ export function createBosphorusMap(scene) {
       varying float vFogDepth;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        float w1 = sin(wp.x * 0.055 + wp.z * 0.042 + uTime * 2.1) * 0.24;
-        float w2 = cos(wp.x * 0.032 - wp.z * 0.068 + uTime * 1.65) * 0.18;
-        wp.y += (w1 + w2) * uWaveAmp;
+        float w1 = sin(wp.x * 0.052 + wp.z * 0.038 + uTime * 2.0) * 0.26;
+        float w2 = cos(wp.x * 0.031 - wp.z * 0.064 + uTime * 1.55) * 0.20;
+        float w3 = sin((wp.x - wp.z) * 0.088 + uTime * 2.75) * 0.09;
+        wp.y += (w1 + w2 + w3) * uWaveAmp;
         vWorldPos = wp.xyz;
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
@@ -240,13 +259,18 @@ export function createBosphorusMap(scene) {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform sampler2D uNormalMap;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform vec3 uSkyTopColor;
+      uniform vec3 uSkyHorizonColor;
       uniform vec3 uShallowColor;
       uniform vec3 uDeepColor;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uWaveAmp;
+      uniform float uNightFactor;
+      uniform vec2 uMaidenPos;
       varying vec3 vWorldPos;
       varying float vFogDepth;
 
@@ -257,34 +281,77 @@ export function createBosphorusMap(scene) {
         return 165.0 + sin(z * 0.0031 + 0.7) * 28.0;
       }
 
+      vec3 sampleWaterNormal(vec2 uv) {
+        vec3 n = texture2D(uNormalMap, uv).rgb * 2.0 - 1.0;
+        return vec3(n.x, n.z, n.y);
+      }
+
       void main() {
         vec2 p = vWorldPos.xz;
-        float n1 = sin(p.x * 0.18 + uTime * 2.6) * cos(p.y * 0.21 - uTime * 2.1);
-        float n2 = sin((p.x + p.y) * 0.34 - uTime * 3.3);
-        vec3 N = normalize(vec3((n1 + n2) * 0.09 * uWaveAmp, 1.0, (n1 - n2) * 0.09 * uWaveAmp));
+        float distFade = 1.0 - smoothstep(140.0, 1450.0, vFogDepth);
+
+        // Çift katmanlı zıt yönlü kayan normal haritaları + yakında ince mikro kırışıklık
+        vec2 uvA = p * 0.0085 + vec2(uTime * 0.026, uTime * 0.017);
+        vec2 uvB = p * 0.0175 + vec2(-uTime * 0.019, uTime * 0.029);
+        vec2 uvC = p * 0.042 + vec2(uTime * 0.041, -uTime * 0.032);
+
+        vec3 nA = sampleWaterNormal(uvA);
+        vec3 nB = sampleWaterNormal(uvB);
+        vec3 nC = sampleWaterNormal(uvC);
+
+        float normalStrength = (0.38 + 0.24 * distFade) * clamp(uWaveAmp, 0.75, 1.55);
+        vec2 combinedXZ = (nA.xz * 0.55 + nB.xz * 0.45 + nC.xz * 0.28 * distFade) * normalStrength;
+        vec3 N = normalize(vec3(combinedXZ.x, 1.0, combinedXZ.y));
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
         vec3 H = normalize(L + V);
+        vec3 R = reflect(-V, N);
 
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+        // Kıyı mesafesi (iki yaka + Kız Kulesi adacığı)
         float cx = bosphorusCenter(p.y);
         float hw = bosphorusHalfW(p.y);
-        float shoreDist = clamp((hw - abs(p.x - cx)) / 42.0, 0.0, 1.0);
+        float channelEdge = hw - abs(p.x - cx);
+        float maidenEdge = length(p - uMaidenPos) - 18.5;
+        float minEdge = min(channelEdge, maidenEdge);
+        float shoreDist = clamp(minEdge / 46.0, 0.0, 1.0);
 
-        vec3 waterCol = mix(uShallowColor, uDeepColor, shoreDist);
-        waterCol = mix(waterCol, uSunColor * 0.55 + vec3(0.14, 0.22, 0.34), fresnel * 0.65);
+        // Sığ turkuaz -> derin Boğaz laciverti + hafif su içi ışık saçılması (SSS)
+        vec3 baseWater = mix(uShallowColor, uDeepColor, pow(shoreDist, 0.72));
+        float waveCrest = clamp(N.x * L.x + N.z * L.z, 0.0, 1.0);
+        baseWater += uShallowColor * waveCrest * 0.24 * (1.0 - uNightFactor * 0.7);
 
-        float spec = pow(max(dot(N, H), 0.0), 140.0) * 1.9 + pow(max(dot(N, H), 0.0), 22.0) * 0.28;
-        waterCol += uSunColor * spec;
+        // Güçlü Schlick Fresnel Gökyüzü / Ortam Yansıması (ağır planar reflection olmadan gerçekçi yansıma)
+        float NdotV = max(dot(N, V), 0.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.4);
+        float refElev = clamp(R.y * 1.4, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizonColor, uSkyTopColor, pow(refElev, 0.62));
+        float reflSun = max(dot(R, L), 0.0);
+        skyRefl += uSunColor * (pow(reflSun, 9.0) * 0.35 + pow(reflSun, 42.0) * 0.45) * (1.0 - uNightFactor * 0.55);
 
-        float foamEdge = smoothstep(0.24, 0.0, shoreDist);
-        float foamNoise = sin(p.x * 0.7 + uTime * 3.0) * cos(p.y * 0.7 - uTime * 2.5);
-        waterCol += vec3(0.75, 0.85, 0.92) * foamEdge * smoothstep(0.1, 0.75, foamNoise) * 0.42;
+        vec3 waterCol = mix(baseWater, skyRefl, clamp(fresnel * 0.88, 0.0, 0.92));
 
+        // Parlayan Güneş Yolu (Sun Path) — keskin dalga ışıltıları + sıcak geniş parıltı
+        float NdotH = max(dot(N, H), 0.0);
+        float sharpGlint = pow(NdotH, 340.0) * 2.45;
+        float broadPath = pow(NdotH, 34.0) * 0.42;
+        float glitterMask = 0.72 + 0.28 * sin(nC.x * 16.0 + uTime * 4.5);
+        waterCol += uSunColor * (sharpGlint * glitterMask + broadPath) * (1.0 - uNightFactor * 0.42);
+
+        // Katmanlı Kıyı & Kız Kulesi Köpüğü (dalga vurma ritimli)
+        float foamBand = smoothstep(14.0, -1.5, minEdge);
+        float washWave = sin(minEdge * 0.65 - uTime * 2.4 + nA.x * 5.0) * 0.5 + 0.5;
+        float foamTex = smoothstep(0.28, 0.78, (nB.x * 0.5 + 0.5) * 0.6 + washWave * 0.45);
+        float foamAlpha = clamp(foamBand * (0.35 + 0.65 * foamTex) * (0.65 + 0.25 * uWaveAmp), 0.0, 0.88);
+        vec3 foamColor = mix(vec3(0.86, 0.92, 0.97), uSkyHorizonColor * 0.55 + vec3(0.55), 0.35) * (1.0 - uNightFactor * 0.55);
+        waterCol = mix(waterCol, foamColor, foamAlpha);
+
+        // Sıcak Güneş Yönlü Atmosferik Sis (Aerial Perspective)
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
-        gl_FragColor = vec4(waterCol, 0.96);
+        float sunScatter = pow(max(dot(-V, L), 0.0), 4.2) * (1.0 - uNightFactor * 0.72);
+        vec3 aerialFog = mix(uFogColor, uSunColor, sunScatter * 0.52);
+        waterCol = mix(waterCol, aerialFog, clamp(fogFactor, 0.0, 1.0));
+        gl_FragColor = vec4(waterCol, 0.97);
       }
     `,
     transparent: true
@@ -336,13 +403,15 @@ export function createBosphorusMap(scene) {
   terrainGeo.setAttribute('color', terrainColorAttr);
   terrainGeo.computeVertexNormals();
 
+  const terrainMaps = getTerrainSurfaceMaps();
   const terrainMat = new THREE.MeshStandardMaterial({
     map: textures.terrainDetailTex,
-    bumpMap: textures.terrainDetailTex,
-    bumpScale: 0.48,
+    normalMap: terrainMaps.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: terrainMaps.roughnessMap,
     vertexColors: true,
-    roughness: 0.86,
-    metalness: 0.04
+    roughness: 1.0,
+    metalness: 0.03
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   mapGroup.add(terrainMesh);
@@ -648,6 +717,7 @@ export function createBosphorusMap(scene) {
   ];
   const bridges = [];
   const bridgeCars = [];
+  const landmarkUpdaters = [];
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.roadTex,
     roughness: 0.72,
@@ -751,6 +821,23 @@ export function createBosphorusMap(scene) {
       mapGroup.add(cMesh);
     });
 
+    // Aşama 5: Köprü mimari yükseltmesi (su seviyesi pabuçlar, X-çelik çaprazlar, dikey askı halatları, Boğaz LED ışıkları)
+    const bridgeFx = enhanceBosphorusBridgeDetails({
+      mapGroup,
+      bSpec,
+      bIdx,
+      cx,
+      hw,
+      bz,
+      deckY,
+      towerOffsets,
+      curve,
+      towerMat,
+      cableMat,
+      stoneMat
+    });
+    landmarkUpdaters.push(bridgeFx.update);
+
     for (let c = 0; c < 16; c++) {
       const dir = c % 2 === 0 ? 1 : -1;
       const laneZ = bz + (dir === 1 ? 5.2 : -5.2) + ((c % 4 < 2 ? -1 : 1) * 2.1);
@@ -814,28 +901,15 @@ export function createBosphorusMap(scene) {
     return bridge.topY + (rInfo.endY - bridge.topY) * tRamp;
   }
 
-  // --- 5. KIZ KULESİ ---
+  // --- 5. KIZ KULESİ (Aşama 5: Seviye 3 Mimari Simge Yapı — Mevcut çarpışma alanı korunur) ---
   const maidenZ = 520;
   const maidenX = getBosphorusCenterX(maidenZ) + 88;
-  const maidenGroup = new THREE.Group();
-  maidenGroup.position.set(maidenX, 0, maidenZ);
-  const island = new THREE.Mesh(new THREE.CylinderGeometry(16, 19, 3.2, 16), stoneMat);
-  island.position.y = 1.6;
-  maidenGroup.add(island);
+  const kizKulesi = buildKizKulesiLandmark(stoneMat);
+  kizKulesi.group.position.set(maidenX, 0, maidenZ);
+  mapGroup.add(kizKulesi.group);
   addCircleCollider(maidenX, maidenZ, 16, 3.2);
-  const towerBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(4.4, 5.2, 18, 12),
-    new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55 })
-  );
-  towerBody.position.y = 11.5;
-  maidenGroup.add(towerBody);
-  const spire = new THREE.Mesh(
-    new THREE.ConeGeometry(4.8, 7.5, 12),
-    new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.48 })
-  );
-  spire.position.y = 24.2;
-  maidenGroup.add(spire);
-  mapGroup.add(maidenGroup);
+  addCircleCollider(maidenX, maidenZ - 0.4, 5.4, 28.0);
+  landmarkUpdaters.push(kizKulesi.update);
 
   // --- 6. ÇAKIŞMASIZ ŞEHİR BİNALARI VE ÇATIYA UYUMLU KAR ---
   const buildingData = [];
@@ -882,10 +956,15 @@ export function createBosphorusMap(scene) {
     else flatBuildings.push(bObj);
   }
 
+  const cityMaps = getCityBuildingSurfaceMaps();
   const bldgGeo = new THREE.BoxGeometry(1, 1, 1);
   const bldgMat = new THREE.MeshStandardMaterial({
     map: textures.bldgTex,
-    roughness: 0.72,
+    normalMap: cityMaps.normalMap,
+    normalScale: new THREE.Vector2(0.68, 0.68),
+    roughnessMap: cityMaps.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.22,
     emissive: new THREE.Color(0xffb74d),
     emissiveMap: textures.bldgEmissiveTex,
     emissiveIntensity: curTime.cityEmissive
@@ -1058,11 +1137,14 @@ export function createBosphorusMap(scene) {
   const unsubEnv = onEvent(WORLD_EVENTS.ENVIRONMENT_CHANGED, ({ timeMode, weatherMode, fogDensity }) => {
     waterUniforms.uSunDir.value.copy(envState.sunDir);
     waterUniforms.uSunColor.value.setHex(timeMode.sunSpecColor);
+    waterUniforms.uSkyTopColor.value.setHex(timeMode.skyTop);
+    waterUniforms.uSkyHorizonColor.value.setHex(timeMode.skyHorizon);
     waterUniforms.uShallowColor.value.setHex(timeMode.waterShallow);
     waterUniforms.uDeepColor.value.setHex(timeMode.waterDeep);
     waterUniforms.uFogColor.value.setHex(timeMode.fogColor);
     waterUniforms.uFogDensity.value = fogDensity;
     waterUniforms.uWaveAmp.value = weatherMode.waveMul;
+    waterUniforms.uNightFactor.value = timeMode.isNight ? 1.0 : 0.0;
     bldgMat.emissiveIntensity = timeMode.cityEmissive;
   });
 
@@ -1084,6 +1166,9 @@ export function createBosphorusMap(scene) {
 
   function update(dt, elapsed) {
     waterUniforms.uTime.value = elapsed;
+    for (let i = 0; i < landmarkUpdaters.length; i++) {
+      landmarkUpdaters[i](elapsed, envState.isNight);
+    }
 
     // Köprü trafiği
     for (let i = 0; i < bridgeCars.length; i++) {
@@ -1211,6 +1296,7 @@ export function createBosphorusMap(scene) {
   return {
     id: 'bosphorus',
     name: 'İstanbul Boğazı',
+    root: mapGroup,
     spawnPoint: { x: 15, y: 76, z: 390, yaw: Math.PI },
     bounds: { minX: -1450, maxX: 1450, minZ: -1450, maxZ: 1450, maxY: 460 },
     getTerrainHeight: getBosphorusTerrainHeight,

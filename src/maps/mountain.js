@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { patchTriplanarRockDetail } from '../core/proceduralTextures.js';
+import { buildMountainHeroMonuments } from '../core/landmarks.js';
 
 export const MOUNTAIN_CONFIG = {
   id: 'mountain',
@@ -1710,8 +1712,9 @@ export function createMountainMap(scene) {
 
   MAIN_CAVE.entryRampEndZ = findMountainSurfaceZ(0.0, MAIN_CAVE.entryOuterFloorY, 1.0);
 
-  // Boğaz'ın arka plan gökyüzü kubbesi Dağ'ın uzay gökyüzünü kapatmasın diye geçici gizle
+  // Boğaz'ın arka plan gökyüzü kubbesini gizle ve dış güneş ışıklarını mağara içinde kısabilmek için kaydet
   const hiddenForeignSky = [];
+  const foreignDirLights = [];
   scene.traverse((obj) => {
     if (obj === root || obj === scene) return;
     if (
@@ -1723,6 +1726,8 @@ export function createMountainMap(scene) {
     ) {
       hiddenForeignSky.push({ obj, prevVisible: obj.visible });
       obj.visible = false;
+    } else if (obj.isDirectionalLight) {
+      foreignDirLights.push({ light: obj, baseIntensity: obj.intensity });
     }
   });
 
@@ -1737,13 +1742,18 @@ export function createMountainMap(scene) {
   const mountainHemiLight = new THREE.HemisphereLight(0xcfe4ff, 0x3b2422, 0.78);
   root.add(mountainHemiLight);
 
-  // --- 1) İRTİFAYA BAĞLI UZAY GÖKYÜZÜ KUBBESİ VE YILDIZLAR (fog: false) ---
+  // --- 1) İRTİFAYA BAĞLI UZAY + FBM BULUT GÖKYÜZÜ KUBBESİ VE YILDIZLAR (fog: false) ---
+  const mountainSunDir = new THREE.Vector3(0.55, 0.34, -0.76).normalize();
   const skyUniforms = {
     uZenithColor: { value: new THREE.Color(0x3878c8) },
     uHorizonColor: { value: new THREE.Color(0x9ec5e8) },
-    uBottomColor: { value: new THREE.Color(0x281e22) }
+    uBottomColor: { value: new THREE.Color(0x281e22) },
+    uSunDir: { value: mountainSunDir.clone() },
+    uSunColor: { value: new THREE.Color(0xffcfa0) },
+    uTime: { value: 0.0 },
+    uCloudFade: { value: 0.85 }
   };
-  const skyGeo = new THREE.SphereGeometry(3800, 32, 24);
+  const skyGeo = new THREE.SphereGeometry(3800, 36, 24);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -1760,12 +1770,59 @@ export function createMountainMap(scene) {
       uniform vec3 uZenithColor;
       uniform vec3 uHorizonColor;
       uniform vec3 uBottomColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uTime;
+      uniform float uCloudFade;
       varying vec3 vDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      float noise2D(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 4; i++) {
+          v += a * noise2D(p);
+          p = m * p * 2.03 + vec2(11.3, 7.9);
+          a *= 0.5;
+        }
+        return v;
+      }
+
       void main() {
-        float h = vDir.y;
+        vec3 dir = normalize(vDir);
+        float h = dir.y;
         vec3 col = h >= 0.0
           ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.58))
           : mix(uHorizonColor, uBottomColor, pow(clamp(-h, 0.0, 1.0), 0.5));
+
+        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+        col += uSunColor * (pow(sunAmt, 10.0) * 0.22 + smoothstep(0.9985, 0.9996, sunAmt) * 1.15) * (0.35 + uCloudFade * 0.65);
+
+        if (uCloudFade > 0.02 && h > 0.02) {
+          vec2 uv = dir.xz / (h + 0.18);
+          float n = fbm(uv * 1.25 + vec2(uTime * 0.012, uTime * 0.005));
+          float cm = smoothstep(0.48, 0.78, n) * smoothstep(0.02, 0.22, h) * uCloudFade;
+          vec3 cloudCol = mix(uHorizonColor * 0.82, vec3(0.98, 0.95, 0.92), 0.55) + uSunColor * pow(sunAmt, 5.0) * 0.35;
+          col = mix(col, cloudCol, cm * 0.72);
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -1909,10 +1966,11 @@ export function createMountainMap(scene) {
 
   const mountainMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.92,
+    roughness: 0.90,
     metalness: 0.06,
     flatShading: true
   });
+  patchTriplanarRockDetail(mountainMat, { scale: 0.055, normalStrength: 0.42, roughVariance: 0.16 });
   root.add(new THREE.Mesh(mountainGeo, mountainMat));
   disposableGeos.push(mountainGeo);
   disposableMats.push(mountainMat);
@@ -1920,23 +1978,26 @@ export function createMountainMap(scene) {
   // --- 3) DEV İKİ TARAFLI DOĞAL MAĞARA KOMPLEKSİ & YERALTI EKOSİSTEMİ ---
   const caveShellMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.9,
+    roughness: 0.88,
     metalness: 0.08,
     flatShading: true,
     side: THREE.DoubleSide
   });
   const caveStoneMat = new THREE.MeshStandardMaterial({
     color: 0x353d45,
-    roughness: 0.9,
+    roughness: 0.88,
     metalness: 0.08,
     flatShading: true
   });
   const caveDarkRockMat = new THREE.MeshStandardMaterial({
     color: 0x262d34,
-    roughness: 0.92,
+    roughness: 0.90,
     metalness: 0.08,
     flatShading: true
   });
+  patchTriplanarRockDetail(caveShellMat, { scale: 0.085, normalStrength: 0.48, roughVariance: 0.18 });
+  patchTriplanarRockDetail(caveStoneMat, { scale: 0.10, normalStrength: 0.44, roughVariance: 0.16 });
+  patchTriplanarRockDetail(caveDarkRockMat, { scale: 0.11, normalStrength: 0.46, roughVariance: 0.16 });
   disposableMats.push(caveShellMat, caveStoneMat, caveDarkRockMat);
 
   const dummy = new THREE.Object3D();
@@ -2049,15 +2110,16 @@ export function createMountainMap(scene) {
   root.add(new THREE.Mesh(caveShoreGeo, caveShellMat));
   disposableGeos.push(caveShoreGeo);
 
-  // Çevre derin göl su yüzeyi (kuzeyde doğrudan duvara vurur, doğu/batı kıyılar üstüne çıkar)
+  // Çevre derin göl su yüzeyi (mağara içi — dış güneş/gökyüzü yansıması kapalı)
   const lakeGeo = new THREE.CircleGeometry(MAIN_CAVE.hallRadius + 4.0, 72);
   lakeGeo.rotateX(-Math.PI / 2);
   const lakeMat = new THREE.MeshStandardMaterial({
     color: 0x0d2e38,
     emissive: new THREE.Color(0x071d24),
     emissiveIntensity: 0.35,
-    roughness: 0.16,
-    metalness: 0.32,
+    roughness: 0.42,
+    metalness: 0.06,
+    envMapIntensity: 0.08,
     transparent: true,
     opacity: 0.88
   });
@@ -2072,8 +2134,9 @@ export function createMountainMap(scene) {
     color: 0x3b8ea5,
     emissive: new THREE.Color(0x1b596e),
     emissiveIntensity: 0.32,
-    roughness: 0.12,
-    metalness: 0.25,
+    roughness: 0.36,
+    metalness: 0.05,
+    envMapIntensity: 0.1,
     transparent: true,
     opacity: 0.68
   });
@@ -2826,8 +2889,9 @@ export function createMountainMap(scene) {
       color: 0x16809e,
       emissive: new THREE.Color(0x062c38),
       emissiveIntensity: 0.45,
-      roughness: 0.14,
-      metalness: 0.16,
+      roughness: 0.38,
+      metalness: 0.06,
+      envMapIntensity: 0.1,
       transparent: true,
       opacity: 0.88,
       side: THREE.DoubleSide
@@ -3571,10 +3635,11 @@ export function createMountainMap(scene) {
 
   const giantTowerMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.88,
+    roughness: 0.86,
     metalness: 0.12,
     flatShading: true
   });
+  patchTriplanarRockDetail(giantTowerMat, { scale: 0.045, normalStrength: 0.46, roughVariance: 0.18 });
   disposableMats.push(giantTowerMat);
 
   // Her dev kulenin ana gövdesi + yanlarına kaynaşmış katmanlı keskin kaya dişleri (referans görseldeki katmanlı siluet)
@@ -3689,12 +3754,24 @@ export function createMountainMap(scene) {
     flatShading: true,
     side: THREE.DoubleSide
   });
+  patchTriplanarRockDetail(monolithMat, { scale: 0.05, normalStrength: 0.45, roughVariance: 0.16 });
   disposableMats.push(monolithMat);
 
   summitMonoliths.forEach((spec, idx) => {
     const mGeo = createSummitMonolithGeometry(spec, idx * 3.7 + 1.1);
     disposableGeos.push(mGeo);
     root.add(new THREE.Mesh(mGeo, monolithMat));
+  });
+
+  // Aşama 5: Zirve Arenası Antik Ejderha Sunak Kapısı & Büyük Mağara Güney Girişi Nöbetçi Anıt Sütunları
+  const mountainMonuments = buildMountainHeroMonuments({
+    root,
+    arenaFloorY: MOUNTAIN_CONFIG.arenaFloorY,
+    arenaFlatRadius: MOUNTAIN_CONFIG.arenaFlatRadius,
+    entryRampEndZ: MAIN_CAVE.entryRampEndZ,
+    entryOuterFloorY: MAIN_CAVE.entryOuterFloorY,
+    disposableGeos,
+    disposableMats
   });
 
   const rubbleRand = mulberry32(7731);
@@ -4532,6 +4609,12 @@ export function createMountainMap(scene) {
   const cFogSpace = new THREE.Color(0x08132b);
   const cFogCave = new THREE.Color(0x111920);
   const tmpFogColor = new THREE.Color();
+  const mountainAtmoState = {
+    zone: 'lower',
+    aerialStrength: 0.35,
+    inCaveDepth: 0.0,
+    spaceBlend: 0.0
+  };
 
   function update(dt, elapsed, cameraPos) {
     const camY = cameraPos ? cameraPos.y : 45.0;
@@ -4543,14 +4626,17 @@ export function createMountainMap(scene) {
       starField.position.copy(cameraPos);
     }
 
-    lavaMat.emissiveIntensity = 1.48 + Math.sin(elapsed * 1.9) * 0.22;
+    // Bloom kalibrasyonu: Lav canlı kor parıltısını korur ama beyaza patlamaz; yosun doğal biyolüminesans verir
+    lavaMat.emissiveIntensity = 1.12 + Math.sin(elapsed * 1.9) * 0.14;
     lavaTex.diffuse.offset.x = (lavaTex.diffuse.offset.x + dt * 0.012) % 1.0;
     lavaTex.diffuse.offset.y = (lavaTex.diffuse.offset.y + dt * 0.008) % 1.0;
     lavaTex.emissive.offset.copy(lavaTex.diffuse.offset);
-    mossMat.emissiveIntensity = 0.68 + Math.sin(elapsed * 1.3) * 0.1;
+    mossMat.emissiveIntensity = 0.56 + Math.sin(elapsed * 1.3) * 0.07;
 
-    // Şelale su akış animasyonu
+    // Şelale su akış animasyonu + Aşama 5 anıt ateş/kristal nabız animasyonu
     waterfallTex.offset.y = (waterfallTex.offset.y + dt * 1.35) % 1.0;
+    skyUniforms.uTime.value = elapsed;
+    mountainMonuments.update(elapsed);
 
     const inMistFactor =
       THREE.MathUtils.smoothstep(camY, MOUNTAIN_CONFIG.mistMinY - 18.0, 315.0) *
@@ -4581,7 +4667,21 @@ export function createMountainMap(scene) {
       .copy(cLowerHorizon)
       .lerp(cMidHorizon, midBlend)
       .lerp(cSpaceHorizon, spaceBlend);
+    skyUniforms.uCloudFade.value = (1.0 - spaceBlend) * (0.45 + midBlend * 0.55);
     starMat.opacity = Math.pow(spaceBlend, 1.35) * 0.92;
+
+    mountainAtmoState.inCaveDepth = inCaveDepth;
+    mountainAtmoState.spaceBlend = spaceBlend;
+    mountainAtmoState.zone =
+      inCaveDepth > 0.25 ? 'cave' : spaceBlend > 0.55 ? 'space' : midBlend > 0.5 ? 'mid' : 'lower';
+    mountainAtmoState.aerialStrength =
+      (1.0 - inCaveDepth) * (1.0 - spaceBlend * 0.85) * (0.32 + midBlend * 0.22);
+
+    // Mağara içindeyken dış güneş ışığını tamamen kes (yeraltı gölünde güneş yansıması oluşmaz)
+    const outdoorSunMul = THREE.MathUtils.clamp(1.0 - inCaveDepth * 1.4, 0.0, 1.0);
+    for (let i = 0; i < foreignDirLights.length; i++) {
+      foreignDirLights[i].light.intensity = foreignDirLights[i].baseIntensity * outdoorSunMul;
+    }
 
     if (!scene.fog || !scene.fog.isFogExp2) {
       scene.fog = new THREE.FogExp2(0x52484d, 0.0012);
@@ -4609,6 +4709,9 @@ export function createMountainMap(scene) {
     hiddenForeignSky.forEach(({ obj, prevVisible }) => {
       obj.visible = prevVisible;
     });
+    foreignDirLights.forEach(({ light, baseIntensity }) => {
+      light.intensity = baseIntensity;
+    });
     disposableGeos.forEach((g) => g.dispose());
     disposableMats.forEach((m) => m.dispose());
     disposableTexs.forEach((t) => t.dispose());
@@ -4627,6 +4730,59 @@ export function createMountainMap(scene) {
     resolveDragonCollision,
     clipCameraRay,
     getLocationName,
+    getAtmosphereSnapshot: () => {
+      const z = mountainAtmoState.zone;
+      if (z === 'cave') {
+        return {
+          key: 'mountain_cave',
+          topColor: 0x16222c,
+          horizonColor: 0x223342,
+          bottomColor: 0x0c141c,
+          sunDir: mountainSunDir,
+          sunColor: 0x16222c,
+          sunStrength: 0.0,
+          aerialColor: 0x16222c,
+          aerialStrength: 0.0
+        };
+      }
+      if (z === 'space') {
+        return {
+          key: 'mountain_space',
+          topColor: 0x02040d,
+          horizonColor: 0x0a1632,
+          bottomColor: 0x060b16,
+          sunDir: mountainSunDir,
+          sunColor: 0xdbeafe,
+          sunStrength: 0.75,
+          aerialColor: 0x93c5fd,
+          aerialStrength: mountainAtmoState.aerialStrength
+        };
+      }
+      if (z === 'mid') {
+        return {
+          key: 'mountain_mid',
+          topColor: 0x286ec2,
+          horizonColor: 0x9ac4e8,
+          bottomColor: 0x3b4858,
+          sunDir: mountainSunDir,
+          sunColor: 0xffdeb0,
+          sunStrength: 1.15,
+          aerialColor: 0xffd29d,
+          aerialStrength: mountainAtmoState.aerialStrength
+        };
+      }
+      return {
+        key: 'mountain_lower',
+        topColor: 0x404956,
+        horizonColor: 0x7a4838,
+        bottomColor: 0x4a1d14,
+        sunDir: mountainSunDir,
+        sunColor: 0xff9b54,
+        sunStrength: 1.05,
+        aerialColor: 0xff8c42,
+        aerialStrength: mountainAtmoState.aerialStrength
+      };
+    },
     update,
     dispose
   };
