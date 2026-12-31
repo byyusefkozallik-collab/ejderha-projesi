@@ -1,16 +1,22 @@
 import * as THREE from 'three';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
+import { AIM_LIMITS } from './dragonBase.js';
 import {
   audio,
   playFireballLaunch,
-  playFireballExplosion
+  playFireballExplosion,
+  playMeteorVolleyLaunch,
+  playFireRingRoar,
+  playFireReject,
+  playChargeMilestoneCue
 } from '../core/audio.js';
 
 export const fireDragonDef = {
   id: 'fire',
   name: 'Alev Ejderhası',
-  subtitle: 'Lav Topu & Alev Nefesi',
+  subtitle: 'Lav Topu · Alev Nefesi · Meteor · Alev Oku',
   theme: {
+    bipedalWarrior: true,
     scalePalette: {
       bg: '#4e0c12',
       scaleCenter: '#aa1e28',
@@ -23,7 +29,8 @@ export const fireDragonDef = {
     hornColor: 0x261714,
     eyeColor: 0xffb300,
     gapBaseColor: 0x450a0a,
-    hasChestCore: false,
+    hasChestCore: true,
+    chestCoreColor: 0xff6b00,
     hasWingCrystals: false,
     wingBase: 0x6d1219,
     wingSubsurface: 0xff6b22,
@@ -53,6 +60,16 @@ export const fireDragonDef = {
       icon: '🐉',
       name: 'Alev Nefesi',
       title: 'Basılı tut: 60m geniş alev konisi (aynı Yanma Barı\'nı doldurur)'
+    },
+    slot3: {
+      icon: '☄️',
+      name: 'Meteor Yağmuru',
+      title: 'Basılı tut (1→2→3 Aşama): 6 Meteor · 11 Meteor · 6 sn Volkan Püskürmesi (25 Meteor)!'
+    },
+    slot4: {
+      icon: '🏹',
+      name: 'Alev Oku',
+      title: 'Yalnızca Hover modunda: Görünmez yayla elde büyüyen organik alev oku! Orta mesafe düz, sonrası yerçekimli — çarpana direkt Yanma!'
     }
   },
 
@@ -70,10 +87,14 @@ export const fireDragonDef = {
       queryEntityHitSphere,
       queryEntityHitRay,
       queryEntitiesInRadius,
-      dealEntityDamage
+      dealEntityDamage,
+      playerEntity
     } = ctx;
     let flameDamageTimer = 0.0;
-    const { mouthChargeCore, mouthLight, visualState } = dragonSys;
+    let lavaTickTimer = 0.0;
+    let ringTickTimer = 0.0;
+    let meteorAudioTimer = 0.0;
+    const { dragonRoot, mouthChargeCore, mouthLight, flight, aimState, visualState } = dragonSys;
 
     const state = {
       isCharging: false,
@@ -81,12 +102,482 @@ export const fireDragonDef = {
       maxChargeTime: COMBAT_CONFIG.dragons.fire.fireballMaxChargeTime,
       fireballCooldown: 0.0,
       isBreathing: false,
+      // Yetenek 3: Meteor Yağmuru (3 Aşama: 1: 6 top | 2: 11 top | 3: 6sn 0.3sn arayla Volkan Püskürmesi!)
+      isChargingMeteor: false,
+      meteorChargeTime: 0.0,
+      meteorTier: 0,
+      meteorCooldown: 0.0,
+      volcanoActive: false,
+      volcanoRemaining: 0.0,
+      volcanoShotTimer: 0.0,
+      volcanoShotIdx: 0,
+      // Yetenek 4: Alev Oku (Hover'da görünmez yay; fullendikten sonra 5sn içinde atılmazsa hasarsız patlar!)
+      isChargingRing: false,
+      ringChargeTime: 0.0,
+      fireArrowHoldTimer: 0.0,
+      ringCooldown: 0.0,
+      rejectMsgTimer: 0.0,
       sparkTimer: 0.0
     };
 
     const flameMarkTracker = { active: false, lastX: 0, lastZ: 0, lastIdx: -1, isLaser: false };
     const fireballs = [];
+    const meteors = [];
+    const fireArrows = [];
     const explosions = [];
+
+    // --- YETENEK 4: ORGANİK KIZGIN ALEV SHADER'LI SUKUNA FUGA ALEV OKU (Geometrik Şekil YOK!) ---
+    const fugaFlameUniformsList = [];
+
+    function createFugaFlameMaterial(charge = 0.0) {
+      const uniforms = {
+        uTime: { value: 0.0 },
+        uCharge: { value: charge }
+      };
+      fugaFlameUniformsList.push(uniforms);
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        // NormalBlending: blur/bloom patlaması yapmaz, gözle doğrudan rahatça bakılır!
+        blending: THREE.NormalBlending,
+        vertexShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uCharge;
+          varying vec2 vUv;
+          varying vec3 vPos;
+          void main() {
+            vUv = uv;
+            vec3 p = position;
+            // Kızgın alev dili titreşimi (geometrik düz kenarları kırar!)
+            float w1 = sin(p.z * 3.8 - uTime * 20.0 + p.x * 4.0) * 0.13;
+            float w2 = cos(p.z * 6.2 - uTime * 28.0 + p.y * 5.0) * 0.08;
+            float tipMask = smoothstep(5.4, 1.0, p.z);
+            p.x += (w1 + w2) * tipMask * (0.35 + 0.65 * uCharge);
+            p.y += (w2 - w1) * tipMask * (0.35 + 0.65 * uCharge);
+            vPos = p;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uCharge;
+          varying vec2 vUv;
+          varying vec3 vPos;
+
+          float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+          float noise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash(i);
+            float b = hash(i + vec2(1.0, 0.0));
+            float c = hash(i + vec2(0.0, 1.0));
+            float d = hash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+          float fbm(vec2 p) {
+            float v = 0.0;
+            v += 0.52 * noise(p);
+            v += 0.28 * noise(p * 2.1 + vec2(1.7, 9.2));
+            v += 0.14 * noise(p * 4.3 - vec2(4.1, 2.3));
+            return v;
+          }
+
+          void main() {
+            float flow = fbm(vec2(vPos.z * 0.85 - uTime * 7.2, length(vPos.xy) * 2.6 + vPos.x * 1.4));
+            float rad = length(vPos.xy);
+            float edgeSoft = smoothstep(1.95, 0.06, rad + (0.50 - flow) * 1.25);
+            float fireMask = clamp(edgeSoft * (0.55 + flow * 0.85), 0.0, 1.0);
+            if (fireMask < 0.05) discard;
+
+            // İçten dışa: SARI (ana renk) -> TURUNCU -> KIRMIZI alev geçişi!
+            // Doldukça (uCharge 0->1) mat & sönük tonlardan canlı & parlak alev tonlarına geçer (bloom eşiği altında!)
+            vec3 yellowDull = vec3(0.58, 0.44, 0.12);
+            vec3 yellowVivid = vec3(0.96, 0.80, 0.14);
+            vec3 orangeDull = vec3(0.54, 0.24, 0.06);
+            vec3 orangeVivid = vec3(0.94, 0.40, 0.04);
+            vec3 redDull = vec3(0.42, 0.08, 0.05);
+            vec3 redVivid = vec3(0.84, 0.11, 0.04);
+
+            vec3 cYellow = mix(yellowDull, yellowVivid, uCharge);
+            vec3 cOrange = mix(orangeDull, orangeVivid, uCharge);
+            vec3 cRed = mix(redDull, redVivid, uCharge);
+
+            // İç (0.0) = Sarı -> Orta (0.48) = Turuncu -> Dış (1.0) = Kırmızı
+            float radialBand = clamp(rad * 0.72 + (0.42 - flow) * 0.45, 0.0, 1.0);
+            vec3 col = mix(cYellow, cOrange, smoothstep(0.18, 0.58, radialBand));
+            col = mix(col, cRed, smoothstep(0.55, 0.92, radialBand));
+
+            gl_FragColor = vec4(col, fireMask * (0.72 + 0.24 * uCharge));
+          }
+        `
+      });
+      return { mat, uniforms };
+    }
+
+    // Organik kıvrımlı alev ok başı ve alev gövde şeritleri (keskin kutu/koni yok — saf dalgalı alev dilleri!)
+    function buildOrganicArrowBladeGeo() {
+      const s = new THREE.Shape();
+      // Sivri alev ucu (+5.2) -> geriye dalgalı yanan büyük Sukuna alev kanatları -> incelen kızgın şaft (-3.2)
+      s.moveTo(0.0, 5.25);
+      s.bezierCurveTo(0.35, 4.1, 0.85, 3.1, 1.85, 1.85);   // Geniş alev başı kanadı
+      s.quadraticCurveTo(1.2, 2.05, 0.95, 1.45);            // 1. alev dili oyuğu
+      s.quadraticCurveTo(1.45, 0.95, 0.52, 0.85);           // 2. alev dili
+      s.bezierCurveTo(0.32, -0.4, 0.22, -1.8, 0.42, -3.15); // Alev kuyruğu
+      s.quadraticCurveTo(0.14, -2.55, 0.0, -3.45);          // Kuyruk ucu
+      s.quadraticCurveTo(-0.14, -2.55, -0.42, -3.15);
+      s.bezierCurveTo(-0.22, -1.8, -0.32, -0.4, -0.52, 0.85);
+      s.quadraticCurveTo(-1.45, 0.95, -0.95, 1.45);
+      s.quadraticCurveTo(-1.2, 2.05, -1.85, 1.85);
+      s.bezierCurveTo(-0.85, 3.1, -0.35, 4.1, 0.0, 5.25);
+      s.closePath();
+      const geo = new THREE.ShapeGeometry(s, 14);
+      geo.rotateX(Math.PI / 2); // +Z ileri uca bakar
+      return geo;
+    }
+
+    const sharedOrganicArrowGeo = buildOrganicArrowBladeGeo();
+    const sharedCoreStreakGeo = new THREE.CylinderGeometry(0.05, 0.14, 7.6, 8, 10, true);
+    sharedCoreStreakGeo.rotateX(Math.PI / 2);
+    sharedCoreStreakGeo.translate(0, 0, 0.8);
+
+    function buildFlameArrowMesh() {
+      const grp = new THREE.Group();
+      const { mat: flameMat, uniforms } = createFugaFlameMaterial(0.0);
+
+      // 3 eksende (60° açılı) çapraz organik alev düzlemi -> her açıdan hacimli, geometrisiz kızgın ateş oku!
+      for (let i = 0; i < 3; i++) {
+        const plane = new THREE.Mesh(sharedOrganicArrowGeo, flameMat);
+        plane.rotation.z = (i / 3) * Math.PI;
+        grp.add(plane);
+      }
+      const coreMesh = new THREE.Mesh(sharedCoreStreakGeo, flameMat);
+      grp.add(coreMesh);
+
+      // Yalnızca FULLENDİĞİNDE (%100) sivri uçta açılan dengeli, göz almayan blur/parlama kaplaması!
+      const tipGlowMat = new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const tipGlowMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0, 10, 8), tipGlowMat);
+      tipGlowMesh.position.set(0, 0, 4.65);
+      tipGlowMesh.scale.set(0.55, 0.55, 1.25);
+      tipGlowMesh.visible = false;
+      grp.add(tipGlowMesh);
+
+      return { grp, flameMat, uniforms, tipGlowMesh, tipGlowMat };
+    }
+
+    const heldFireArrow = buildFlameArrowMesh();
+    heldFireArrow.grp.visible = false;
+    scene.add(heldFireArrow.grp);
+    const tmpBowFrontHand = new THREE.Vector3();
+    const tmpBowDrawHand = new THREE.Vector3();
+
+    // 1) Alev Oku Spiral Alev Çizgileri Havuzu (Etraftan oka doğru sarmal şekilde çekilen alev çizgileri!)
+    const ARROW_SPIRAL_POOL = 24;
+    const spiralStreakGeo = new THREE.BoxGeometry(0.11, 0.11, 2.35);
+    const spiralStreaks = [];
+    const spiralColors = [0xfacc15, 0xf97316, 0xdc2626];
+    for (let i = 0; i < ARROW_SPIRAL_POOL; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: spiralColors[i % 3],
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.NormalBlending,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(spiralStreakGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+      spiralStreaks.push({
+        mesh,
+        mat,
+        phase: i / ARROW_SPIRAL_POOL,
+        angleOffset: (i / ARROW_SPIRAL_POOL) * Math.PI * 2,
+        elevOffset: ((i % 5) - 2) * 1.4,
+        speed: 0.65 + (i % 4) * 0.18
+      });
+    }
+
+    // 2) %50 Geçilince Ejderhanın Etrafında Beliren Sıcak Alev Aurası Halkaları
+    const bowAuraGrp = new THREE.Group();
+    bowAuraGrp.visible = false;
+    const bowAuraRings = [];
+    const bowAuraGeo = new THREE.TorusGeometry(1.0, 0.075, 6, 26);
+    bowAuraGeo.rotateX(Math.PI / 2);
+    for (let r = 0; r < 3; r++) {
+      const rm = new THREE.MeshBasicMaterial({
+        color: r === 0 ? 0xfacc15 : (r === 1 ? 0xf97316 : 0xdc2626),
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.NormalBlending,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(bowAuraGeo, rm);
+      bowAuraGrp.add(mesh);
+      bowAuraRings.push({ mesh, mat: rm, phase: r / 3 });
+    }
+    scene.add(bowAuraGrp);
+
+    // 3) Ok Havada Giderken Arkasında Bıraktığı Belirgin Alev-Yanma İzi Havuzu (InstancedMesh, 0 GC!)
+    const ARROW_TRAIL_POOL = 96;
+    const arrowTrailInst = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(0.65, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.NormalBlending,
+        depthWrite: false
+      }),
+      ARROW_TRAIL_POOL
+    );
+    arrowTrailInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    arrowTrailInst.frustumCulled = false;
+    scene.add(arrowTrailInst);
+
+    const arrowTrailDummy = new THREE.Object3D();
+    const arrowTrailCol = new THREE.Color();
+    const arrowTrailPool = [];
+    for (let i = 0; i < ARROW_TRAIL_POOL; i++) {
+      arrowTrailDummy.scale.set(0, 0, 0);
+      arrowTrailDummy.updateMatrix();
+      arrowTrailInst.setMatrixAt(i, arrowTrailDummy.matrix);
+      arrowTrailPool.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.55,
+        startScale: 0.8,
+        endScale: 2.4
+      });
+    }
+    let arrowTrailWriteIdx = 0;
+
+    function spawnArrowFlameTrail(pos, vel, startScale = 0.8, endScale = 2.4, life = 0.55) {
+      const p = arrowTrailPool[arrowTrailWriteIdx];
+      arrowTrailWriteIdx = (arrowTrailWriteIdx + 1) % ARROW_TRAIL_POOL;
+      p.active = true;
+      p.pos.copy(pos);
+      p.vel.copy(vel);
+      p.life = life;
+      p.maxLife = life;
+      p.startScale = startScale;
+      p.endScale = endScale;
+    }
+
+    function hideBowChargeEffects() {
+      bowAuraGrp.visible = false;
+      for (let i = 0; i < ARROW_SPIRAL_POOL; i++) {
+        spiralStreaks[i].mesh.visible = false;
+      }
+    }
+
+    function triggerFireArrowTimeoutBurst() {
+      // 5 sn içinde atılmazsa ejderhanın etrafında Kar Fırtınası tarzı görsel ateş patlaması (hasar almaz!)
+      const origin = dragonRoot.position.clone();
+      spawnFireballExplosion(origin, 3.2, 'air', false);
+      spawnFireballExplosion(origin.clone().add(new THREE.Vector3(0, 1.5, 0)), 4.2, 'air', true);
+      spawnSurfaceParticles(origin, 28, 0xff9f1c, 2.2);
+      playFireballExplosion(1.65);
+
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
+      state.fireArrowHoldTimer = 0;
+      state.ringCooldown = COMBAT_CONFIG.dragons.fire.fireArrowCooldown || 10.0;
+      heldFireArrow.grp.visible = false;
+      hideBowChargeEffects();
+      visualState.fireBowPull = 0.0;
+      visualState.wingBurstBounce = 1.0;
+    }
+
+    function launchFireArrow(ratio) {
+      const cfg = COMBAT_CONFIG.dragons.fire;
+      const aimDir = getDragonAimDirection(new THREE.Vector3());
+      // Ağızdan DEĞİL — doğrudan ileri uzanan elin ucundan (frontHand) fırlar!
+      if (dragonSys.getBowHandWorldPositions) {
+        dragonSys.getBowHandWorldPositions(tmpBowFrontHand, tmpBowDrawHand);
+      } else {
+        getMouthWorldPosition(tmpBowFrontHand);
+      }
+      const startPos = tmpBowFrontHand.clone().addScaledVector(aimDir, 0.2);
+      const speed = cfg.fireArrowSpeed || 132.0;
+
+      const meshObj = buildFlameArrowMesh();
+      meshObj.uniforms.uCharge.value = ratio;
+      if (ratio >= 0.99) {
+        meshObj.tipGlowMesh.visible = true;
+        meshObj.tipGlowMat.opacity = 0.52;
+      }
+      const radSc = 0.38 + ratio * 1.15;
+      const lenSc = 0.72 + ratio * 0.82;
+      meshObj.grp.scale.set(radSc, radSc, lenSc);
+      meshObj.grp.position.copy(startPos);
+      meshObj.grp.lookAt(startPos.x + aimDir.x * 20, startPos.y + aimDir.y * 20, startPos.z + aimDir.z * 20);
+      scene.add(meshObj.grp);
+
+      fireArrows.push({
+        meshObj,
+        pos: startPos.clone(),
+        vel: aimDir.clone().multiplyScalar(speed),
+        traveled: 0.0,
+        ratio,
+        age: 0.0,
+        trailTimer: 0.0
+      });
+
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
+      state.fireArrowHoldTimer = 0;
+      state.ringCooldown = cfg.fireArrowCooldown || 10.0;
+      heldFireArrow.grp.visible = false;
+      hideBowChargeEffects();
+      visualState.fireBowPull = 0.0;
+      visualState.fireBowReleaseTimer = 0.28;
+      playFireballLaunch(1.4 + ratio * 1.4);
+    }
+
+    // --- PAYLAŞIMLI GEOMETRİ & SABİT PATLAMA IŞIK HAVUZU (0 Shader Yeniden Derleme / 0 FPS Drop!) ---
+    const sharedUnitSphereGeo = new THREE.SphereGeometry(1.0, 12, 10);
+    const sharedUnitRingGeo = new THREE.RingGeometry(0.48, 1.0, 22);
+    sharedUnitRingGeo.rotateX(-Math.PI / 2);
+    const sharedMeteorCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
+    const sharedMeteorOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff4500,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+
+    const EXPLOSION_LIGHT_POOL = 2;
+    const explosionLights = [];
+    for (let i = 0; i < EXPLOSION_LIGHT_POOL; i++) {
+      const l = new THREE.PointLight(0xff6b00, 0, 95, 1.5);
+      scene.add(l);
+      explosionLights.push({ light: l, life: 0, peak: 0 });
+    }
+    let explosionLightWriteIdx = 0;
+
+    function triggerPooledExplosionLight(origin, scale) {
+      const slot = explosionLights[explosionLightWriteIdx];
+      explosionLightWriteIdx = (explosionLightWriteIdx + 1) % EXPLOSION_LIGHT_POOL;
+      slot.light.position.set(origin.x, origin.y + 3.5, origin.z);
+      slot.light.distance = Math.min(160, 72 * scale);
+      slot.peak = Math.min(82, 34 * scale);
+      slot.light.intensity = slot.peak;
+      slot.life = 1.0;
+    }
+
+    // --- HAVUZLANMIŞ LAV HAVUZLARI (Maks 12 aktif lav alanı — 0 GC, sabit FPS) ---
+    const MAX_LAVA_POOLS = 12;
+    const lavaPoolGeo = new THREE.CircleGeometry(1.0, 20);
+    lavaPoolGeo.rotateX(-Math.PI / 2);
+    const lavaRingGeo = new THREE.RingGeometry(0.76, 1.0, 22);
+    lavaRingGeo.rotateX(-Math.PI / 2);
+    const lavaPools = [];
+    for (let i = 0; i < MAX_LAVA_POOLS; i++) {
+      const grp = new THREE.Group();
+      grp.visible = false;
+      const baseMat = new THREE.MeshBasicMaterial({
+        color: 0xd93800,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false
+      });
+      const baseMesh = new THREE.Mesh(lavaPoolGeo, baseMat);
+      grp.add(baseMesh);
+
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0xffb703,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const glowMesh = new THREE.Mesh(lavaRingGeo, glowMat);
+      glowMesh.position.y = 0.04;
+      grp.add(glowMesh);
+
+      scene.add(grp);
+      lavaPools.push({
+        active: false,
+        grp,
+        baseMat,
+        glowMat,
+        pos: new THREE.Vector3(),
+        radius: 5.5,
+        age: 0,
+        maxLife: 10.0,
+        emberTimer: 0
+      });
+    }
+    let lavaPoolWriteIdx = 0;
+
+    // --- ATEŞ ÇEMBERİ (Yetenek 4 — Tekrar Kullanılabilir Grup, 0 GC) ---
+    const fireRingGroup = new THREE.Group();
+    fireRingGroup.visible = false;
+    const ringWallMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a00,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const ringWallMesh = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 2.8, 40, 1, true), ringWallMat);
+    ringWallMesh.position.y = 1.4;
+    fireRingGroup.add(ringWallMesh);
+
+    const ringEdgeMat = new THREE.MeshBasicMaterial({
+      color: 0xffd166,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const ringEdgeGeo = new THREE.RingGeometry(0.88, 1.0, 40);
+    ringEdgeGeo.rotateX(-Math.PI / 2);
+    const ringEdgeMesh = new THREE.Mesh(ringEdgeGeo, ringEdgeMat);
+    ringEdgeMesh.position.y = 0.12;
+    fireRingGroup.add(ringEdgeMesh);
+
+    const ringFloorMat = new THREE.MeshBasicMaterial({
+      color: 0xdc2626,
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const ringFloorGeo = new THREE.CircleGeometry(0.95, 36);
+    ringFloorGeo.rotateX(-Math.PI / 2);
+    const ringFloorMesh = new THREE.Mesh(ringFloorGeo, ringFloorMat);
+    ringFloorMesh.position.y = 0.08;
+    fireRingGroup.add(ringFloorMesh);
+
+    const ringLight = new THREE.PointLight(0xff5a00, 0, 95, 1.4);
+    ringLight.position.y = 4.0;
+    fireRingGroup.add(ringLight);
+    scene.add(fireRingGroup);
+
+    const activeFireRing = {
+      active: false,
+      pos: new THREE.Vector3(),
+      radius: 32.0,
+      age: 0,
+      maxLife: 8.0,
+      emberTimer: 0
+    };
 
     // 60m Alev Püskürtme Konisi Havuzu
     const FLAME_POOL = 72;
@@ -142,7 +633,7 @@ export const fireDragonDef = {
       fp.startScale = 0.55 + Math.random() * 0.35;
     }
 
-    function spawnFireballExplosion(origin, scale, hitType) {
+    function spawnFireballExplosion(origin, scale, hitType, isMeteor = false) {
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xffd166,
         transparent: true,
@@ -150,8 +641,9 @@ export const fireDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(2.0 * scale, 14, 12), coreMat);
+      const coreMesh = new THREE.Mesh(sharedUnitSphereGeo, coreMat);
       coreMesh.position.copy(origin);
+      coreMesh.scale.setScalar(2.0 * scale);
       scene.add(coreMesh);
 
       const ringMat = new THREE.MeshBasicMaterial({
@@ -162,32 +654,37 @@ export const fireDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(1.1 * scale, 2.4 * scale, 24), ringMat);
-      ringMesh.rotation.x = -Math.PI / 2;
+      const ringMesh = new THREE.Mesh(sharedUnitRingGeo, ringMat);
       ringMesh.position.set(origin.x, origin.y + 0.35, origin.z);
+      ringMesh.scale.set(2.4 * scale, 1, 2.4 * scale);
       scene.add(ringMesh);
 
-      const lightPeak = Math.min(88, 36 * scale);
-      const light = new THREE.PointLight(0xff6b00, lightPeak, Math.min(180, 75 * scale), 1.5);
-      light.position.set(origin.x, origin.y + 3.5, origin.z);
-      scene.add(light);
+      // Sabit ışık havuzu kullanılır -> sahneye yeni PointLight eklenmediği için shader derleme donması OLMAZ!
+      triggerPooledExplosionLight(origin, scale);
 
-      explosions.push({ coreMesh, coreMat, ringMesh, ringMat, light, lightPeak, life: 1.0, scale });
-      spawnSurfaceParticles(origin, Math.min(36, Math.round(12 * scale)), 0xff8c1a, Math.min(2.6, scale * 1.1));
+      explosions.push({ coreMesh, coreMat, ringMesh, ringMat, life: 1.0, scale });
+      spawnSurfaceParticles(
+        origin,
+        isMeteor ? 4 : Math.min(28, Math.round(11 * scale)),
+        0xff8c1a,
+        Math.min(2.2, scale * 1.05)
+      );
 
-      const onFlat = hitType === 'bridge' || hitType === 'stone';
-      emitWorldImpact({
-        pos: { x: origin.x, y: origin.y, z: origin.z },
-        radius: 4.6 * scale,
-        element: 'fire',
-        intensity: scale,
-        kind: 'burst',
-        hitType,
-        onFlatSurface: onFlat
-      });
+      if (!isMeteor) {
+        const onFlat = hitType === 'bridge' || hitType === 'stone';
+        emitWorldImpact({
+          pos: { x: origin.x, y: origin.y, z: origin.z },
+          radius: 4.6 * scale,
+          element: 'fire',
+          intensity: scale,
+          kind: 'burst',
+          hitType,
+          onFlatSurface: onFlat
+        });
+      }
 
       if (hitType === 'water') {
-        spawnWaterSteam(origin, scale * 1.35, 14, 0xe2e8f0, true);
+        spawnWaterSteam(origin, scale * 1.1, isMeteor ? 5 : 12, 0xe2e8f0, !isMeteor);
       }
     }
 
@@ -238,9 +735,209 @@ export const fireDragonDef = {
 
       state.isCharging = false;
       state.chargeTime = 0;
-      state.fireballCooldown = 1.0;
+      state.fireballCooldown = 1.5;
       visualState.spitAnimTimer = 0.28;
       playFireballLaunch(sizeScale);
+    }
+
+    // Yukarı bakma oranına göre Meteor Yağmuru dağılım açısı: ileri 140° -> yukarı sınıra dayayınca 360°!
+    function getMeteorUpRatio(aimDir) {
+      const headPitch = aimState && aimState.active ? (aimState.targetPitch || 0) : 0;
+      const headRatio = THREE.MathUtils.clamp((headPitch / AIM_LIMITS.maxPitchUp - 0.15) / 0.72, 0, 1);
+      const worldPitch = Math.asin(THREE.MathUtils.clamp(aimDir.y, -1, 1));
+      const worldRatio = THREE.MathUtils.clamp(
+        (worldPitch - THREE.MathUtils.degToRad(15)) / THREE.MathUtils.degToRad(65),
+        0,
+        1
+      );
+      return Math.max(headRatio, worldRatio);
+    }
+
+    function isFlatEnoughForLava(x, y, z) {
+      const h0 = mapManager.getLandingSupportHeight(x, y + 3.0, z);
+      if (h0 <= 0.1) return false;
+      const d = 2.2;
+      const h1 = mapManager.getLandingSupportHeight(x + d, y + 3.0, z);
+      const h2 = mapManager.getLandingSupportHeight(x - d, y + 3.0, z);
+      const h3 = mapManager.getLandingSupportHeight(x, y + 3.0, z + d);
+      const h4 = mapManager.getLandingSupportHeight(x, y + 3.0, z - d);
+      if (h1 <= 0.1 || h2 <= 0.1 || h3 <= 0.1 || h4 <= 0.1) return false;
+      const maxDiff = Math.max(Math.abs(h1 - h0), Math.abs(h2 - h0), Math.abs(h3 - h0), Math.abs(h4 - h0));
+      return maxDiff <= 1.8;
+    }
+
+    function spawnLavaPool(origin, radius) {
+      const cfg = COMBAT_CONFIG.dragons.fire;
+      const pool = lavaPools[lavaPoolWriteIdx];
+      lavaPoolWriteIdx = (lavaPoolWriteIdx + 1) % MAX_LAVA_POOLS;
+      pool.active = true;
+      pool.pos.set(origin.x, origin.y + 0.14, origin.z);
+      pool.radius = radius;
+      pool.age = 0;
+      pool.maxLife = cfg.lavaPoolDuration;
+      pool.emberTimer = 0;
+      pool.grp.position.copy(pool.pos);
+      pool.grp.scale.set(radius, 1, radius);
+      pool.grp.visible = true;
+    }
+
+    function spawnSingleMeteor(spawnPos, vel, scale = 1.0) {
+      // Sabit üst sınır (MAX 30 aktif meteor — 0 FPS drop!)
+      if (meteors.length >= 30) {
+        const old = meteors.shift();
+        scene.remove(old.group);
+      }
+      const mGroup = new THREE.Group();
+      mGroup.position.copy(spawnPos).addScaledVector(vel, 0.05);
+      const core = new THREE.Mesh(sharedUnitSphereGeo, sharedMeteorCoreMat);
+      core.scale.setScalar(0.95 * scale);
+      const outer = new THREE.Mesh(sharedUnitSphereGeo, sharedMeteorOuterMat);
+      outer.scale.setScalar(1.45 * scale);
+      mGroup.add(core, outer);
+      scene.add(mGroup);
+
+      meteors.push({
+        group: mGroup,
+        pos: mGroup.position.clone(),
+        vel,
+        launchY: spawnPos.y,
+        age: 0,
+        trailTimer: 0
+      });
+    }
+
+    function launchMeteorVolley(tier) {
+      const cfg = COMBAT_CONFIG.dragons.fire;
+      const spawnPos = getMouthWorldPosition(new THREE.Vector3());
+      const aimDir = getDragonAimDirection(new THREE.Vector3());
+      const upRatio = getMeteorUpRatio(aimDir);
+      const spreadRad = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(140, 360, upRatio));
+      const baseYaw = Math.atan2(aimDir.x, aimDir.z);
+      const count = tier >= 2 ? (cfg.meteorCount + (cfg.meteorTier2Bonus || 5)) : cfg.meteorCount;
+
+      for (let k = 0; k < count; k++) {
+        let vel;
+        if (k === 0) {
+          // 1. TOP HER ZAMAN TAM NİŞAN ALINAN YÖNE GİDER (yerçekiminden etkilenir, 0 sapma!)
+          const speed = 52.0 + upRatio * 12.0;
+          vel = aimDir.clone().multiplyScalar(speed);
+          vel.y += 10.0;
+        } else {
+          const frac = count > 2 ? ((k - 1) / (count - 2)) - 0.5 : 0;
+          const jitter = (Math.random() - 0.5) * (spreadRad / count) * 0.85;
+          const yaw = baseYaw + frac * spreadRad + jitter;
+          // Yatay atışta uzun menzil, yukarı/hover volkan atışında ejderhanın etrafında yoğun dar çember!
+          const horizSpeed = THREE.MathUtils.lerp(22.0 + Math.random() * 24.0, 3.5 + Math.random() * 10.5, upRatio);
+          const upSpeed = 18.0 + (k % 6) * 2.0 + Math.random() * 6.0 + upRatio * 18.0;
+          vel = new THREE.Vector3(Math.sin(yaw) * horizSpeed, upSpeed, Math.cos(yaw) * horizSpeed);
+        }
+        spawnSingleMeteor(spawnPos, vel, k === 0 ? 1.12 : 0.96);
+      }
+
+      state.isChargingMeteor = false;
+      state.meteorChargeTime = 0;
+      state.meteorTier = 0;
+      state.meteorCooldown = cfg.meteorCooldown;
+      visualState.spitAnimTimer = 0.36;
+      playMeteorVolleyLaunch();
+    }
+
+    function fireVolcanoMeteor(shotIdx) {
+      const spawnPos = getMouthWorldPosition(new THREE.Vector3());
+      const aimDir = getDragonAimDirection(new THREE.Vector3());
+      const upRatio = getMeteorUpRatio(aimDir);
+      let vel;
+
+      if (shotIdx === 0) {
+        // 3. Aşama İLK TOP: Her zaman tam nişan alınan yöne gider (0 geri tepme!)
+        const speed = THREE.MathUtils.lerp(54.0, 38.0, upRatio);
+        vel = aimDir.clone().multiplyScalar(speed);
+        vel.y += 10.0 + upRatio * 6.0;
+      } else if (upRatio > 0.45) {
+        // Hover / yukarı bakışta VOLKAN MODU: gökyüzüne yüksek fışkırıp ejderhanın etrafındaki yoğun çembere yağar!
+        const recoilFrac = Math.min(1.0, shotIdx / 8.0);
+        const ang = Math.random() * Math.PI * 2;
+        const horizSpd = (2.5 + Math.random() * 11.5) * (0.4 + 0.6 * recoilFrac);
+        const upSpd = 32.0 + Math.random() * 14.0;
+        vel = new THREE.Vector3(Math.cos(ang) * horizSpd, upSpd, Math.sin(ang) * horizSpd);
+      } else {
+        // Yatay uçuşta BOMBARDIMAN MODU: silah geri tepmesi (recoil) gibi kademeli artan dağılma!
+        const recoilFrac = Math.min(1.0, shotIdx / 8.0);
+        const recoilRad = THREE.MathUtils.degToRad(26 * recoilFrac);
+        const randAng = Math.random() * Math.PI * 2;
+        const spreadAmp = Math.sin(recoilRad) * (0.45 + Math.random() * 0.65);
+
+        const dir = aimDir.clone();
+        dir.x += Math.cos(randAng) * spreadAmp;
+        dir.z += Math.sin(randAng) * spreadAmp;
+        dir.y += (Math.random() - 0.35) * spreadAmp * 0.5;
+        dir.normalize();
+
+        const speed = 44.0 + Math.random() * 18.0;
+        vel = dir.multiplyScalar(speed);
+        vel.y += 12.0;
+      }
+
+      spawnSingleMeteor(spawnPos, vel, 1.05);
+      visualState.spitAnimTimer = 0.18;
+      if (shotIdx % 2 === 0) playMeteorVolleyLaunch();
+    }
+
+    function triggerFireRing() {
+      const cfg = COMBAT_CONFIG.dragons.fire;
+      const origin = dragonRoot.position.clone();
+      const groundH = mapManager.getLandingSupportHeight(origin.x, origin.y + 2.0, origin.z);
+      const ringPos = new THREE.Vector3(origin.x, Math.max(0.15, groundH), origin.z);
+
+      visualState.wingFoldAmount = 0.0;
+      visualState.neckTuckAmount = 0.0;
+      visualState.tailCurlAmount = 0.0;
+      visualState.wingBurstBounce = 1.0;
+
+      activeFireRing.active = true;
+      activeFireRing.pos.copy(ringPos);
+      activeFireRing.radius = cfg.fireRingRadius;
+      activeFireRing.age = 0;
+      activeFireRing.maxLife = cfg.fireRingDuration;
+      activeFireRing.emberTimer = 0;
+
+      fireRingGroup.position.copy(ringPos);
+      fireRingGroup.scale.set(1, 1, 1);
+      fireRingGroup.visible = true;
+      ringLight.intensity = 60;
+
+      // İlk patlama (itme yok — düşmanlar çemberin içinde kalıp yanmaya devam eder!)
+      if (queryEntitiesInRadius && dealEntityDamage) {
+        const hits = queryEntitiesInRadius(ringPos, cfg.fireRingRadius);
+        hits.forEach(({ target, dist }) => {
+          if (!target.entity || !target.entity.alive) return;
+          const falloff = Math.max(0.6, 1.0 - (dist / (cfg.fireRingRadius + target.radius)) * 0.4);
+          dealEntityDamage(target, {
+            amount: cfg.fireRingBurstDamage * falloff,
+            element: 'fire',
+            tag: 'ATEŞ ÇEMBERİ!'
+          });
+          if (target.entity.alive) {
+            target.entity.addBurnMeter(cfg.fireRingBurstBurnFill * falloff);
+          }
+        });
+      }
+
+      spawnSurfaceParticles(ringPos.clone().add(new THREE.Vector3(0, 1.5, 0)), 28, 0xff6b00, 2.0, 14.0);
+      emitWorldImpact({
+        pos: { x: ringPos.x, y: ringPos.y, z: ringPos.z },
+        radius: cfg.fireRingRadius * 0.55,
+        element: 'fire',
+        intensity: 1.6,
+        kind: 'nova',
+        hitType: 'terrain',
+        onFlatSurface: true
+      });
+
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
+      state.ringCooldown = cfg.fireRingCooldown;
+      playFireRingRoar();
     }
 
     function stopFireAudio() {
@@ -255,6 +952,11 @@ export const fireDragonDef = {
       state.isCharging = false;
       state.chargeTime = 0;
       state.isBreathing = false;
+      state.isChargingMeteor = false;
+      state.meteorChargeTime = 0;
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
+      state.rejectMsgTimer = 0;
       flameMarkTracker.active = false;
     }
 
@@ -262,6 +964,14 @@ export const fireDragonDef = {
       state.isCharging = false;
       state.chargeTime = 0;
       state.isBreathing = false;
+      state.isChargingMeteor = false;
+      state.meteorChargeTime = 0;
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
+      state.rejectMsgTimer = 0;
+      visualState.wingFoldAmount = 0;
+      visualState.neckTuckAmount = 0;
+      visualState.tailCurlAmount = 0;
       flameMarkTracker.active = false;
       flameBreathLight.intensity = 0;
       stopFireAudio();
@@ -271,6 +981,10 @@ export const fireDragonDef = {
       state.isCharging = false;
       state.chargeTime = 0;
       state.isBreathing = false;
+      state.isChargingMeteor = false;
+      state.meteorChargeTime = 0;
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
       flameMarkTracker.active = false;
       stopFireAudio();
     }
@@ -281,14 +995,49 @@ export const fireDragonDef = {
           state.isCharging = true;
           state.chargeTime = 0;
         }
-      } else {
+      } else if (activeAbility === 2) {
         state.isBreathing = true;
+      } else if (activeAbility === 3) {
+        if (state.meteorCooldown <= 0 && !state.isChargingMeteor && !state.volcanoActive) {
+          state.isChargingMeteor = true;
+          state.meteorChargeTime = 0;
+          state.meteorTier = 0;
+        }
+      } else if (activeAbility === 4) {
+        if (state.ringCooldown > 0 || state.isChargingRing) return;
+        // YALNIZCA HOVER MODUNDA KULLANILABİLİR!
+        if (!flight.hoverMode || flight.isGrounded) {
+          state.rejectMsgTimer = 1.0;
+          playFireReject();
+          return;
+        }
+        state.isChargingRing = true;
+        state.ringChargeTime = 0;
+        state.fireArrowHoldTimer = 0;
       }
     }
 
     function onFireRelease(activeAbility) {
+      const cfg = COMBAT_CONFIG.dragons.fire;
       if (activeAbility === 1 && state.isCharging) {
         launchChargedFireball();
+      } else if (activeAbility === 3 && state.isChargingMeteor) {
+        const tier = state.meteorTier;
+        state.isChargingMeteor = false;
+        state.meteorChargeTime = 0;
+        state.meteorTier = 0;
+        if (tier >= 3) {
+          // AŞAMA 3: 6 sn boyunca 0.24 sn arayla Volkan Püskürmesi başlar! (Bitince bekleme süresine girer)
+          state.volcanoActive = true;
+          state.volcanoRemaining = cfg.meteorVolcanoDuration || 6.0;
+          state.volcanoShotTimer = 0.0;
+          state.volcanoShotIdx = 0;
+        } else if (tier >= 1) {
+          launchMeteorVolley(tier);
+        }
+      } else if (activeAbility === 4 && state.isChargingRing) {
+        const ratio = THREE.MathUtils.clamp(state.ringChargeTime / (cfg.fireArrowChargeTime || 2.6), 0, 1);
+        launchFireArrow(ratio);
       }
       state.isBreathing = false;
       flameMarkTracker.active = false;
@@ -298,6 +1047,10 @@ export const fireDragonDef = {
       state.isCharging = false;
       state.chargeTime = 0;
       state.isBreathing = false;
+      state.isChargingMeteor = false;
+      state.meteorChargeTime = 0;
+      state.isChargingRing = false;
+      state.ringChargeTime = 0;
       flameMarkTracker.active = false;
       stopFireAudio();
     }
@@ -310,6 +1063,12 @@ export const fireDragonDef = {
       getMouthWorldPosition(tmpMouthPos);
       getDragonAimDirection(tmpAimDir);
 
+      const fireCfg = COMBAT_CONFIG.dragons.fire;
+      if (state.meteorCooldown > 0) state.meteorCooldown = Math.max(0, state.meteorCooldown - dt);
+      if (state.ringCooldown > 0) state.ringCooldown = Math.max(0, state.ringCooldown - dt);
+      if (state.rejectMsgTimer > 0) state.rejectMsgTimer = Math.max(0, state.rejectMsgTimer - dt);
+      if (meteorAudioTimer > 0) meteorAudioTimer = Math.max(0, meteorAudioTimer - dt);
+
       if (state.fireballCooldown > 0) {
         state.fireballCooldown = Math.max(0, state.fireballCooldown - dt);
         if (state.fireballCooldown === 0 && keys.KeyF && activeAbility === 1 && !state.isCharging) {
@@ -321,13 +1080,21 @@ export const fireDragonDef = {
       let showChargeBar = false;
       let chargeRatio = 0;
       let isMaxed = false;
+      let chargeLabel = '';
+      let chargeValueText = '';
+      let thresholdMark = null;
 
-      // 1) Şarj fazı
+      // 1) Şarj fazı (Yetenek 1: Lav Topu | Yetenek 3: Meteor Yağmuru | Yetenek 4: Ateş Çemberi)
+      const anyCharging = state.isCharging || state.isChargingMeteor || state.isChargingRing;
       if (state.isCharging) {
         state.chargeTime = Math.min(state.maxChargeTime, state.chargeTime + dt);
         chargeRatio = state.chargeTime / state.maxChargeTime;
         isMaxed = chargeRatio >= 0.995;
         showChargeBar = true;
+        thresholdMark = 0.5;
+        const currentMult = THREE.MathUtils.lerp(fireCfg.fireballScaleMin, fireCfg.fireballScaleMax, chargeRatio);
+        chargeLabel = isMaxed ? 'MAKS GÜÇ (3.0x)' : (currentMult >= 2.0 ? 'BÜYÜK LAV TOPU' : 'LAV ŞARJI');
+        chargeValueText = `${currentMult.toFixed(1)}x`;
 
         mouthChargeCore.visible = true;
         const coreScale = (0.42 + chargeRatio * 1.65) * (1.0 + Math.sin(elapsed * 26) * 0.09);
@@ -345,15 +1112,249 @@ export const fireDragonDef = {
             spawnInwardSpark(tmpMouthPos, 0xffc44d, 3.0, 2.5 + chargeRatio * 2.2);
           }
         }
+      } else if (state.isChargingMeteor) {
+        const [t1, t2, t3] = fireCfg.meteorTierTimes || [1.0, 2.1, 3.3];
+        state.meteorChargeTime = Math.min(t3, state.meteorChargeTime + dt);
+        chargeRatio = state.meteorChargeTime / t3;
+        const prevMeteorTier = state.meteorTier;
+        if (state.meteorChargeTime >= t3 - 0.01) state.meteorTier = 3;
+        else if (state.meteorChargeTime >= t2) state.meteorTier = 2;
+        else if (state.meteorChargeTime >= t1) state.meteorTier = 1;
+        else state.meteorTier = 0;
 
+        if (state.meteorTier > prevMeteorTier) {
+          playChargeMilestoneCue('fire', state.meteorTier, state.meteorTier === 3);
+        }
+
+        isMaxed = state.meteorTier === 3;
+        showChargeBar = true;
+        thresholdMark = t1 / t3;
+        chargeLabel =
+          state.meteorTier === 3
+            ? 'AŞAMA 3 — VOLKAN PÜSKÜRMESİ (BIRAK!)'
+            : state.meteorTier === 2
+            ? 'AŞAMA 2 — 11 METEOR'
+            : state.meteorTier === 1
+            ? 'AŞAMA 1 — 6 METEOR'
+            : 'ALEV KÜRESİ BÜYÜYOR';
+        chargeValueText = state.meteorTier > 0 ? `Aşama ${state.meteorTier}/3` : `${Math.round(chargeRatio * 100)}%`;
+
+        // Ağızdan ısı ve ışık yayan büyüyen ateş küresi (etraftan çekmiyor, ağızdan dışa yayıyor!)
+        mouthChargeCore.visible = true;
+        mouthChargeCore.scale.setScalar((0.45 + chargeRatio * 1.95) * (1.0 + Math.sin(elapsed * 28) * 0.1));
+        mouthLight.intensity = 18 + chargeRatio * 48;
+        visualState.bodyGlowIntensity = 0.35 + chargeRatio * 0.95;
+        visualState.jawOpenTarget = 0.35 + chargeRatio * 0.38;
+      } else if (state.volcanoActive) {
+        // 3. AŞAMA VOLKAN PÜSKÜRMESİ: 6 sn boyunca 0.3 sn arayla tek tek meteor fışkırtır!
+        state.volcanoRemaining -= dt;
+        state.volcanoShotTimer -= dt;
+        if (state.volcanoShotTimer <= 0) {
+          state.volcanoShotTimer = fireCfg.meteorVolcanoInterval || 0.30;
+          fireVolcanoMeteor(state.volcanoShotIdx);
+          state.volcanoShotIdx++;
+        }
+        showChargeBar = true;
+        chargeRatio = THREE.MathUtils.clamp(state.volcanoRemaining / (fireCfg.meteorVolcanoDuration || 6.0), 0, 1);
+        isMaxed = true;
+        chargeLabel = 'VOLKAN PÜSKÜRMESİ!';
+        chargeValueText = `${Math.max(0, state.volcanoRemaining).toFixed(1)}s`;
+        mouthChargeCore.visible = true;
+        mouthChargeCore.scale.setScalar(1.35 + Math.sin(elapsed * 32) * 0.25);
+        mouthLight.intensity = 42;
+        visualState.jawOpenTarget = 0.62;
+
+        if (state.volcanoRemaining <= 0) {
+          state.volcanoActive = false;
+          state.volcanoRemaining = 0;
+          state.meteorCooldown = fireCfg.meteorCooldown;
+        }
+
+        state.sparkTimer += dt;
+        if (state.sparkTimer > 0.03) {
+          state.sparkTimer = 0;
+          spawnInwardSpark(tmpMouthPos, 0xff6b00, 3.5, 3.2);
+        }
+      } else if (state.isChargingRing) {
+        // YALNIZCA HOVER MODUNDA: Hover'dan çıkılırsa şarj iptal edilir!
+        if (!flight.hoverMode || flight.isGrounded) {
+          state.isChargingRing = false;
+          state.ringChargeTime = 0;
+          state.fireArrowHoldTimer = 0;
+          heldFireArrow.grp.visible = false;
+          hideBowChargeEffects();
+          visualState.fireBowPull = 0.0;
+        } else {
+          // YETENEK 4: ALEV OKU (Mat/sönükten canlı sarı-turuncu-kırmızıya geçiş; fullenince sivri uçta kontrollü blur + 5 sn zaman aşımı!)
+          const maxT = fireCfg.fireArrowChargeTime || 2.5;
+          state.ringChargeTime = Math.min(maxT, state.ringChargeTime + dt);
+          chargeRatio = THREE.MathUtils.clamp(state.ringChargeTime / maxT, 0, 1);
+          isMaxed = chargeRatio >= 0.99;
+          showChargeBar = true;
+
+          // Ok çekildikten (fullendikten) sonra 5 sn içinde atılmazsa hasarsız görsel patlama yaşanır!
+          if (isMaxed) {
+            state.fireArrowHoldTimer += dt;
+            const rem = Math.max(0, 5.0 - state.fireArrowHoldTimer);
+            chargeLabel = `ALEV OKU DOLU — AT! (${rem.toFixed(1)}s)`;
+            chargeValueText = `${rem.toFixed(1)}s`;
+            if (state.fireArrowHoldTimer >= 5.0) {
+              triggerFireArrowTimeoutBurst();
+            }
+          } else {
+            chargeLabel = 'ALEV OKU GERİLİYOR';
+            chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+          }
+
+          if (state.isChargingRing) {
+            visualState.fireBowPull = THREE.MathUtils.lerp(visualState.fireBowPull || 0, 0.4 + chargeRatio * 0.6, dt * 10);
+            visualState.bodyGlowIntensity = 0.15 + chargeRatio * 0.55;
+            mouthLight.intensity = 4 + chargeRatio * 12;
+
+            if (dragonSys.getBowHandWorldPositions) {
+              dragonSys.getBowHandWorldPositions(tmpBowFrontHand, tmpBowDrawHand);
+            } else {
+              tmpBowFrontHand.copy(tmpMouthPos).addScaledVector(tmpAimDir, 2.0);
+              tmpBowDrawHand.copy(tmpMouthPos);
+            }
+            // OK TAM İKİ ELİN ARASINA GERİLİR:
+            // Kuyruk (lokal z = -3.45) TAM kırık/çeken elin (tmpBowDrawHand) içinde,
+            // Alev başı tabanı (lokal z = +1.65) TAM açık/ileri elin (tmpBowFrontHand) içinde,
+            // Sivri alev başı (+5.25) açık elden hedefe doğru uzanır!
+            const handVec = tmpBowFrontHand.clone().sub(tmpBowDrawHand);
+            const handSpan = Math.max(2.2, handVec.length());
+            const handDir = handVec.normalize();
+            const lenSc = handSpan / 5.10;
+            const radSc = 0.26 + chargeRatio * 1.12;
+            const arrowOrigin = tmpBowDrawHand.clone().addScaledVector(handDir, 3.45 * lenSc);
+
+            heldFireArrow.grp.visible = true;
+            heldFireArrow.grp.position.copy(arrowOrigin);
+            heldFireArrow.grp.lookAt(
+              arrowOrigin.x + handDir.x * 20,
+              arrowOrigin.y + handDir.y * 20,
+              arrowOrigin.z + handDir.z * 20
+            );
+            heldFireArrow.grp.scale.set(radSc, radSc, lenSc);
+            heldFireArrow.uniforms.uTime.value = elapsed;
+            heldFireArrow.uniforms.uCharge.value = chargeRatio;
+
+            // Yalnızca fullendiğinde sivri uca gözle rahat bakılabilen dengeli blur kaplaması gelir!
+            heldFireArrow.tipGlowMesh.visible = isMaxed;
+            if (isMaxed) {
+              heldFireArrow.tipGlowMat.opacity = 0.46 + Math.sin(elapsed * 14.0) * 0.08;
+            }
+
+            // 1) Etraftan Oka Doğru Spiral Şeklinde Çekilen Alev Çizgileri!
+            const activeSpirals = Math.min(ARROW_SPIRAL_POOL, Math.floor(6 + chargeRatio * (ARROW_SPIRAL_POOL - 6)));
+            for (let s = 0; s < ARROW_SPIRAL_POOL; s++) {
+              const st = spiralStreaks[s];
+              if (s >= activeSpirals) {
+                st.mesh.visible = false;
+                continue;
+              }
+              st.mesh.visible = true;
+              st.phase = (st.phase + dt * st.speed * (0.85 + chargeRatio * 0.9)) % 1.0;
+              const inward = 1.0 - st.phase; // 1 = dışarıda (12m), 0 = okun içinde!
+              const rad = 0.35 + inward * (8.5 + chargeRatio * 5.0);
+              const ang = st.angleOffset + st.phase * Math.PI * 3.8 + elapsed * 2.2;
+              const px = arrowOrigin.x + Math.cos(ang) * rad;
+              const py = arrowOrigin.y + st.elevOffset * inward + Math.sin(ang * 0.7) * inward * 2.0;
+              const pz = arrowOrigin.z + Math.sin(ang) * rad;
+              st.mesh.position.set(px, py, pz);
+              // Çizgi teğetsel olarak oka doğru dönerek uzanır
+              const nextIn = Math.max(0, inward - 0.08);
+              const nextAng = ang + 0.32;
+              const nextRad = 0.35 + nextIn * (8.5 + chargeRatio * 5.0);
+              st.mesh.lookAt(
+                arrowOrigin.x + Math.cos(nextAng) * nextRad,
+                arrowOrigin.y + st.elevOffset * nextIn,
+                arrowOrigin.z + Math.sin(nextAng) * nextRad
+              );
+              const sEnv = Math.sin(st.phase * Math.PI);
+              st.mesh.scale.set(0.6 + chargeRatio * 0.7, 0.6 + chargeRatio * 0.7, 0.7 + inward * 1.1);
+              st.mat.opacity = sEnv * (0.45 + chargeRatio * 0.45);
+            }
+
+            // 2) %50 Geçilince Ejderhanın Etrafında Dönen & Yükselen Alev Efektleri!
+            if (chargeRatio >= 0.5) {
+              const over50 = THREE.MathUtils.clamp((chargeRatio - 0.5) / 0.5, 0, 1);
+              bowAuraGrp.visible = true;
+              bowAuraGrp.position.copy(dragonRoot.position);
+              for (let r = 0; r < bowAuraRings.length; r++) {
+                const ar = bowAuraRings[r];
+                ar.phase = (ar.phase + dt * (0.95 + over50 * 0.75)) % 1.0;
+                const rr = 3.2 + Math.sin(ar.phase * Math.PI) * (3.2 + over50 * 2.4);
+                ar.mesh.position.y = -2.8 + ar.phase * 7.2;
+                ar.mesh.scale.set(rr, 1.0, rr);
+                ar.mesh.rotation.y = elapsed * (4.0 + r * 2.0) * (r % 2 === 0 ? 1 : -1);
+                ar.mat.opacity = Math.sin(ar.phase * Math.PI) * (0.38 + over50 * 0.48);
+              }
+              // Ejderhanın etrafında yukarı yükselen alev kümeleri
+              if (Math.random() < dt * (18 + over50 * 28)) {
+                const aAng = Math.random() * Math.PI * 2;
+                const aRad = 2.6 + Math.random() * (3.5 + over50 * 2.8);
+                const fPos = new THREE.Vector3(
+                  dragonRoot.position.x + Math.cos(aAng) * aRad,
+                  dragonRoot.position.y - 2.2 + Math.random() * 2.0,
+                  dragonRoot.position.z + Math.sin(aAng) * aRad
+                );
+                spawnArrowFlameTrail(
+                  fPos,
+                  new THREE.Vector3(-Math.sin(aAng) * 5.0, 9.0 + Math.random() * 7.0, Math.cos(aAng) * 5.0),
+                  0.65 + over50 * 0.5,
+                  1.9 + over50 * 1.1,
+                  0.52
+                );
+              }
+            } else {
+              bowAuraGrp.visible = false;
+            }
+
+            state.sparkTimer += dt;
+            if (state.sparkTimer > Math.max(0.024, 0.06 - chargeRatio * 0.036)) {
+              state.sparkTimer = 0;
+              spawnSurfaceParticles(
+                tmpBowFrontHand.clone().addScaledVector(tmpAimDir, 1.0),
+                1 + Math.floor(chargeRatio * 2),
+                chargeRatio > 0.7 ? 0xfacc15 : 0xf97316,
+                0.5 + chargeRatio * 0.6,
+                7.0 + chargeRatio * 9.0
+              );
+            }
+          }
+        }
+      } else if (state.rejectMsgTimer > 0) {
+        heldFireArrow.grp.visible = false;
+        hideBowChargeEffects();
+        visualState.fireBowPull = THREE.MathUtils.lerp(visualState.fireBowPull || 0, 0.0, dt * 10);
+        showChargeBar = true;
+        chargeRatio = 0;
+        chargeLabel = 'YALNIZCA HOVER MODUNDA!';
+        chargeValueText = 'HOVER';
+      } else {
+        heldFireArrow.grp.visible = false;
+        hideBowChargeEffects();
+        visualState.fireBowPull = THREE.MathUtils.lerp(visualState.fireBowPull || 0, 0.0, dt * 10);
+      }
+
+      if (!state.isChargingRing) {
+        visualState.wingFoldAmount = THREE.MathUtils.lerp(visualState.wingFoldAmount, 0.0, dt * 7);
+        visualState.neckTuckAmount = THREE.MathUtils.lerp(visualState.neckTuckAmount, 0.0, dt * 7);
+        visualState.tailCurlAmount = THREE.MathUtils.lerp(visualState.tailCurlAmount, 0.0, dt * 7);
+      }
+
+      if (anyCharging && (state.isCharging || state.isChargingMeteor || state.isChargingRing)) {
         if (audio.started && !audio.muted && audio.ctx) {
           const t = audio.ctx.currentTime;
-          audio.chargeOsc1.frequency.setTargetAtTime(68 + chargeRatio * 58, t, 0.05);
-          audio.chargeOsc2.frequency.setTargetAtTime(136 + chargeRatio * 116, t, 0.05);
-          audio.chargeHumFilter.frequency.setTargetAtTime(260 + chargeRatio * 520, t, 0.05);
-          audio.chargeHumGain.gain.setTargetAtTime(0.03 + chargeRatio * 0.055, t, 0.06);
-          audio.chargeBellowFilter.frequency.setTargetAtTime(200 + chargeRatio * 340, t, 0.05);
-          audio.chargeBellowGain.gain.setTargetAtTime(0.025 + chargeRatio * 0.045, t, 0.06);
+          // Bar görünmediği için doluluk seviyesi tırmanan ateş uğultusuyla kulaktan net takip edilir!
+          const tensionPulse = isMaxed ? Math.sin(elapsed * 26.0) * 14.0 : 0.0;
+          audio.chargeOsc1.frequency.setTargetAtTime(64 + chargeRatio * 116 + tensionPulse, t, 0.045);
+          audio.chargeOsc2.frequency.setTargetAtTime(128 + chargeRatio * 232 + tensionPulse * 1.5, t, 0.045);
+          audio.chargeHumFilter.frequency.setTargetAtTime(240 + chargeRatio * 920, t, 0.045);
+          audio.chargeHumGain.gain.setTargetAtTime(0.045 + chargeRatio * 0.072, t, 0.05);
+          audio.chargeBellowFilter.frequency.setTargetAtTime(220 + chargeRatio * 560, t, 0.045);
+          audio.chargeBellowGain.gain.setTargetAtTime(0.032 + chargeRatio * 0.062, t, 0.05);
         }
       } else {
         if (audio.started && audio.ctx) {
@@ -414,7 +1415,7 @@ export const fireDragonDef = {
         if (audio.started && audio.ctx && audio.flameGain) {
           audio.flameGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
         }
-        if (!state.isCharging) {
+        if (!state.isCharging && !state.isChargingMeteor && !state.isChargingRing) {
           mouthChargeCore.visible = false;
           mouthLight.intensity = THREE.MathUtils.lerp(mouthLight.intensity, 0, dt * 12);
           visualState.bodyGlowIntensity = 0.0;
@@ -547,33 +1548,361 @@ export const fireDragonDef = {
         if (flameInst.instanceColor) flameInst.instanceColor.needsUpdate = true;
       }
 
-      // 5) Patlama Efektleri
+      // 5) Patlama Efektleri & Havuzlu Işık Sönümleme
+      for (let i = 0; i < EXPLOSION_LIGHT_POOL; i++) {
+        const el = explosionLights[i];
+        if (el.life <= 0) continue;
+        el.life = Math.max(0, el.life - dt * 2.2);
+        el.light.intensity = el.life * el.peak;
+      }
+
       for (let i = explosions.length - 1; i >= 0; i--) {
         const ex = explosions[i];
         ex.life -= dt * 2.1;
         if (ex.life <= 0) {
-          scene.remove(ex.coreMesh, ex.ringMesh, ex.light);
+          scene.remove(ex.coreMesh, ex.ringMesh);
+          ex.coreMat.dispose();
+          ex.ringMat.dispose();
           explosions.splice(i, 1);
         } else {
           const g = 1.0 + (1.0 - ex.life) * 3.4;
-          ex.coreMesh.scale.setScalar(g);
+          ex.coreMesh.scale.setScalar(2.0 * ex.scale * g);
           ex.coreMat.opacity = ex.life * 0.95;
-          ex.ringMesh.scale.set(g * 1.4, g * 1.4, 1);
+          const rg = 2.4 * ex.scale * g * 1.25;
+          ex.ringMesh.scale.set(rg, 1, rg);
           ex.ringMat.opacity = ex.life * 0.85;
-          ex.light.intensity = ex.life * (ex.lightPeak || 45 * ex.scale);
         }
       }
 
-      const fireCfg = COMBAT_CONFIG.dragons.fire;
-      const currentMult = THREE.MathUtils.lerp(fireCfg.fireballScaleMin, fireCfg.fireballScaleMax, chargeRatio);
+      // 6) Meteor Yağmuru Balistiği + Düz Zeminde Lav Havuzu (FPS Düşüş/Uzaklık Korumalı)
+      for (let i = meteors.length - 1; i >= 0; i--) {
+        const m = meteors[i];
+        m.age += dt;
+        m.trailTimer += dt;
+        let hitTriggered = false;
+        const subSteps = 3;
+        const sDt = dt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          m.vel.y -= 30.0 * sDt;
+          m.pos.addScaledVector(m.vel, sDt);
+          const directTarget = queryEntityHitSphere ? queryEntityHitSphere(m.pos.x, m.pos.y, m.pos.z, 1.4) : null;
+          const hit = directTarget
+            ? { hit: true, y: m.pos.y, type: 'target' }
+            : mapManager.checkAttackSurfaceHit(m.pos.x, m.pos.y, m.pos.z, 1.15);
+          if (hit.hit) {
+            const impactPos = new THREE.Vector3(m.pos.x, hit.y, m.pos.z);
+            const dropHeight = m.launchY - hit.y;
+            const distToPlayer = impactPos.distanceTo(dragonRoot.position);
+            spawnFireballExplosion(impactPos, 1.1, hit.type, true);
+            if (distToPlayer < 220 && meteorAudioTimer <= 0) {
+              playFireballExplosion(0.9);
+              meteorAudioTimer = 0.09;
+            }
+
+            if (queryEntitiesInRadius && dealEntityDamage) {
+              const hits = queryEntitiesInRadius(impactPos, fireCfg.meteorBlastRadius);
+              hits.forEach(({ target, dist }) => {
+                if (!target.entity || !target.entity.alive) return;
+                const falloff = target === directTarget ? 1.0 : Math.max(0.5, 1.0 - dist / (fireCfg.meteorBlastRadius + target.radius));
+                dealEntityDamage(target, {
+                  amount: fireCfg.meteorDirectDamage * falloff,
+                  element: 'fire',
+                  tag: 'METEOR!'
+                });
+                if (target.entity.alive) {
+                  target.entity.addBurnMeter(fireCfg.meteorDirectBurnFill * falloff);
+                }
+              });
+            }
+
+            // Yalnızca belirli düşüş/mesafe içindeyse ve düz bir yüzeye düştüyse 10 sn lav havuzu bırak!
+            if (
+              hit.type !== 'water' &&
+              hit.type !== 'target' &&
+              dropHeight <= fireCfg.lavaMaxDropHeight &&
+              distToPlayer <= fireCfg.lavaMaxPlayerDist &&
+              isFlatEnoughForLava(impactPos.x, impactPos.y, impactPos.z)
+            ) {
+              spawnLavaPool(impactPos, fireCfg.lavaPoolRadius);
+            }
+            hitTriggered = true;
+            break;
+          }
+        }
+        if (hitTriggered || m.age > 14.0) {
+          scene.remove(m.group);
+          meteors.splice(i, 1);
+          continue;
+        }
+        m.group.position.copy(m.pos);
+        if (m.trailTimer > 0.04) {
+          m.trailTimer = 0;
+          spawnSurfaceParticles(m.pos, 1, 0xff5a00, 0.45);
+        }
+      }
+
+      // 7) Aktif Lav Havuzları (10 sn ömür + azaltılmış yanma hasarı & Yanma Barı)
+      lavaTickTimer += dt;
+      const doLavaDamage = lavaTickTimer >= 0.4;
+      const lavaStep = doLavaDamage ? lavaTickTimer : 0;
+      if (doLavaDamage) lavaTickTimer = 0;
+
+      for (let i = 0; i < MAX_LAVA_POOLS; i++) {
+        const pool = lavaPools[i];
+        if (!pool.active) continue;
+        pool.age += dt;
+        if (pool.age >= pool.maxLife) {
+          pool.active = false;
+          pool.grp.visible = false;
+          continue;
+        }
+        const fade = THREE.MathUtils.clamp((pool.maxLife - pool.age) / 1.8, 0, 1);
+        const pulse = 0.85 + Math.sin(elapsed * 7.0 + i * 1.9) * 0.15;
+        pool.baseMat.opacity = 0.72 * fade;
+        pool.glowMat.opacity = 0.65 * fade * pulse;
+
+        pool.emberTimer += dt;
+        if (pool.emberTimer > 0.28) {
+          pool.emberTimer = 0;
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.random() * pool.radius * 0.8;
+          spawnSurfaceParticles(
+            new THREE.Vector3(pool.pos.x + Math.cos(a) * r, pool.pos.y + 0.2, pool.pos.z + Math.sin(a) * r),
+            1,
+            0xff8c1a,
+            0.38,
+            -6.0
+          );
+        }
+
+        if (doLavaDamage && queryEntitiesInRadius && dealEntityDamage) {
+          const hits = queryEntitiesInRadius(pool.pos, pool.radius);
+          for (let h = 0; h < hits.length; h++) {
+            const t = hits[h].target;
+            if (!t.entity || !t.entity.alive) continue;
+            if (Math.abs(t.pos.y - pool.pos.y) > t.radius + 5.0) continue;
+            dealEntityDamage(t, {
+              amount: fireCfg.lavaPoolDps * lavaStep,
+              element: 'fire',
+              isDot: true,
+              tag: 'LAV'
+            });
+            if (t.entity.alive) {
+              t.entity.addBurnMeter(fireCfg.lavaPoolBurnFillPerSec * lavaStep);
+            }
+          }
+        }
+      }
+
+      // 8) Aktif Ateş Çemberi (8 sn · düşmana hasar+yanma · Alev Ejderhasına +35 HP/sn iyileşme!)
+      if (activeFireRing.active) {
+        activeFireRing.age += dt;
+        if (activeFireRing.age >= activeFireRing.maxLife) {
+          activeFireRing.active = false;
+          fireRingGroup.visible = false;
+          ringLight.intensity = 0;
+        } else {
+          const tNorm = activeFireRing.age / activeFireRing.maxLife;
+          const openScale = Math.min(1.0, activeFireRing.age / 0.28);
+          const curR = activeFireRing.radius * (1.0 - Math.pow(1.0 - openScale, 3));
+          const fade = THREE.MathUtils.clamp((activeFireRing.maxLife - activeFireRing.age) / 1.2, 0, 1);
+          fireRingGroup.scale.set(curR, 1.0 + Math.sin(elapsed * 8.0) * 0.12, curR);
+          ringWallMat.opacity = 0.56 * fade;
+          ringEdgeMat.opacity = 0.82 * fade;
+          ringFloorMat.opacity = 0.18 * fade;
+          ringLight.intensity = 45 * fade;
+
+          activeFireRing.emberTimer += dt;
+          if (activeFireRing.emberTimer > 0.08) {
+            activeFireRing.emberTimer = 0;
+            const ang = Math.random() * Math.PI * 2;
+            spawnSurfaceParticles(
+              new THREE.Vector3(
+                activeFireRing.pos.x + Math.cos(ang) * curR,
+                activeFireRing.pos.y + 0.5,
+                activeFireRing.pos.z + Math.sin(ang) * curR
+              ),
+              1,
+              0xffb703,
+              0.55,
+              -10.0
+            );
+          }
+
+          ringTickTimer += dt;
+          if (ringTickTimer >= 0.35) {
+            const step = ringTickTimer;
+            ringTickTimer = 0;
+            // Düşmanlara çember içi hasar + Yanma Barı
+            if (queryEntitiesInRadius && dealEntityDamage) {
+              const hits = queryEntitiesInRadius(activeFireRing.pos, activeFireRing.radius);
+              hits.forEach(({ target }) => {
+                if (!target.entity || !target.entity.alive) return;
+                if (Math.abs(target.pos.y - activeFireRing.pos.y) > target.radius + 14.0) return;
+                dealEntityDamage(target, {
+                  amount: fireCfg.fireRingEnemyDps * step,
+                  element: 'fire',
+                  isDot: true
+                });
+                if (target.entity.alive) {
+                  target.entity.addBurnMeter(fireCfg.fireRingEnemyBurnPerSec * step);
+                }
+              });
+            }
+            // Alev Ejderhası çemberin içindeyse canını (HP) yeniler!
+            if (playerEntity && playerEntity.alive) {
+              const dx = dragonRoot.position.x - activeFireRing.pos.x;
+              const dz = dragonRoot.position.z - activeFireRing.pos.z;
+              const dy = Math.abs(dragonRoot.position.y - activeFireRing.pos.y);
+              if (dx * dx + dz * dz <= activeFireRing.radius * activeFireRing.radius && dy <= 16.0) {
+                playerEntity.heal(fireCfg.fireRingSelfHealPerSec * step);
+              }
+            }
+          }
+        }
+      }
+
+      // 6) Uçan Alev Okları (İlk 50m yerçekimsiz düz -> 50m sonrası balistik düşüş -> Çarpana direkt YANMA!)
+      const flatRange = fireCfg.fireArrowFlatRange || 50.0;
+      const arrowGrav = fireCfg.fireArrowGravity || 24.0;
+      for (let i = fireArrows.length - 1; i >= 0; i--) {
+        const fa = fireArrows[i];
+        fa.age += dt;
+        fa.trailTimer += dt;
+
+        // 50 m geçildikten sonra yerçekimi devreye girer!
+        if (fa.traveled >= flatRange) {
+          fa.vel.y -= arrowGrav * dt;
+        }
+
+        let arrowHit = false;
+        const subSteps = 5;
+        const sDt = dt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          const prevX = fa.pos.x, prevY = fa.pos.y, prevZ = fa.pos.z;
+          fa.pos.addScaledVector(fa.vel, sDt);
+          fa.traveled += Math.hypot(fa.pos.x - prevX, fa.pos.y - prevY, fa.pos.z - prevZ);
+
+          const directTarget = queryEntityHitSphere
+            ? queryEntityHitSphere(fa.pos.x, fa.pos.y, fa.pos.z, 1.4 + fa.ratio * 1.2)
+            : null;
+          if (directTarget) {
+            const dmg = THREE.MathUtils.lerp(
+              fireCfg.fireArrowMinDamage || 95,
+              fireCfg.fireArrowMaxDamage || 260,
+              fa.ratio
+            );
+            if (dealEntityDamage && directTarget.entity && directTarget.entity.alive) {
+              dealEntityDamage(directTarget, {
+                amount: dmg,
+                element: 'fire',
+                tag: 'ALEV OKU!'
+              });
+              // Çarptığı kişiye DİREKT Yanma efekti uygular!
+              if (directTarget.entity.alive) {
+                directTarget.entity.addBurnMeter(100);
+              }
+            }
+            spawnFireballExplosion(fa.pos, 1.1 + fa.ratio * 1.2, 'target');
+            playFireballExplosion(1.1 + fa.ratio * 0.8);
+            arrowHit = true;
+            break;
+          }
+
+          const hit = mapManager.checkAttackSurfaceHit(fa.pos.x, fa.pos.y, fa.pos.z, 0.9);
+          if (hit.hit) {
+            const impPos = new THREE.Vector3(fa.pos.x, hit.y, fa.pos.z);
+            spawnFireballExplosion(impPos, 1.2 + fa.ratio * 1.4, hit.type);
+            playFireballExplosion(1.2 + fa.ratio * 0.9);
+            if (queryEntitiesInRadius && dealEntityDamage) {
+              const blastR = (fireCfg.fireArrowBlastRadius || 13.0) * (0.75 + fa.ratio * 0.45);
+              const blastDmg = THREE.MathUtils.lerp(65, 165, fa.ratio);
+              const hits = queryEntitiesInRadius(impPos, blastR);
+              hits.forEach(({ target }) => {
+                if (!target.entity || !target.entity.alive) return;
+                dealEntityDamage(target, { amount: blastDmg, element: 'fire', tag: 'ALEV OKU PATLAMASI' });
+                if (target.entity.alive) target.entity.addBurnMeter(100);
+              });
+            }
+            arrowHit = true;
+            break;
+          }
+        }
+
+        if (arrowHit || fa.age > 6.5) {
+          scene.remove(fa.meshObj.grp);
+          fa.meshObj.flameMat.dispose();
+          if (fa.meshObj.tipGlowMat) fa.meshObj.tipGlowMat.dispose();
+          fireArrows.splice(i, 1);
+          continue;
+        }
+
+        fa.meshObj.uniforms.uTime.value = elapsed;
+        fa.meshObj.grp.position.copy(fa.pos);
+        fa.meshObj.grp.lookAt(fa.pos.x + fa.vel.x, fa.pos.y + fa.vel.y, fa.pos.z + fa.vel.z);
+        // 3) Ok havada giderken arkasında belirgin sarı -> turuncu -> kırmızı alev-yanma izi bırakır!
+        if (fa.trailTimer > 0.01) {
+          fa.trailTimer = 0;
+          const sc = 0.65 + fa.ratio * 0.95;
+          spawnArrowFlameTrail(
+            fa.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6)),
+            new THREE.Vector3((Math.random() - 0.5) * 4.5, 2.2 + Math.random() * 3.5, (Math.random() - 0.5) * 4.5),
+            sc * 0.85,
+            sc * 2.5,
+            0.55 + fa.ratio * 0.25
+          );
+          if (Math.random() < 0.45) {
+            spawnSurfaceParticles(fa.pos, 2, fa.ratio > 0.6 ? 0xfacc15 : 0xf97316, 0.75 + fa.ratio * 0.6, 8.0);
+          }
+        }
+      }
+
+      // Alev Oku Yanma İzi & %50+ Aura Alevleri Güncellemesi (Sarı -> Turuncu -> Kırmızı geçişli!)
+      let arrowTrailDirty = false;
+      for (let i = 0; i < ARROW_TRAIL_POOL; i++) {
+        const p = arrowTrailPool[i];
+        if (!p.active) continue;
+        arrowTrailDirty = true;
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.active = false;
+          arrowTrailDummy.scale.set(0, 0, 0);
+          arrowTrailDummy.updateMatrix();
+          arrowTrailInst.setMatrixAt(i, arrowTrailDummy.matrix);
+        } else {
+          p.pos.addScaledVector(p.vel, dt);
+          p.vel.multiplyScalar(Math.exp(-2.0 * dt));
+          const prog = 1.0 - p.life / p.maxLife;
+          const sc = THREE.MathUtils.lerp(p.startScale, p.endScale, prog) * (1.0 - Math.pow(prog, 2.2));
+          arrowTrailDummy.position.copy(p.pos);
+          arrowTrailDummy.rotation.set(elapsed * 4 + i, elapsed * 3, i);
+          arrowTrailDummy.scale.setScalar(Math.max(0.01, sc));
+          arrowTrailDummy.updateMatrix();
+          arrowTrailInst.setMatrixAt(i, arrowTrailDummy.matrix);
+          // Sarı (yeni) -> Turuncu (orta) -> Koyu Kırmızı (sönerken)
+          if (prog < 0.38) {
+            arrowTrailCol.setHex(0xfacc15).lerp(new THREE.Color(0xf97316), prog / 0.38);
+          } else {
+            arrowTrailCol.setHex(0xf97316).lerp(new THREE.Color(0x991b1b), (prog - 0.38) / 0.62);
+          }
+          arrowTrailInst.setColorAt(i, arrowTrailCol);
+        }
+      }
+      if (arrowTrailDirty) {
+        arrowTrailInst.instanceMatrix.needsUpdate = true;
+        if (arrowTrailInst.instanceColor) arrowTrailInst.instanceColor.needsUpdate = true;
+      }
+
       return {
         showChargeBar,
         isMaxed,
-        chargeLabel: isMaxed ? 'MAKS GÜÇ (3.0x)' : (currentMult >= 2.0 ? 'BÜYÜK LAV TOPU' : 'LAV ŞARJI'),
-        chargeValueText: `${currentMult.toFixed(1)}x`,
+        chargeLabel,
+        chargeValueText,
         chargeRatio,
-        thresholdMark: 0.5,
-        slot1CooldownRatio: state.fireballCooldown / 1.0
+        thresholdMark,
+        slot1CooldownRatio: state.fireballCooldown / 1.5,
+        slot3CooldownRatio: state.meteorCooldown / Math.max(0.1, fireCfg.meteorCooldown),
+        slot4CooldownRatio: state.ringCooldown / Math.max(0.1, fireCfg.fireArrowCooldown || 10.0)
       };
     }
 

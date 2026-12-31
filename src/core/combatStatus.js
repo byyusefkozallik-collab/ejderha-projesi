@@ -48,12 +48,20 @@ registerStatusEffect('burn', {
       });
     }
   },
-  update(s, dt) {
+  update(s, dt, entity) {
     const cfg = COMBAT_CONFIG.dragons.fire;
     if (s.isBurning) {
-      s.burnMeter = Math.max(0, s.burnMeter - cfg.burnDrainPerSec * dt);
-      if (s.burnMeter <= 0) {
-        s.isBurning = false;
+      // Rüzgarla Sönen Yanma: Yerde/yavaşken (< 18 m/sn) sönmez; uçup hızlandıkça (~38 m/sn'de 2 sn'de) söner!
+      const spd = (entity && typeof entity.currentSpeed === 'number') ? entity.currentSpeed : 0.0;
+      const minSpd = cfg.burnQuenchMinSpeed || 18.0;
+      if (spd >= minSpd) {
+        const refSpd = cfg.burnQuenchRefSpeed || 38.0;
+        const speedRatio = Math.max(0.25, (spd - minSpd * 0.5) / Math.max(1.0, refSpd - minSpd * 0.5));
+        const quenchRate = (cfg.burnQuenchBaseRate || 50.0) * speedRatio;
+        s.burnMeter = Math.max(0, s.burnMeter - quenchRate * dt);
+        if (s.burnMeter <= 0) {
+          s.isBurning = false;
+        }
       }
     } else if (s.burnMeter > 0) {
       if (s.burnGraceTimer > 0) {
@@ -65,8 +73,9 @@ registerStatusEffect('burn', {
   },
   onDotTick(s, step, entity) {
     if (s.isBurning && s.burnMeter > 0) {
+      const rate = COMBAT_CONFIG.dragons.fire.burnMaxHpPerSec || 0.025;
       entity.applyDamage({
-        amount: COMBAT_CONFIG.dragons.fire.burnDps * step,
+        amount: entity.maxHp * rate * step,
         element: 'fire',
         tag: 'YANMA',
         isDot: true
@@ -273,77 +282,127 @@ registerStatusEffect('conductive', {
   }
 });
 
-// 4) BUZ — Kademeli Donma (0..5 yük, 3.2sn sonra her 1.5sn'de 1 yük çözülür)
+// 4) BUZ — Yeni Donma Mekaniği (0 -> 100 Bar: ağır manevra/dönüş kısıtlaması + fullenince %10 MaxHP ani hasar + +%15 tüm hasarlar!)
 registerStatusEffect('chill', {
   priority: 75,
   init(s) {
-    s.chillStacks = 0;
+    s.chillMeter = 0.0;
+    s.chillStacks = 0; // Geriye dönük uyumluluk için (0..5)
     s.chillGraceTimer = 0.0;
-    s.chillDecayTimer = 0.0;
+    s.isFrozen = false;
   },
   reset(s) {
+    s.chillMeter = 0.0;
     s.chillStacks = 0;
     s.chillGraceTimer = 0.0;
-    s.chillDecayTimer = 0.0;
+    s.isFrozen = false;
   },
-  apply(s, payload) {
-    const stacks = typeof payload === 'number' ? payload : (payload && payload.stacks) || 1;
-    if (stacks <= 0) return;
+  apply(s, payload, entity) {
     const cfg = COMBAT_CONFIG.dragons.frost;
-    s.chillStacks = Math.min(cfg.chillMaxStacks, s.chillStacks + stacks);
+    let amount = 0;
+    if (typeof payload === 'number') {
+      // Eski 1..5 arası küçük stack çağrıları otomatik %20'şer bar puanına çevrilir; > 5 ise doğrudan bar puanıdır
+      amount = payload <= 5 ? payload * 20 : payload;
+    } else if (payload) {
+      amount = payload.amount !== undefined ? payload.amount : (payload.stacks || 1) * 20;
+    }
+    if (amount <= 0) return;
+
     s.chillGraceTimer = cfg.chillGraceDuration;
-    s.chillDecayTimer = cfg.chillDecayInterval;
+    if (s.isFrozen) {
+      // Donmuş haldeyken barı sonsuza kilitlemeden hafifçe tazele (en fazla %20 oranında)
+      s.chillMeter = Math.min(cfg.chillThreshold, s.chillMeter + amount * 0.2);
+      s.chillStacks = Math.ceil((s.chillMeter / cfg.chillThreshold) * 5);
+      return;
+    }
+
+    s.chillMeter = Math.min(cfg.chillThreshold, s.chillMeter + amount);
+    s.chillStacks = Math.ceil((s.chillMeter / cfg.chillThreshold) * 5);
+
+    if (s.chillMeter >= cfg.chillThreshold) {
+      s.chillMeter = cfg.chillThreshold;
+      s.chillStacks = 5;
+      s.isFrozen = true;
+      // Bar fullendiğinde anında hedefin maksimum canının %10'u kadar ani hasar!
+      const burstDmg = Math.max(1, Math.round(entity.maxHp * (cfg.frozenMaxHpBurstRatio || 0.10)));
+      entity.applyDamage({
+        amount: burstDmg,
+        element: 'frost',
+        tag: 'DONMA PATLAMASI!'
+      });
+    }
   },
   update(s, dt) {
-    if (s.chillStacks > 0) {
+    const cfg = COMBAT_CONFIG.dragons.frost;
+    if (s.isFrozen) {
+      s.chillMeter = Math.max(0, s.chillMeter - (cfg.frozenDrainPerSec || 16.5) * dt);
+      s.chillStacks = Math.ceil((s.chillMeter / cfg.chillThreshold) * 5);
+      if (s.chillMeter <= 0) {
+        s.isFrozen = false;
+        s.chillStacks = 0;
+      }
+    } else if (s.chillMeter > 0) {
       if (s.chillGraceTimer > 0) {
         s.chillGraceTimer = Math.max(0, s.chillGraceTimer - dt);
       } else {
-        s.chillDecayTimer -= dt;
-        if (s.chillDecayTimer <= 0) {
-          s.chillStacks = Math.max(0, s.chillStacks - 1);
-          s.chillDecayTimer = COMBAT_CONFIG.dragons.frost.chillDecayInterval;
-        }
+        s.chillMeter = Math.max(0, s.chillMeter - (cfg.chillMeterDecayPerSec || 15.0) * dt);
+        s.chillStacks = Math.ceil((s.chillMeter / cfg.chillThreshold) * 5);
       }
     }
   },
-  getDamageTakenMult(s, element) {
-    if (element === 'frost' && s.chillStacks >= COMBAT_CONFIG.dragons.frost.shatterMinStacks) {
-      return COMBAT_CONFIG.multipliers.shatterBonusMult;
+  getDamageTakenMult(s) {
+    // Donma etkisi devam ettiği sürece hedef aldığı TÜM hasarları +%15 fazla alır!
+    if (s.isFrozen && s.chillMeter > 0) {
+      return COMBAT_CONFIG.multipliers.frozenAllDamageBonusMult || 1.15;
     }
     return 1.0;
   },
   getMoveSlow(s) {
-    return Math.min(
-      COMBAT_CONFIG.multipliers.maxMoveSlow,
-      s.chillStacks * COMBAT_CONFIG.dragons.frost.chillMoveSlowPerStack
-    );
+    const cfg = COMBAT_CONFIG.dragons.frost;
+    const ratio = s.isFrozen ? 1.0 : THREE.MathUtils.clamp(s.chillMeter / cfg.chillThreshold, 0, 1);
+    return Math.min(COMBAT_CONFIG.multipliers.maxMoveSlow, ratio * (cfg.chillMaxMoveSlow || 0.34));
   },
   getTurnSlow(s) {
-    return Math.min(
-      COMBAT_CONFIG.multipliers.maxTurnSlow,
-      s.chillStacks * COMBAT_CONFIG.dragons.frost.chillTurnSlowPerStack
-    );
+    // Asıl belirgin etki: Ağır manevra ve dönüş kısıtlaması!
+    const cfg = COMBAT_CONFIG.dragons.frost;
+    const ratio = s.isFrozen ? 1.0 : THREE.MathUtils.clamp(s.chillMeter / cfg.chillThreshold, 0, 1);
+    return Math.min(COMBAT_CONFIG.multipliers.maxTurnSlow, ratio * (cfg.chillMaxTurnSlow || 0.68));
   },
-  getBadge(s, entity) {
-    if (s.chillStacks <= 0) return null;
-    const slowPct = Math.round((1.0 - entity.getMoveSpeedMultiplier()) * 100);
-    const isShatter = s.chillStacks >= COMBAT_CONFIG.dragons.frost.shatterMinStacks;
+  getBadge(s) {
+    if (s.isFrozen) {
+      return { icon: '🧊', text: `DONMUŞ +%15 HASAR (%${Math.ceil(s.chillMeter)})`, color: '#e0f2fe' };
+    }
+    if (s.chillMeter >= 5) {
+      const turnPct = Math.round((s.chillMeter / 100) * 68);
+      return { icon: '❄️', text: `Donma %${Math.round(s.chillMeter)} (Manevra -%${turnPct})`, color: '#38bdf8' };
+    }
+    return null;
+  },
+  getMeter(s) {
+    if (s.chillMeter <= 1) return null;
+    const ratio = s.chillMeter / COMBAT_CONFIG.dragons.frost.chillThreshold;
     return {
-      icon: '❄️',
-      text: isShatter ? `KIRILGAN x${s.chillStacks} (-%${slowPct})` : `Donma x${s.chillStacks} (-%${slowPct})`,
-      color: isShatter ? '#bae6fd' : '#38bdf8'
+      id: 'chill',
+      label: s.isFrozen ? 'DONMUŞ (+%15)' : 'DONMA BARI',
+      ratio,
+      color: s.isFrozen
+        ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 50%, #ffffff 100%)'
+        : 'linear-gradient(90deg, #0369a1 0%, #38bdf8 100%)',
+      active: s.isFrozen
     };
   },
-  getVisualGlow(s) {
-    if (s.chillStacks > 0) {
-      return { hex: 0x7dd3fc, intensity: 0.45 + s.chillStacks * 0.14 };
+  getVisualGlow(s, elapsed) {
+    if (s.isFrozen) {
+      return { hex: 0xbae6fd, intensity: 1.05 + Math.sin(elapsed * 12.0) * 0.2 };
+    }
+    if (s.chillMeter >= 15) {
+      return { hex: 0x38bdf8, intensity: 0.35 + (s.chillMeter / 100) * 0.55 };
     }
     return null;
   }
 });
 
-// 5) ZEHİR — Zehir Dumanı Kaplaması (10 sn üzerinde kalır -> Yeşil Alev her yerden patlatabilir!)
+// 5) ZEHİR — Gaz / Dumanlı (1. Yetenek Duman: -%8 hareket hızı + 5 DPS + Yeşil Alev ile patlatılabilir!)
 registerStatusEffect('venomCoated', {
   priority: 65,
   init(s) {
@@ -368,9 +427,22 @@ registerStatusEffect('venomCoated', {
       s.venomDetonateCooldown = Math.max(0, s.venomDetonateCooldown - dt);
     }
   },
+  onDotTick(s, step, entity) {
+    if (s.venomCoatedTimer > 0) {
+      entity.applyDamage({
+        amount: (COMBAT_CONFIG.dragons.venom.venomCoatedDps || 5) * step,
+        element: 'venom',
+        tag: 'GAZ',
+        isDot: true
+      });
+    }
+  },
+  getMoveSlow(s) {
+    return s.venomCoatedTimer > 0 ? (COMBAT_CONFIG.dragons.venom.venomCoatedSlow || 0.08) : 0.0;
+  },
   getBadge(s) {
     if (s.venomCoatedTimer > 0) {
-      return { icon: '☁️', text: `Dumanlı ${s.venomCoatedTimer.toFixed(1)}s`, color: '#4ade80' };
+      return { icon: '☁️', text: `Dumanlı ${s.venomCoatedTimer.toFixed(1)}s (-%8)`, color: '#4ade80' };
     }
     return null;
   },
@@ -382,7 +454,7 @@ registerStatusEffect('venomCoated', {
   }
 });
 
-// 6) ZEHİR — Zehir Yükü (0..6 DoT + Patlama Çarpanı)
+// 6) ZEHİR — Zehir (Yalnızca 4. Yetenek Bulaşıcı Sıvı: 6 sn boyunca saniyede %1.5 MaxHP!)
 registerStatusEffect('poison', {
   priority: 55,
   init(s) {
@@ -393,12 +465,10 @@ registerStatusEffect('poison', {
     s.poisonStacks = 0;
     s.poisonTimer = 0.0;
   },
-  apply(s, payload) {
-    const stacks = typeof payload === 'number' ? payload : (payload && payload.stacks) || 1;
-    if (stacks <= 0) return;
+  apply(s) {
     const cfg = COMBAT_CONFIG.dragons.venom;
-    s.poisonStacks = Math.min(cfg.poisonMaxStacks, s.poisonStacks + stacks);
-    s.poisonTimer = cfg.poisonDuration;
+    s.poisonStacks = 1;
+    s.poisonTimer = cfg.poisonDuration || 6.0;
   },
   update(s, dt) {
     if (s.poisonTimer > 0) {
@@ -407,9 +477,10 @@ registerStatusEffect('poison', {
     }
   },
   onDotTick(s, step, entity) {
-    if (s.poisonStacks > 0) {
+    if (s.poisonTimer > 0) {
+      const rate = COMBAT_CONFIG.dragons.venom.poisonMaxHpPerSec || 0.015;
       entity.applyDamage({
-        amount: s.poisonStacks * COMBAT_CONFIG.dragons.venom.poisonDotPerStack * step,
+        amount: entity.maxHp * rate * step,
         element: 'venom',
         tag: 'ZEHİR',
         isDot: true
@@ -417,14 +488,64 @@ registerStatusEffect('poison', {
     }
   },
   getBadge(s) {
-    if (s.poisonStacks > 0) {
-      return { icon: '☠️', text: `Zehir x${s.poisonStacks}`, color: '#84cc16' };
+    if (s.poisonTimer > 0) {
+      return { icon: '☠️', text: `Zehir ${s.poisonTimer.toFixed(1)}s (%1.5/s)`, color: '#84cc16' };
     }
     return null;
   },
   getVisualGlow(s) {
-    if (s.poisonStacks > 0) {
-      return { hex: 0x84cc16, intensity: 0.45 + s.poisonStacks * 0.1 };
+    if (s.poisonTimer > 0) {
+      return { hex: 0x84cc16, intensity: 0.62 };
+    }
+    return null;
+  }
+});
+
+// 6B) ZEHİR — Asit (3. Yetenek Toksik Kozalar: 4 sn boyunca +%20 alınan hasar Aşındırma + 20 DPS!)
+registerStatusEffect('acid', {
+  priority: 68,
+  init(s) {
+    s.acidTimer = 0.0;
+  },
+  reset(s) {
+    s.acidTimer = 0.0;
+  },
+  apply(s, payload) {
+    const dur = typeof payload === 'number'
+      ? payload
+      : (payload && payload.duration) || COMBAT_CONFIG.dragons.venom.acidDuration || 4.0;
+    s.acidTimer = Math.max(s.acidTimer, dur);
+  },
+  update(s, dt) {
+    if (s.acidTimer > 0) {
+      s.acidTimer = Math.max(0, s.acidTimer - dt);
+    }
+  },
+  onDotTick(s, step, entity) {
+    if (s.acidTimer > 0) {
+      entity.applyDamage({
+        amount: (COMBAT_CONFIG.dragons.venom.acidDps || 20) * step,
+        element: 'venom',
+        tag: 'ASİT',
+        isDot: true
+      });
+    }
+  },
+  getDamageTakenMult(s) {
+    if (s.acidTimer > 0) {
+      return 1.0 + (COMBAT_CONFIG.dragons.venom.acidTakenBonus || 0.20);
+    }
+    return 1.0;
+  },
+  getBadge(s) {
+    if (s.acidTimer > 0) {
+      return { icon: '🧪', text: `Asit ${s.acidTimer.toFixed(1)}s (+%20)`, color: '#a3e635' };
+    }
+    return null;
+  },
+  getVisualGlow(s, elapsed) {
+    if (s.acidTimer > 0) {
+      return { hex: 0x39ff14, intensity: 0.72 + Math.sin(elapsed * 12.0) * 0.2 };
     }
     return null;
   }
@@ -467,7 +588,41 @@ registerStatusEffect('corrosion', {
   }
 });
 
-// 8) RÜZGAR — Savunma Kalkanı (-%45 alınan hasar)
+// 8) ZEHİR — Bulaşıcı Sıvı Yavaşlatması (%15 hareket & dönüş yavaşlatması)
+registerStatusEffect('acidSlow', {
+  priority: 48,
+  init(s) {
+    s.acidSlowTimer = 0.0;
+  },
+  reset(s) {
+    s.acidSlowTimer = 0.0;
+  },
+  apply(s, payload) {
+    const dur = typeof payload === 'number'
+      ? payload
+      : (payload && payload.duration) || COMBAT_CONFIG.dragons.venom.acidSlowDuration;
+    s.acidSlowTimer = Math.max(s.acidSlowTimer, dur);
+  },
+  update(s, dt) {
+    if (s.acidSlowTimer > 0) {
+      s.acidSlowTimer = Math.max(0, s.acidSlowTimer - dt);
+    }
+  },
+  getMoveSlow(s) {
+    return s.acidSlowTimer > 0 ? COMBAT_CONFIG.dragons.venom.acidSlowAmount : 0.0;
+  },
+  getTurnSlow(s) {
+    return s.acidSlowTimer > 0 ? COMBAT_CONFIG.dragons.venom.acidSlowAmount : 0.0;
+  },
+  getBadge(s) {
+    if (s.acidSlowTimer > 0) {
+      return { icon: '🧪', text: `Asit -%15 (${s.acidSlowTimer.toFixed(1)}s)`, color: '#86efac' };
+    }
+    return null;
+  }
+});
+
+// 9) RÜZGAR — Savunma Kalkanı (-%45 alınan hasar)
 registerStatusEffect('windShield', {
   priority: 40,
   init(s) {
@@ -595,6 +750,10 @@ export function createCombatEntity({
 
   function applyCorrosion(duration = COMBAT_CONFIG.dragons.venom.corrosionDuration) {
     applyStatus('corrosion', duration);
+  }
+
+  function applyAcidSlow(duration = COMBAT_CONFIG.dragons.venom.acidSlowDuration) {
+    applyStatus('acidSlow', duration);
   }
 
   function setWindShield(active) {
@@ -756,6 +915,10 @@ export function createCombatEntity({
     }
   }
 
+  function applyAcid(duration) {
+    applyStatus('acid', duration !== undefined ? { duration } : {});
+  }
+
   const entity = {
     id,
     name,
@@ -763,6 +926,7 @@ export function createCombatEntity({
     radius,
     pos,
     statuses,
+    currentSpeed: 0.0,
     get hp() {
       return hp;
     },
@@ -790,6 +954,8 @@ export function createCombatEntity({
     applyPoison,
     consumePoisonStacks,
     applyCorrosion,
+    applyAcid,
+    applyAcidSlow,
     setWindShield,
     isControlLocked,
     getDamageTakenMultiplier,

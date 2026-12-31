@@ -4,7 +4,10 @@ import { envState } from '../core/environment.js';
 import {
   audio,
   playVenomChainPop,
-  playVenomSmokeBurst
+  playVenomSmokeBurst,
+  playVenomCocoonLaunch,
+  playVenomAcidLaunch,
+  playVenomAcidPop
 } from '../core/audio.js';
 
 const DRAGON_REF_RADIUS = 11.0; // Ejderha yarıçapı referansı (Yerde 1x = 11m, Havada 2x = 22m)
@@ -13,7 +16,7 @@ const MAX_GAS_NODES = 72;
 export const venomDragonDef = {
   id: 'venom',
   name: 'Zehir Ejderhası',
-  subtitle: 'Zehirli Gaz · Yeşil Alev · Duman Formu',
+  subtitle: 'Alev ve Duman · Duman Formu · Koza · Asit',
   theme: {
     scalePalette: {
       bg: '#101411',
@@ -53,18 +56,23 @@ export const venomDragonDef = {
     hudBarGradient: 'linear-gradient(90deg, #15803d, #22c55e, #86efac)',
     slot1: {
       icon: '☣️',
-      name: 'Zehirli Gaz',
-      title: 'Basılı tut: Gaz barını doldur, bırakınca püskürt (değen hedef 10 sn Dumanlı kalır).'
+      name: 'Alev ve Duman',
+      title: 'Sol Tık / F: Yeşil Alev püskürtür · Sağ Tık: Beklemeden aynı menzile Zehirli Gaz püskürtür (yakınlaştırma kapalı).'
     },
     slot2: {
-      icon: '🔥',
-      name: 'Yeşil Alev',
-      title: 'Basılı tut: Direkt dar yeşil alev püskürtür (%80 menzil) — Dumanlı hedefleri ve gazı patlatır!'
-    },
-    slot3: {
       icon: '💨',
       name: 'Duman Formu',
       title: 'Basılı tut: Duman örtüsü +%15 hız. %100 olunca 1.5-6.0 sn arası patlar (Hava 2x / Yer 1x).'
+    },
+    slot3: {
+      icon: '🟢',
+      name: 'Toksik Kozalar',
+      title: '1.5 sn şarj: Parlak neon yeşil yapışkan koza fırlatır (maks 6; 7. atılınca 1. patlar · domino!).'
+    },
+    slot4: {
+      icon: '🧪',
+      name: 'Bulaşıcı Sıvı',
+      title: '2 sn şarj: Yakın geçişte (~1.5x) veya direkt çarpmada (~3x) %15 yavaşlatan & Dumanlı bırakan asit topu.'
     }
   },
 
@@ -77,6 +85,7 @@ export const venomDragonDef = {
       spawnWaterSteam,
       getMouthWorldPosition,
       getDragonAimDirection,
+      queryEntityHitSphere,
       queryEntityHitRay,
       queryEntitiesInRadius,
       dealEntityDamage,
@@ -88,29 +97,29 @@ export const venomDragonDef = {
     const { dragonRoot, extraGroup, mouthChargeCore, mouthLight, flight, visualState } = dragonSys;
 
     const state = {
-      // Yetenek 1: Sadece Zehirli Gaz ('IDLE_GAS' | 'CHARGING_GAS' | 'SPRAYING_GAS' | 'COOLDOWN')
-      s1Phase: 'IDLE_GAS',
-      s1ChargeTime: 0.0,
-      maxGasChargeTime: 2.0,
-      gasChargeRatio: 0.0,
-      sprayRemaining: 0.0,
-      sprayTotal: 1.0,
-      cooldownRemaining: 0.0,
-      cooldownTotal: 4.0,
+      // Slot 1: Alev ve Duman (Sol Tık/F: Yeşil Alev | Sağ Tık: Beklemesiz Direkt Gaz Püskürtme)
+      isSprayingGas: false,
+      isBreathingFlame: false,
       gasSpawnTimer: 0.0,
       popAudioTimer: 0.0,
 
-      // Yetenek 2: Yeşil Alev (Alev Ejderhası 2. yeteneği gibi direkt püskürtme, %80 menzil & dar saçılma)
-      isBreathingFlame: false,
-
-      // Yetenek 3: Duman Formu ('IDLE' | 'CHARGING' | 'ARMED')
+      // Slot 2: Duman Formu ('IDLE' | 'CHARGING' | 'ARMED')
       s3Phase: 'IDLE',
       smokeCharge: 0.0,       // 0..1 (%0 - %100)
       maxSmokeChargeTime: 4.4, // 2 kat yavaş dolum
       armTimer: 0.0,          // 0..6.0 sn
       releaseQueued: false,
       s3Cooldown: 0.0,
-      smokeTrailTimer: 0.0
+      smokeTrailTimer: 0.0,
+
+      // Slot 3: Toksik Kozalar (1.5 sn şarj, haritada maks 6 aktif -> 7. atılınca 1. patlar!)
+      isChargingCocoon: false,
+      cocoonChargeTime: 0.0,
+
+      // Slot 4: Bulaşıcı Sıvı (2.0 sn şarj, yakın geçiş ~1.5x / direkt ~3x)
+      isChargingAcid: false,
+      acidChargeTime: 0.0,
+      acidCooldown: 0.0
     };
 
     // --- EJDERHA GÖVDESİNİ SARAN KOYU YEŞİL DUMAN ÖRTÜSÜ ---
@@ -142,9 +151,72 @@ export const venomDragonDef = {
       shroudPuffs.push({ mesh, mat, basePos: new THREE.Vector3(x, y, z), baseScale: sc, seed: idx * 1.7 });
     });
 
-    // --- ZEHİRLİ GAZ DÜĞÜMLERİ (gasNodes[]) ---
+    // --- ZEHİRLİ GAZ DÜĞÜMLERİ (gasNodes[]), TOKSİK KOZALAR (cocoons[]) & BULAŞICI SIVI (acidOrbs[]) ---
     const gasNodes = [];
+    const cocoons = [];
+    const acidOrbs = [];
     const gasGeo = new THREE.DodecahedronGeometry(1.0, 1);
+    const cocoonGeo = new THREE.IcosahedronGeometry(1.15, 1);
+    const acidCoreGeo = new THREE.SphereGeometry(1.0, 14, 12);
+    const acidAuraRingGeo = new THREE.TorusGeometry(1.0, 0.05, 6, 24);
+    acidAuraRingGeo.rotateX(Math.PI / 2);
+
+    // Yetenek 4 özgün yukarı tüten asit buharı havuzu (%35 daha kalın, 2 kat uzun iz!)
+    const ACID_VAPOR_POOL = 150;
+    const acidVaporInst = new THREE.InstancedMesh(
+      new THREE.TorusGeometry(0.61, 0.19, 5, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xb7e486,
+        transparent: true,
+        opacity: 0.58,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      ACID_VAPOR_POOL
+    );
+    acidVaporInst.frustumCulled = false;
+    scene.add(acidVaporInst);
+
+    const acidVapors = [];
+    const acidVaporDummy = new THREE.Object3D();
+    for (let i = 0; i < ACID_VAPOR_POOL; i++) {
+      acidVaporDummy.scale.set(0, 0, 0);
+      acidVaporDummy.updateMatrix();
+      acidVaporInst.setMatrixAt(i, acidVaporDummy.matrix);
+      acidVapors.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.85,
+        baseScale: 1.0,
+        rotSpeed: 1.5
+      });
+    }
+    let acidVaporWriteIdx = 0;
+
+    function spawnAcidVaporWisp(origin, count = 1, spread = 1.6, upSpeed = 3.6) {
+      for (let i = 0; i < count; i++) {
+        const idx = acidVaporWriteIdx;
+        acidVaporWriteIdx = (acidVaporWriteIdx + 1) % ACID_VAPOR_POOL;
+        const v = acidVapors[idx];
+        v.active = true;
+        v.maxLife = 1.3 + Math.random() * 0.9; // 2 kat daha uzun asit buharı izi!
+        v.life = v.maxLife;
+        v.pos.set(
+          origin.x + (Math.random() - 0.5) * spread,
+          origin.y + (Math.random() - 0.5) * spread,
+          origin.z + (Math.random() - 0.5) * spread
+        );
+        v.vel.set(
+          (Math.random() - 0.5) * 3.2,
+          upSpeed + Math.random() * 2.4,
+          (Math.random() - 0.5) * 3.2
+        );
+        v.baseScale = (0.75 + Math.random() * 0.75) * 1.35; // %35 daha kalın/dolgun iz!
+        v.rotSpeed = (Math.random() - 0.5) * 4.5;
+      }
+    }
 
     function spawnGasNode(origin, dir) {
       if (gasNodes.length >= MAX_GAS_NODES) {
@@ -171,11 +243,18 @@ export const venomDragonDef = {
       mesh.scale.setScalar(0.4);
       scene.add(mesh);
 
+      const spread = 4.5;
+      const jetVel = new THREE.Vector3(
+        dir.x * 78.0 + (Math.random() - 0.5) * spread,
+        dir.y * 78.0 + (Math.random() - 0.5) * spread,
+        dir.z * 78.0 + (Math.random() - 0.5) * spread
+      );
+
       gasNodes.push({
         mesh,
         mat,
         pos: spawnPos,
-        vel: dir.clone().multiplyScalar(22.0),
+        vel: jetVel,
         y0: spawnPos.y,
         radius,
         age: 0,
@@ -472,8 +551,14 @@ export const venomDragonDef = {
       spawnWaterSteam(origin, grounded ? 1.4 : 2.2, 14, 0x14532d, false);
       playVenomSmokeBurst();
 
-      // Bonus etkileşim: Menzildeki Yetenek 1 gaz düğümlerini domino patlat
+      // Bonus etkileşim: Menzildeki Yetenek 1 gaz düğümlerini ve Yetenek 3 Toksik Kozaları domino patlat
       igniteNearbyGasNodes(origin, radius + 6.0, 0.04, 0.1);
+      for (let c = 0; c < cocoons.length; c++) {
+        if (!cocoons[c].ignited && cocoons[c].pos.distanceTo(origin) <= radius + 8.0) {
+          cocoons[c].ignited = true;
+          cocoons[c].igniteTimer = 0.05 + Math.random() * 0.08;
+        }
+      }
 
       // Duman Patlaması (%100 şarj şartlı alan hasarı) + Aşınma (Corrosion: +%25 alınan hasar!)
       if (queryEntitiesInRadius && dealEntityDamage) {
@@ -516,12 +601,199 @@ export const venomDragonDef = {
       state.smokeCharge = 0.0;
       state.armTimer = 0.0;
       state.releaseQueued = false;
-      state.s3Cooldown = 2.0;
+      state.s3Cooldown = 7.5;
       visualState.speedMultiplier = 1.0;
       visualState.smokeFormActive = false;
       visualState.bodyGlowColor = null;
       visualState.bodyGlowIntensity = 0.0;
       smokeShroudGroup.visible = false;
+    }
+
+    // --- YETENEK 3: TOKSİK KOZALAR (Parlak Neon Yeşil · Maks 6 · 7. atılınca 1. patlar!) ---
+    function detonateCocoon(c) {
+      const cfg = COMBAT_CONFIG.dragons.venom;
+      const origin = c.pos.clone();
+      scene.remove(c.group);
+      c.outerMat.dispose();
+      c.coreMat.dispose();
+
+      spawnVenomBurstVisual(origin, cfg.cocoonBlastRadius * 0.85, false);
+      if (state.popAudioTimer <= 0) {
+        playVenomChainPop(0.78 + Math.random() * 0.2);
+        state.popAudioTimer = 0.055;
+      }
+
+      // Patlayınca yoğun zehirli gaz bulutu salar (3 düğüm)
+      for (let g = 0; g < 3; g++) {
+        const ang = (g / 3) * Math.PI * 2 + Math.random() * 0.6;
+        const burstDir = new THREE.Vector3(Math.cos(ang) * 0.35, 0.25, Math.sin(ang) * 0.35).normalize();
+        spawnGasNode(origin, burstDir);
+      }
+
+      // Alan hasarı + 2 Zehir Yükü + 10 sn Dumanlı
+      if (queryEntitiesInRadius && dealEntityDamage) {
+        const hits = queryEntitiesInRadius(origin, cfg.cocoonBlastRadius);
+        hits.forEach(({ target, dist }) => {
+          if (!target.entity || !target.entity.alive) return;
+          const falloff = Math.max(0.55, 1.0 - (dist / (cfg.cocoonBlastRadius + target.radius)) * 0.45);
+          dealEntityDamage(target, {
+            amount: cfg.cocoonDamage * falloff,
+            element: 'venom',
+            tag: 'KOZA PATLADI!'
+          });
+          if (target.entity.alive) {
+            target.entity.applyAcid(cfg.acidDuration);
+            target.entity.applyVenomCoating(cfg.venomCoatedDuration);
+          }
+        });
+      }
+
+      // Domino etkisi: yakındaki diğer gaz düğümleri ve kozaları tetikle!
+      igniteNearbyGasNodes(origin, 9.5, 0.06, 0.14);
+      for (let i = 0; i < cocoons.length; i++) {
+        const other = cocoons[i];
+        if (!other.ignited && other.pos.distanceTo(origin) <= cfg.cocoonDominoRadius) {
+          other.ignited = true;
+          other.igniteTimer = 0.1 + Math.random() * 0.06;
+        }
+      }
+    }
+
+    function launchToxicCocoon() {
+      const cfg = COMBAT_CONFIG.dragons.venom;
+      // Haritada maks 6 koza: 7. atıldığında 1. (en eski) kaybolmaz -> PATLAR!
+      while (cocoons.length >= cfg.cocoonMaxActive) {
+        const oldest = cocoons.shift();
+        detonateCocoon(oldest);
+      }
+
+      const spawnPos = getMouthWorldPosition(new THREE.Vector3());
+      const aimDir = getDragonAimDirection(new THREE.Vector3());
+      const vel = aimDir.clone().multiplyScalar(68.0);
+      vel.y += 9.5;
+
+      const grp = new THREE.Group();
+      grp.position.copy(spawnPos).addScaledVector(aimDir, 2.4);
+
+      const coreMat = new THREE.MeshBasicMaterial({ color: 0xeaff96 });
+      const coreMesh = new THREE.Mesh(cocoonGeo, coreMat);
+      coreMesh.scale.setScalar(0.55);
+      grp.add(coreMesh);
+
+      const outerMat = new THREE.MeshStandardMaterial({
+        color: 0x39ff14,          // Parlak neon yeşili (4. yetenekten net ayrışır!)
+        emissive: new THREE.Color(0x39ff14),
+        emissiveIntensity: 1.25,
+        roughness: 0.25,
+        transparent: true,
+        opacity: 0.88
+      });
+      const outerMesh = new THREE.Mesh(cocoonGeo, outerMat);
+      grp.add(outerMesh);
+      scene.add(grp);
+
+      cocoons.push({
+        group: grp,
+        coreMat,
+        outerMat,
+        pos: grp.position.clone(),
+        vel,
+        stuck: false,
+        ignited: false,
+        igniteTimer: 0,
+        age: 0,
+        seed: Math.random() * 20
+      });
+
+      state.isChargingCocoon = false;
+      state.cocoonChargeTime = 0;
+      visualState.spitAnimTimer = 0.24;
+      playVenomCocoonLaunch();
+    }
+
+    // --- YETENEK 4: BULAŞICI SIVI (Opak Asit Yeşili Küre · ~1.5x Yakın Geçiş · ~3x Direkt Patlama) ---
+    function applyAcidOrbEffect(target, isDirect, damageAmount, tag) {
+      if (!target || !target.entity || !target.entity.alive) return;
+      const cfg = COMBAT_CONFIG.dragons.venom;
+      if (damageAmount > 0 && dealEntityDamage) {
+        dealEntityDamage(target, {
+          amount: damageAmount,
+          element: 'venom',
+          tag
+        });
+      }
+      if (target.entity.alive) {
+        target.entity.applyAcidSlow(cfg.acidSlowDuration);       // %15 yavaşlatma!
+        target.entity.applyVenomCoating(cfg.venomCoatedDuration); // 10 sn Dumanlı!
+        target.entity.applyPoison(isDirect ? 2 : 1);
+      }
+    }
+
+    function launchAcidOrb() {
+      const cfg = COMBAT_CONFIG.dragons.venom;
+      const spawnPos = getMouthWorldPosition(new THREE.Vector3());
+      const aimDir = getDragonAimDirection(new THREE.Vector3());
+
+      const grp = new THREE.Group();
+      grp.position.copy(spawnPos).addScaledVector(aimDir, 2.8);
+
+      // Daha opak, hafif koyulaştırılmış açık asit yeşili küre (neon yeşilden net farklı!)
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: 0x4f9446,
+        emissive: new THREE.Color(0x3f7a38),
+        emissiveIntensity: 0.65,
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.92
+      });
+      const coreMesh = new THREE.Mesh(acidCoreGeo, coreMat);
+      coreMesh.scale.setScalar(cfg.acidOrbRadius);
+      grp.add(coreMesh);
+
+      const hazeMat = new THREE.MeshBasicMaterial({
+        color: 0x89ba72,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false
+      });
+      const hazeMesh = new THREE.Mesh(acidCoreGeo, hazeMat);
+      hazeMesh.scale.setScalar(cfg.acidOrbRadius * 1.48);
+      grp.add(hazeMesh);
+
+      const auraMat = new THREE.MeshBasicMaterial({
+        color: 0xa3d485,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const auraRing = new THREE.Mesh(acidAuraRingGeo, auraMat);
+      auraRing.scale.setScalar(cfg.acidOrbAuraRadius);
+      grp.add(auraRing);
+
+      scene.add(grp);
+
+      const orbVel = aimDir.clone().multiplyScalar(cfg.acidOrbSpeed);
+      orbVel.y += 6.0; // Yerçekimiyle doğal parabolik alçalma yayı
+
+      acidOrbs.push({
+        group: grp,
+        coreMat,
+        hazeMat,
+        auraMat,
+        auraRing,
+        pos: grp.position.clone(),
+        vel: orbVel,
+        hitTargets: new Set(), // Aynı hedefe her kare tekrar yığmamak için temiz takip listesi
+        age: 0,
+        vaporTimer: 0
+      });
+
+      state.isChargingAcid = false;
+      state.acidChargeTime = 0;
+      state.acidCooldown = cfg.acidOrbCooldown;
+      visualState.spitAnimTimer = 0.28;
+      playVenomAcidLaunch();
     }
 
     function stopVenomAudio() {
@@ -532,16 +804,26 @@ export const venomDragonDef = {
       if (audio.venomSmokeGain) audio.venomSmokeGain.gain.setTargetAtTime(0, t, 0.05);
     }
 
-    // 3. Yetenek (Duman Formu) aktifken diğer slotlara geçiş KİLİTLİDİR
+    // 1. yetenekteyken Sağ Tık yakınlaştırma yapmaz (doğrudan duman/gaz atar!)
+    function shouldSuppressRightClickZoom(activeAbility) {
+      return activeAbility === 1;
+    }
+
+    // 2. Yetenek (Duman Formu) aktifken 1. slota geçiş KİLİTLİDİR
     function canSwitchAbility(nextSlot) {
-      if (nextSlot !== 3 && (state.s3Phase !== 'IDLE' || state.smokeCharge > 0.02)) {
+      if (nextSlot !== 2 && (state.s3Phase !== 'IDLE' || state.smokeCharge > 0.02)) {
         return false;
       }
       return true;
     }
 
     function onSelect() {
+      state.isSprayingGas = false;
       state.isBreathingFlame = false;
+      state.isChargingCocoon = false;
+      state.cocoonChargeTime = 0;
+      state.isChargingAcid = false;
+      state.acidChargeTime = 0;
       state.s3Phase = 'IDLE';
       state.smokeCharge = 0;
       state.armTimer = 0;
@@ -552,8 +834,12 @@ export const venomDragonDef = {
     }
 
     function onDeselect() {
-      if (state.s1Phase === 'CHARGING_GAS') state.s1Phase = 'IDLE_GAS';
+      state.isSprayingGas = false;
       state.isBreathingFlame = false;
+      state.isChargingCocoon = false;
+      state.cocoonChargeTime = 0;
+      state.isChargingAcid = false;
+      state.acidChargeTime = 0;
       state.s3Phase = 'IDLE';
       state.smokeCharge = 0;
       state.armTimer = 0;
@@ -571,50 +857,49 @@ export const venomDragonDef = {
     }
 
     function onAbilityChange(nextSlot) {
-      if (nextSlot !== 1 && state.s1Phase === 'CHARGING_GAS') {
-        state.s1Phase = 'IDLE_GAS';
-        state.s1ChargeTime = 0;
-      }
-      if (nextSlot !== 2) {
+      if (nextSlot !== 1) {
+        state.isSprayingGas = false;
         state.isBreathingFlame = false;
+      }
+      if (nextSlot !== 3) {
+        state.isChargingCocoon = false;
+        state.cocoonChargeTime = 0;
+      }
+      if (nextSlot !== 4) {
+        state.isChargingAcid = false;
+        state.acidChargeTime = 0;
       }
     }
 
     function onFirePress(activeAbility) {
       if (activeAbility === 1) {
-        if (state.s1Phase === 'IDLE_GAS') {
-          state.s1Phase = 'CHARGING_GAS';
-          state.s1ChargeTime = 0;
-        }
-      } else if (activeAbility === 2) {
-        // Yetenek 2: Yeşil Alev — Alev Ejderhası 2. yeteneği gibi basılı tutunca direkt çıkar!
+        // Slot 1 — Sol Tık / F: Direkt dar Yeşil Alev püskürtür!
         state.isBreathingFlame = true;
-      } else if (activeAbility === 3) {
-        // Yetenek 3: Duman Formu
+      } else if (activeAbility === 2) {
+        // Slot 2 — Duman Formu
         if (state.s3Cooldown > 0) return;
         if (state.s3Phase === 'IDLE') {
           state.s3Phase = 'CHARGING';
         }
+      } else if (activeAbility === 3) {
+        // Slot 3 — Toksik Kozalar (1.5 sn şarj)
+        if (!state.isChargingCocoon) {
+          state.isChargingCocoon = true;
+          state.cocoonChargeTime = 0;
+        }
+      } else if (activeAbility === 4) {
+        // Slot 4 — Bulaşıcı Sıvı (2.0 sn şarj)
+        if (state.acidCooldown > 0 || state.isChargingAcid) return;
+        state.isChargingAcid = true;
+        state.acidChargeTime = 0;
       }
     }
 
     function onFireRelease(activeAbility) {
+      const cfg = COMBAT_CONFIG.dragons.venom;
       if (activeAbility === 1) {
-        if (state.s1Phase === 'CHARGING_GAS') {
-          const c = THREE.MathUtils.clamp(state.s1ChargeTime / state.maxGasChargeTime, 0, 1);
-          if (c >= 0.12) {
-            state.gasChargeRatio = c;
-            state.sprayTotal = c * 4.5; // Ne kadar doldurduysan o kadar süre püskürtüp boşalır
-            state.sprayRemaining = state.sprayTotal;
-            state.s1Phase = 'SPRAYING_GAS';
-          } else {
-            state.s1Phase = 'IDLE_GAS';
-          }
-          state.s1ChargeTime = 0;
-        }
-      } else if (activeAbility === 2) {
         state.isBreathingFlame = false;
-      } else if (activeAbility === 3) {
+      } else if (activeAbility === 2) {
         if (state.s3Phase === 'CHARGING') {
           state.s3Phase = 'IDLE';
         } else if (state.s3Phase === 'ARMED') {
@@ -624,12 +909,44 @@ export const venomDragonDef = {
             state.releaseQueued = true;
           }
         }
+      } else if (activeAbility === 3 && state.isChargingCocoon) {
+        if (state.cocoonChargeTime >= cfg.cocoonChargeTime - 0.02) {
+          launchToxicCocoon();
+        } else {
+          state.isChargingCocoon = false;
+          state.cocoonChargeTime = 0;
+        }
+      } else if (activeAbility === 4 && state.isChargingAcid) {
+        if (state.acidChargeTime >= cfg.acidOrbChargeTime - 0.02) {
+          launchAcidOrb();
+        } else {
+          state.isChargingAcid = false;
+          state.acidChargeTime = 0;
+        }
+      }
+    }
+
+    function onRightClickPress(activeAbility) {
+      if (activeAbility === 1) {
+        // Slot 1 — Sağ Tık: Beklemesiz, şarj olmadan anında Zehirli Gaz püskürtür!
+        state.isSprayingGas = true;
+        state.gasSpawnTimer = 0.08;
+      }
+    }
+
+    function onRightClickRelease(activeAbility) {
+      if (activeAbility === 1) {
+        state.isSprayingGas = false;
       }
     }
 
     function onPause() {
-      if (state.s1Phase === 'CHARGING_GAS') state.s1Phase = 'IDLE_GAS';
+      state.isSprayingGas = false;
       state.isBreathingFlame = false;
+      state.isChargingCocoon = false;
+      state.cocoonChargeTime = 0;
+      state.isChargingAcid = false;
+      state.acidChargeTime = 0;
       if (state.s3Phase === 'CHARGING') state.s3Phase = 'IDLE';
       stopVenomAudio();
     }
@@ -643,7 +960,9 @@ export const venomDragonDef = {
       getMouthWorldPosition(tmpMouthPos);
       getDragonAimDirection(tmpAimDir);
 
+      const vCfg = COMBAT_CONFIG.dragons.venom;
       if (state.s3Cooldown > 0) state.s3Cooldown = Math.max(0, state.s3Cooldown - dt);
+      if (state.acidCooldown > 0) state.acidCooldown = Math.max(0, state.acidCooldown - dt);
       if (state.popAudioTimer > 0) state.popAudioTimer = Math.max(0, state.popAudioTimer - dt);
 
       let showChargeBar = false;
@@ -656,34 +975,17 @@ export const venomDragonDef = {
       let barColorOverride = null;
 
       // ============================================================
-      // YETENEK 1: SADECE ZEHİRLİ GAZ (DOLDUR -> BIRAKINCA BOŞALT -> COOLDOWN)
+      // SLOT 1 — SAĞ TIK: BEKLEMESİZ DİREKT ZEHİRLİ GAZ PÜSKÜRTME (~45m MENZİL)
       // ============================================================
-      if (state.s1Phase === 'CHARGING_GAS') {
-        state.s1ChargeTime = Math.min(state.maxGasChargeTime, state.s1ChargeTime + dt);
-        chargeRatio = state.s1ChargeTime / state.maxGasChargeTime;
-        isMaxed = chargeRatio >= 0.995;
-        showChargeBar = true;
-        chargeLabel = isMaxed ? 'GAZ DOLU (BIRAK)' : 'ZEHİRLİ GAZ ŞARJI';
-        chargeValueText = `${Math.round(chargeRatio * 100)}%`;
-
-        mouthChargeCore.visible = true;
-        mouthChargeCore.scale.setScalar(0.35 + chargeRatio * 0.7);
-        mouthLight.intensity = 6 + chargeRatio * 14;
-      } else if (state.s1Phase === 'SPRAYING_GAS') {
-        state.sprayRemaining = Math.max(0, state.sprayRemaining - dt);
-        chargeRatio = state.sprayRemaining / Math.max(0.01, state.sprayTotal);
-        showChargeBar = true;
-        isMaxed = true;
-        chargeLabel = 'GAZ PÜSKÜRTÜLÜYOR';
-        chargeValueText = `${state.sprayRemaining.toFixed(1)}s`;
-
+      const activelySprayingGas = state.isSprayingGas && activeAbility === 1;
+      if (activelySprayingGas) {
         visualState.jawOpenTarget = 0.55;
         mouthChargeCore.visible = true;
         mouthChargeCore.scale.setScalar(0.65 + Math.sin(elapsed * 24) * 0.12);
         mouthLight.intensity = 16;
 
         state.gasSpawnTimer += dt;
-        if (state.gasSpawnTimer >= 0.13) {
+        if (state.gasSpawnTimer >= 0.095) {
           state.gasSpawnTimer = 0;
           spawnGasNode(tmpMouthPos, tmpAimDir);
         }
@@ -693,30 +995,14 @@ export const venomDragonDef = {
           audio.venomGasFilter.frequency.setTargetAtTime(920 + Math.sin(elapsed * 12) * 180, t, 0.05);
           audio.venomGasGain.gain.setTargetAtTime(0.085, t, 0.05);
         }
-
-        if (state.sprayRemaining <= 0) {
-          state.cooldownTotal = Math.max(1.2, state.gasChargeRatio * 4.0);
-          state.cooldownRemaining = state.cooldownTotal;
-          state.s1Phase = 'COOLDOWN';
-          if (audio.started && audio.ctx && audio.venomGasGain) {
-            audio.venomGasGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
-          }
-        }
-      } else if (state.s1Phase === 'COOLDOWN') {
-        state.cooldownRemaining = Math.max(0, state.cooldownRemaining - dt);
-        if (state.cooldownRemaining <= 0) {
-          state.s1Phase = 'IDLE_GAS';
-        }
-      }
-
-      if (state.s1Phase !== 'SPRAYING_GAS' && audio.started && audio.ctx && audio.venomGasGain) {
+      } else if (!state.isChargingCocoon && !state.isChargingAcid && audio.started && audio.ctx && audio.venomGasGain) {
         audio.venomGasGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
       }
 
       // ============================================================
-      // YETENEK 2: YEŞİL ALEV (DİREKT PÜSKÜRTME · %80 MENZİL · DAR SAÇILMA)
+      // SLOT 1 — SOL TIK / F: YEŞİL ALEV (DİREKT PÜSKÜRTME · %80 MENZİL · DAR SAÇILMA)
       // ============================================================
-      const activelyBreathingFlame = state.isBreathingFlame && activeAbility === 2 && keys.KeyF;
+      const activelyBreathingFlame = state.isBreathingFlame && activeAbility === 1 && keys.KeyF;
       if (activelyBreathingFlame) {
         visualState.jawOpenTarget = 0.58;
         visualState.bodyGlowColor = 0x4ade80;
@@ -739,6 +1025,48 @@ export const venomDragonDef = {
         if (audio.started && audio.ctx && audio.venomFlameGain) {
           audio.venomFlameGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
         }
+      }
+
+      // ============================================================
+      // SLOT 3 & 4 ŞARJ FAZLARI (Toksik Kozalar 1.5sn | Bulaşıcı Sıvı 2.0sn)
+      // ============================================================
+      if (state.isChargingCocoon) {
+        state.cocoonChargeTime = Math.min(vCfg.cocoonChargeTime, state.cocoonChargeTime + dt);
+        chargeRatio = state.cocoonChargeTime / vCfg.cocoonChargeTime;
+        if (audio.started && !audio.muted && audio.ctx && audio.venomGasGain) {
+          const t = audio.ctx.currentTime;
+          audio.venomGasFilter.frequency.setTargetAtTime(420 + chargeRatio * 980, t, 0.05);
+          audio.venomGasGain.gain.setTargetAtTime(0.032 + chargeRatio * 0.065, t, 0.05);
+        }
+        isMaxed = chargeRatio >= 0.995;
+        showChargeBar = true;
+        chargeLabel = isMaxed ? `KOZA HAZIR (${cocoons.length}/${vCfg.cocoonMaxActive})` : `TOKSİK KOZA (${cocoons.length}/${vCfg.cocoonMaxActive})`;
+        chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+        barColorOverride = 'linear-gradient(90deg, #16a34a, #39ff14, #d9f99d)';
+
+        mouthChargeCore.visible = true;
+        mouthChargeCore.scale.setScalar(0.4 + chargeRatio * 0.85);
+        mouthLight.intensity = 10 + chargeRatio * 20;
+        visualState.jawOpenTarget = 0.25 + chargeRatio * 0.3;
+      } else if (state.isChargingAcid) {
+        state.acidChargeTime = Math.min(vCfg.acidOrbChargeTime, state.acidChargeTime + dt);
+        chargeRatio = state.acidChargeTime / vCfg.acidOrbChargeTime;
+        if (audio.started && !audio.muted && audio.ctx && audio.venomGasGain) {
+          const t = audio.ctx.currentTime;
+          audio.venomGasFilter.frequency.setTargetAtTime(360 + chargeRatio * 1080, t, 0.05);
+          audio.venomGasGain.gain.setTargetAtTime(0.035 + chargeRatio * 0.072, t, 0.05);
+        }
+        isMaxed = chargeRatio >= 0.995;
+        showChargeBar = true;
+        chargeLabel = isMaxed ? 'ASİT TOPU HAZIR (BIRAK)' : 'BULAŞICI SIVI ŞARJI';
+        chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+        barColorOverride = 'linear-gradient(90deg, #3f6212, #65a30d, #bef264)';
+
+        mouthChargeCore.visible = true;
+        mouthChargeCore.scale.setScalar(0.45 + chargeRatio * 0.95);
+        mouthLight.intensity = 10 + chargeRatio * 18;
+        visualState.jawOpenTarget = 0.28 + chargeRatio * 0.34;
+        if (Math.random() < 0.35) spawnAcidVaporWisp(tmpMouthPos, 1, 1.4, 2.5);
       }
 
       // ============================================================
@@ -821,7 +1149,7 @@ export const venomDragonDef = {
             audio.venomSmokeGain.gain.setTargetAtTime(0.09, t, 0.05);
           }
         } else {
-          if (activeAbility === 3 || state.s3Phase === 'CHARGING') {
+          if (activeAbility === 2 || state.s3Phase === 'CHARGING') {
             showChargeBar = true;
             chargeRatio = c;
             thresholdMark = null;
@@ -843,14 +1171,12 @@ export const venomDragonDef = {
         smokeShroudGroup.visible = false;
         visualState.speedMultiplier = 1.0;
         visualState.smokeFormActive = false;
-        if (!activelyBreathingFlame) {
+        if (!activelyBreathingFlame && !activelySprayingGas && !state.isChargingCocoon && !state.isChargingAcid) {
           visualState.bodyGlowColor = null;
-          if (state.s1Phase !== 'CHARGING_GAS' && state.s1Phase !== 'SPRAYING_GAS') {
-            visualState.bodyGlowIntensity = 0.0;
-            visualState.jawOpenTarget = 0.0;
-            mouthChargeCore.visible = false;
-            mouthLight.intensity = THREE.MathUtils.lerp(mouthLight.intensity, 0, dt * 12);
-          }
+          visualState.bodyGlowIntensity = 0.0;
+          visualState.jawOpenTarget = 0.0;
+          mouthChargeCore.visible = false;
+          mouthLight.intensity = THREE.MathUtils.lerp(mouthLight.intensity, 0, dt * 12);
         }
         if (audio.started && audio.ctx && audio.venomSmokeGain) {
           audio.venomSmokeGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
@@ -897,7 +1223,6 @@ export const venomDragonDef = {
               if (hitSet.has(t.id) || !t.entity || !t.entity.alive) continue;
               hitSet.add(t.id);
               t.entity.applyVenomCoating(cfg.venomCoatedDuration);
-              t.entity.applyPoison(1);
               dealEntityDamage(t, {
                 amount: cfg.cloudDps * step,
                 element: 'venom',
@@ -942,7 +1267,7 @@ export const venomDragonDef = {
 
         node.pos.x += node.vel.x * dt;
         node.pos.z += node.vel.z * dt;
-        node.vel.multiplyScalar(Math.max(0, 1 - dt * 2.8));
+        node.vel.multiplyScalar(Math.max(0, 1 - dt * 1.75));
 
         if (node.age < 3.5) {
           node.pos.y += node.vel.y * dt;
@@ -1019,6 +1344,15 @@ export const venomDragonDef = {
             }
           }
 
+          // Yeşil Alev değen Toksik Kozaları anında tutuştur (domino!)
+          for (let c = 0; c < cocoons.length; c++) {
+            const coc = cocoons[c];
+            if (!coc.ignited && fp.pos.distanceToSquared(coc.pos) <= 9.0) {
+              coc.ignited = true;
+              coc.igniteTimer = 0.03;
+            }
+          }
+
           const hit = mapManager.checkAttackSurfaceHit(fp.pos.x, fp.pos.y, fp.pos.z, 0.75);
           if (hit.hit) {
             fp.pos.y = hit.y + 0.35;
@@ -1057,6 +1391,152 @@ export const venomDragonDef = {
         vFlameInst.instanceMatrix.needsUpdate = true;
         if (vFlameInst.instanceColor) vFlameInst.instanceColor.needsUpdate = true;
       }
+
+      // ============================================================
+      // YETENEK 3: TOKSİK KOZALAR GÜNCELLEMESİ (Yapışma + Yakınlık & Domino Patlama)
+      // ============================================================
+      for (let i = cocoons.length - 1; i >= 0; i--) {
+        const c = cocoons[i];
+        c.age += dt;
+        if (c.ignited) {
+          c.igniteTimer -= dt;
+          c.group.scale.setScalar(1.0 + Math.sin(elapsed * 44) * 0.2);
+          if (c.igniteTimer <= 0) {
+            cocoons.splice(i, 1);
+            detonateCocoon(c);
+            continue;
+          }
+        }
+        if (!c.stuck) {
+          c.vel.y -= 24.0 * dt;
+          c.pos.addScaledVector(c.vel, dt);
+          const surf = mapManager.checkAttackSurfaceHit(c.pos.x, c.pos.y, c.pos.z, 1.1);
+          if (surf.hit) {
+            if (surf.type === 'water') {
+              c.pos.y = 0.5;
+            } else {
+              c.pos.y = surf.y + 0.6;
+            }
+            c.vel.set(0, 0, 0);
+            c.stuck = true;
+          }
+          c.group.position.copy(c.pos);
+          c.group.rotation.x += dt * 3.0;
+          c.group.rotation.y += dt * 2.5;
+        } else {
+          // Yapışık koza neon yeşil nabız atar ve düşman yaklaşınca patlar!
+          const pulse = 0.94 + Math.sin(elapsed * 5.0 + c.seed) * 0.1;
+          c.group.scale.setScalar(pulse);
+          if (!c.ignited && queryEntitiesInRadius) {
+            const near = queryEntitiesInRadius(c.pos, vCfg.cocoonTriggerRadius);
+            if (near.length > 0) {
+              cocoons.splice(i, 1);
+              detonateCocoon(c);
+              continue;
+            }
+          }
+        }
+      }
+
+      // ============================================================
+      // YETENEK 4: BULAŞICI SIVI ASİT TOPU (Yakın Geçiş ~1.5x + Direkt Patlama ~3x)
+      // ============================================================
+      for (let i = acidOrbs.length - 1; i >= 0; i--) {
+        const orb = acidOrbs[i];
+        orb.age += dt;
+        orb.vaporTimer += dt;
+        let exploded = false;
+
+        const subSteps = 3;
+        const sDt = dt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          orb.vel.y -= 18.0 * sDt; // Yerçekimi: top gittikçe alçalır!
+          orb.pos.addScaledVector(orb.vel, sDt);
+
+          // 1) Direkt çarpışma: hafif patlama + ~3x top çapı (12m) gaz & %15 yavaşlatma alanı!
+          const directHit = queryEntityHitSphere
+            ? queryEntityHitSphere(orb.pos.x, orb.pos.y, orb.pos.z, vCfg.acidOrbRadius)
+            : null;
+          const surfHit = directHit
+            ? { hit: true, y: orb.pos.y, type: 'target' }
+            : mapManager.checkAttackSurfaceHit(orb.pos.x, orb.pos.y, orb.pos.z, vCfg.acidOrbRadius * 0.85);
+
+          if (surfHit.hit) {
+            const impactPos = new THREE.Vector3(orb.pos.x, surfHit.y, orb.pos.z);
+            spawnVenomBurstVisual(impactPos, vCfg.acidOrbBurstRadius * 0.72, false);
+            spawnAcidVaporWisp(impactPos, 14, 4.5, 4.2);
+            playVenomAcidPop();
+
+            if (directHit) {
+              applyAcidOrbEffect(directHit, true, vCfg.acidOrbDirectDamage, 'BULAŞICI SIVI!');
+              orb.hitTargets.add(directHit.id);
+            }
+            if (queryEntitiesInRadius) {
+              const splash = queryEntitiesInRadius(impactPos, vCfg.acidOrbBurstRadius);
+              splash.forEach(({ target }) => {
+                if (target === directHit) return;
+                applyAcidOrbEffect(target, false, vCfg.acidOrbAuraDamage, 'ASİT GAZI');
+              });
+            }
+            exploded = true;
+            break;
+          }
+
+          // 2) Yakın geçiş alanı (~1.5x top çapı = 6m): hedefe değmese bile %15 yavaşlatır + Dumanlı yapar!
+          if (queryEntitiesInRadius) {
+            const near = queryEntitiesInRadius(orb.pos, vCfg.acidOrbAuraRadius);
+            for (let n = 0; n < near.length; n++) {
+              const t = near[n].target;
+              if (orb.hitTargets.has(t.id)) continue;
+              orb.hitTargets.add(t.id);
+              applyAcidOrbEffect(t, false, vCfg.acidOrbAuraDamage, 'ASİT BUHARI');
+              spawnAcidVaporWisp(t.pos, 5, 2.5, 3.8);
+            }
+          }
+        }
+
+        if (exploded || orb.age > 5.0) {
+          scene.remove(orb.group);
+          orb.coreMat.dispose();
+          orb.hazeMat.dispose();
+          orb.auraMat.dispose();
+          acidOrbs.splice(i, 1);
+          continue;
+        }
+
+        orb.group.position.copy(orb.pos);
+        orb.auraRing.rotation.z += dt * 3.5;
+        if (orb.vaporTimer >= 0.024) {
+          orb.vaporTimer = 0;
+          spawnAcidVaporWisp(orb.pos, 2, 2.2, 3.4);
+        }
+      }
+
+      // Yukarı tüten asit buharı havuzu güncellemesi (0 GC)
+      let acidVaporDirty = false;
+      for (let i = 0; i < ACID_VAPOR_POOL; i++) {
+        const v = acidVapors[i];
+        if (!v.active) continue;
+        acidVaporDirty = true;
+        v.life -= dt;
+        if (v.life <= 0) {
+          v.active = false;
+          acidVaporDummy.scale.set(0, 0, 0);
+          acidVaporDummy.updateMatrix();
+          acidVaporInst.setMatrixAt(i, acidVaporDummy.matrix);
+        } else {
+          const prog = 1.0 - v.life / v.maxLife;
+          v.pos.addScaledVector(v.vel, dt);
+          v.vel.multiplyScalar(Math.max(0, 1 - dt * 1.4));
+          const sc = v.baseScale * (0.65 + prog * 1.65) * Math.min(1.0, (v.life / v.maxLife) * 2.2);
+          acidVaporDummy.position.copy(v.pos);
+          acidVaporDummy.rotation.set(elapsed * v.rotSpeed, elapsed * 1.4 + i, 0);
+          acidVaporDummy.scale.setScalar(sc);
+          acidVaporDummy.updateMatrix();
+          acidVaporInst.setMatrixAt(i, acidVaporDummy.matrix);
+        }
+      }
+      if (acidVaporDirty) acidVaporInst.instanceMatrix.needsUpdate = true;
 
       // ============================================================
       // SABİT IŞIK HAVUZU + INSTANCED PATLAMA VE KIVILCIM GÜNCELLEMESİ
@@ -1140,18 +1620,23 @@ export const venomDragonDef = {
         chargeRatio,
         thresholdMark,
         barColorOverride,
-        slot1CooldownRatio: state.s1Phase === 'COOLDOWN' ? state.cooldownRemaining / Math.max(0.1, state.cooldownTotal) : 0,
-        slot3CooldownRatio: state.s3Cooldown > 0 ? state.s3Cooldown / 2.0 : 0
+        slot1CooldownRatio: 0,
+        slot2CooldownRatio: state.s3Cooldown > 0 ? state.s3Cooldown / 7.5 : 0,
+        slot3CooldownRatio: 0,
+        slot4CooldownRatio: state.acidCooldown / Math.max(0.1, vCfg.acidOrbCooldown)
       };
     }
 
     return {
       canSwitchAbility,
+      shouldSuppressRightClickZoom,
       onSelect,
       onDeselect,
       onAbilityChange,
       onFirePress,
       onFireRelease,
+      onRightClickPress,
+      onRightClickRelease,
       onPause,
       update
     };

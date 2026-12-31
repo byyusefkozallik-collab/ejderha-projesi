@@ -273,6 +273,7 @@ function buildDragonShowcaseCards() {
           <span>1: ${def.theme.slot1.icon} ${def.theme.slot1.name}</span>
           <span>2: ${def.theme.slot2.icon} ${def.theme.slot2.name}</span>
           ${def.theme.slot3 ? `<span>3: ${def.theme.slot3.icon} ${def.theme.slot3.name}</span>` : ''}
+          ${def.theme.slot4 ? `<span>4: ${def.theme.slot4.icon} ${def.theme.slot4.name}</span>` : ''}
         </div>
       </div>
     `;
@@ -369,14 +370,31 @@ syncEnvAndSettingsUi();
 
 // --- 6. KLAVYE VE MENÜ BUTON KONTROLLERİ ---
 const keys = {};
+let isKeyFDown = false;
+let isLeftFireDown = false;
+
+function syncFireInputState() {
+  const wasDown = !!keys.KeyF;
+  const nowDown = isKeyFDown || isLeftFireDown;
+  keys.KeyF = nowDown;
+  if (!wasDown && nowDown) {
+    if (!flight.controlLocked) combat.handleFirePress();
+  } else if (wasDown && !nowDown) {
+    if (!isPaused) combat.handleFireRelease();
+  }
+}
 
 function clearAllKeys() {
+  isKeyFDown = false;
+  isLeftFireDown = false;
   if (keys.KeyF) {
+    keys.KeyF = false;
     combat.handleFireRelease();
   }
   isAiming = false;
   isLeftDragging = false;
   aimState.active = false;
+  aimState.isZooming = false;
   Object.keys(keys).forEach((k) => {
     keys[k] = false;
   });
@@ -386,7 +404,7 @@ function clearAllKeys() {
 // --- OYUN İÇİ TUŞ KİLİDİ (Opera / Chrome Tam Ekran Kısayol Engelleme) ---
 const GAME_LOCKED_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyC',
-  'KeyT', 'KeyH', 'KeyM', 'Digit1', 'Digit2', 'Digit3', 'Space',
+  'KeyT', 'KeyH', 'KeyM', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Space',
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'
 ];
 
@@ -461,9 +479,9 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'KeyF') {
-    if (!keys.KeyF) {
-      keys.KeyF = true;
-      if (!flight.controlLocked) combat.handleFirePress();
+    if (!isKeyFDown) {
+      isKeyFDown = true;
+      syncFireInputState();
     }
     return;
   }
@@ -512,9 +530,9 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => {
   if (e.code === 'KeyF') {
-    if (keys.KeyF) {
-      keys.KeyF = false;
-      if (!isPaused) combat.handleFireRelease();
+    if (isKeyFDown) {
+      isKeyFDown = false;
+      syncFireInputState();
     }
     return;
   }
@@ -556,6 +574,7 @@ if (btnWorldWeatherEl) {
 if (combat.slot1El) combat.slot1El.addEventListener('click', () => combat.selectAbility(1));
 if (combat.slot2El) combat.slot2El.addEventListener('click', () => combat.selectAbility(2));
 if (combat.slot3El) combat.slot3El.addEventListener('click', () => combat.selectAbility(3));
+if (combat.slot4El) combat.slot4El.addEventListener('click', () => combat.selectAbility(4));
 if (btnPauseEl) btnPauseEl.addEventListener('click', () => setPaused(true));
 if (btnResumeEl) btnResumeEl.addEventListener('click', () => setPaused(false, true));
 if (btnOpenDragonsEl) btnOpenDragonsEl.addEventListener('click', () => setPauseView('dragons'));
@@ -654,6 +673,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     document.activeElement.blur();
   }
 
+  const hadPointerLock = isPointerLocked;
   if (userSettings.pointerLockEnabled && !isPointerLocked) {
     requestPointerLockSafe();
   }
@@ -661,16 +681,24 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (e.button === 2) {
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
-    if (userSettings.aimToggleMode) {
+    if (combat.shouldSuppressRightClickZoom && combat.shouldSuppressRightClickZoom()) {
+      if (isAiming) exitAimMode();
+    } else if (userSettings.aimToggleMode) {
       if (isAiming) exitAimMode();
       else enterAimMode();
     } else {
       enterAimMode();
     }
+    combat.handleRightClickPress();
   } else if (e.button === 0) {
     isLeftDragging = true;
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
+    // Sol tık F tuşu ile aynı işlevi görür (Pointer Lock ilk odak tıklamasında kazara ateş etmez)
+    if (hadPointerLock || !userSettings.pointerLockEnabled) {
+      isLeftFireDown = true;
+      syncFireInputState();
+    }
   }
 });
 
@@ -715,11 +743,18 @@ window.addEventListener('mousemove', (e) => {
 
 window.addEventListener('mouseup', (e) => {
   if (e.button === 2) {
+    if (!isPaused) {
+      combat.handleRightClickRelease();
+    }
     if (!userSettings.aimToggleMode) {
       exitAimMode();
     }
   } else if (e.button === 0) {
     isLeftDragging = false;
+    if (isLeftFireDown) {
+      isLeftFireDown = false;
+      syncFireInputState();
+    }
   }
 });
 
@@ -737,6 +772,7 @@ renderer.domElement.addEventListener(
 );
 
 window.addEventListener('contextmenu', (e) => e.preventDefault());
+renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
 const worldUpVec = new THREE.Vector3(0, 1, 0);
 const tmpHeadWorldPos = new THREE.Vector3();
@@ -789,7 +825,8 @@ function updateCamera(dt, elapsed) {
   const freeWorldYaw = flight.yaw + freeYawOffset;
   const freeWorldPitch = THREE.MathUtils.clamp(freeLookPitch, -0.82, 0.72);
   const speedStretch = flight.isGrounded ? 0.0 : THREE.MathUtils.clamp((flight.speed - 32) * 0.09, 0, 5.5);
-  const dist = camDistance + speedStretch;
+  const camDistBoost = visualState && visualState.cameraFx ? visualState.cameraFx.distBoost || 0.0 : 0.0;
+  const dist = camDistance + speedStretch + camDistBoost;
 
   const freeCosP = Math.cos(freeWorldPitch);
   const freeLookX = Math.sin(freeWorldYaw) * freeCosP;
@@ -827,11 +864,17 @@ function updateCamera(dt, elapsed) {
     tmpAimRightVec.normalize();
   }
 
+  // Alev Oku (fireBowPull) sırasında Third-Person Shooter omuz üstü açısı: okun hafifçe sağından ve biraz geriden zoom!
+  const bowPullCam = visualState ? THREE.MathUtils.clamp(visualState.fireBowPull || 0.0, 0, 1) : 0.0;
+  const effAimDist = CAMERA_TUNING.aimDistance + bowPullCam * 4.8;
+  const effAimRight = CAMERA_TUNING.aimShoulderRight + bowPullCam * 3.4;
+  const effAimUp = CAMERA_TUNING.aimHeadUp - bowPullCam * 0.45;
+
   tmpAimDesiredPos
     .copy(tmpHeadWorldPos)
-    .addScaledVector(tmpAimLookDir, -CAMERA_TUNING.aimDistance)
-    .addScaledVector(tmpAimRightVec, CAMERA_TUNING.aimShoulderRight);
-  tmpAimDesiredPos.y += CAMERA_TUNING.aimHeadUp;
+    .addScaledVector(tmpAimLookDir, -effAimDist)
+    .addScaledVector(tmpAimRightVec, effAimRight);
+  tmpAimDesiredPos.y += effAimUp;
 
   tmpAimLookTarget.copy(tmpAimDesiredPos).addScaledVector(tmpAimLookDir, 150.0);
 
@@ -879,8 +922,9 @@ if (!mapManager.usesCustomAtmosphere()) {
   camera.lookAt(camLookTarget);
 
   // 4) Nişan Durumunu ve Paralaksız 3D Hedef Noktasını Güncelle
-  // Sağ tık artık yalnızca kamera yakınlaştırma (zoom); kafa takibi ve F ile nişana ateş her zaman aktif
+  // Sağ tık artık yalnızca kamera yakınlaştırma (zoom); kafa takibi ve F / Sol Tık ile ateş her zaman aktif
   aimState.active = !isPaused;
+  aimState.isZooming = !isPaused && isAiming;
   if (isAiming) {
     aimState.targetYaw = aimYaw;
     aimState.targetPitch = aimPitch;

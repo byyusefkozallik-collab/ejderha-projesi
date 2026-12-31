@@ -441,16 +441,40 @@ function buildDragonRig(mats) {
     const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.15, 7), mats.scaleMat);
     thigh.position.y = -0.52;
     leg.add(thigh);
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 1.05, 7), mats.scaleMat);
-    shin.position.set(0, -1.45, 0.16);
-    shin.rotation.x = -0.25;
-    leg.add(shin);
+
+    // Gerçek Dirsek / Diz Eklemi (elbowPivot): Yay çekme, kılıç savurma gibi doğal bükülmeler için!
+    const elbowPivot = new THREE.Group();
+    elbowPivot.position.set(0, -1.04, 0.04);
+    const jointBall = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), mats.scaleMat);
+    elbowPivot.add(jointBall);
+
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 1.12, 7), mats.scaleMat);
+    shin.position.set(0, -0.54, 0.12);
+    shin.rotation.x = -0.22;
+    elbowPivot.add(shin);
+
+    // Bilek & El Eklemi (wristPivot): Yay tutan/çeken elin nişan açısına doğal hizalanması için!
+    const wristPivot = new THREE.Group();
+    wristPivot.position.set(0, -1.08, 0.26);
+    const wristBall = new THREE.Mesh(new THREE.SphereGeometry(0.17, 7, 6), mats.scaleMat);
+    wristPivot.add(wristBall);
+
+    const handAnchor = new THREE.Object3D();
+    handAnchor.position.set(0, -0.22, 0.18);
+    wristPivot.add(handAnchor);
+
     [-0.16, 0, 0.16].forEach((cx) => {
       const claw = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.42, 4), mats.hornMat);
-      claw.position.set(cx, -1.96, 0.45);
+      claw.position.set(cx, -0.14, 0.18);
       claw.rotation.x = Math.PI * 0.44;
-      leg.add(claw);
+      wristPivot.add(claw);
     });
+
+    elbowPivot.add(wristPivot);
+    leg.add(elbowPivot);
+    leg.userData.elbow = elbowPivot;
+    leg.userData.wrist = wristPivot;
+    leg.userData.handAnchor = handAnchor;
     model.add(leg);
     return leg;
   }
@@ -460,9 +484,40 @@ function buildDragonRig(mats) {
   const backLeftLeg = buildLegPart(-0.88, -2.25);
   const backRightLeg = buildLegPart(0.88, -2.25);
 
+  // Savaşçı İki Ayaklı Ejderha Zırh Katmanı (Rüzgar & Yıldırım için — omuz zırhları, kalça plakaları ve kuyruk ucu bıçağı)
+  const warriorArmorGroup = new THREE.Group();
+  warriorArmorGroup.visible = false;
+  [-1, 1].forEach((side) => {
+    const pauldron = new THREE.Mesh(new THREE.ConeGeometry(0.68, 1.55, 5), mats.metalMat);
+    pauldron.position.set(side * 1.48, 0.56, 1.62);
+    pauldron.rotation.set(0.18, 0, -side * 0.92);
+    warriorArmorGroup.add(pauldron);
+
+    const pauldronPlate = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.34, 1.05), mats.scaleMat);
+    pauldronPlate.position.set(side * 1.32, 0.42, 1.58);
+    pauldronPlate.rotation.z = -side * 0.38;
+    warriorArmorGroup.add(pauldronPlate);
+
+    const hipGuard = new THREE.Mesh(new THREE.ConeGeometry(0.48, 1.35, 5), mats.metalMat);
+    hipGuard.position.set(side * 1.06, -0.25, -1.25);
+    hipGuard.rotation.set(-0.4, 0, -side * 0.55);
+    warriorArmorGroup.add(hipGuard);
+  });
+  model.add(warriorArmorGroup);
+
+  // Büyük Şimşek Mızrağı için göğüs/ön pençeler arası çapa + sağ pençe fırlatma çapası (cirit duruşu)
+  const spearHoldAnchor = new THREE.Object3D();
+  spearHoldAnchor.position.set(0, -1.1, 2.35);
+  model.add(spearHoldAnchor);
+
+  const rightSpearHandAnchor = new THREE.Object3D();
+  rightSpearHandAnchor.position.set(0, -1.95, 0.35);
+  frontRightLeg.add(rightSpearHandAnchor);
+
   return {
     model,
     chestCore,
+    warriorArmorGroup,
     neckSegments,
     headGroup,
     jawPivot,
@@ -478,7 +533,9 @@ function buildDragonRig(mats) {
     frontLeftLeg,
     frontRightLeg,
     backLeftLeg,
-    backRightLeg
+    backRightLeg,
+    spearHoldAnchor,
+    rightSpearHandAnchor
   };
 }
 
@@ -708,7 +765,11 @@ export function createDragonSystem(scene, mapManager, decals) {
       timer: 0.0,
       duration: 0.65,
       startSpeed: 0.0,
-      dir: new THREE.Vector3(0, 0, -1)
+      dir: new THREE.Vector3(0, 0, -1),
+      isTornadoSpin: false,
+      spinStartYaw: 0.0,
+      spinDir: 1,
+      spinAngle: THREE.MathUtils.degToRad(120)
     },
     wingPhase: 0.0,
     flapCooldown: 0.0,
@@ -721,6 +782,7 @@ export function createDragonSystem(scene, mapManager, decals) {
   // Nişan (Aim) modu için ortak durum
   const aimState = {
     active: false,
+    isZooming: false,
     blend: 0.0,
     targetYaw: 0.0,
     targetPitch: 0.0,
@@ -742,11 +804,23 @@ export function createDragonSystem(scene, mapManager, decals) {
     tailCurlAmount: 0.0,
     jawOpenTarget: 0.0,
     spitAnimTimer: 0.0,
+    spearHoldAmount: 0.0,
+    spearSpreadAmount: 0.0,
+    spearReadyPose: 0.0,
+    spearThrowTimer: 0.0,
+    windSlashPhase: 0,       // 0: yok | 1: tek pençe oluşturma | 2: iki pençe baş üstü | 3: dikey kesme inişi
+    windSlashProgress: 0.0,
+    frostHeadYaw: 0.0,       // Buz 1 (Adula Buzul Kılıcı): doğrudan kılıç fazıyla senkron boyun/kafa yönü
+    frostHeadPitch: 0.0,
+    frostHeadRoll: 0.0,
+    fireBowPull: 0.0,        // Alev 4 (Alev Oku): görünmez yay çekme oranı (0..1)
+    fireBowReleaseTimer: 0.0,
     speedMultiplier: 1.0,
     smokeFormActive: false,
     cameraFx: {
       fovBoost: 0.0,
-      shakeIntensity: 0.0
+      shakeIntensity: 0.0,
+      distBoost: 0.0
     }
   };
 
@@ -764,6 +838,18 @@ export function createDragonSystem(scene, mapManager, decals) {
     visualState.neckTuckAmount = 0.0;
     visualState.tailCurlAmount = 0.0;
     visualState.jawOpenTarget = 0.0;
+    visualState.spearHoldAmount = 0.0;
+    visualState.spearSpreadAmount = 0.0;
+    visualState.spearReadyPose = 0.0;
+    visualState.spearThrowTimer = 0.0;
+    visualState.windSlashPhase = 0;
+    visualState.windSlashProgress = 0.0;
+    visualState.frostHeadYaw = 0.0;
+    visualState.frostHeadPitch = 0.0;
+    visualState.frostHeadRoll = 0.0;
+    visualState.fireBowPull = 0.0;
+    visualState.fireBowReleaseTimer = 0.0;
+    visualState.cameraFx.distBoost = 0.0;
     visualState.spitAnimTimer = 0.0;
     visualState.speedMultiplier = 1.0;
     visualState.smokeFormActive = false;
@@ -797,7 +883,16 @@ export function createDragonSystem(scene, mapManager, decals) {
     dragonEyeMat.color.setHex(theme.eyeColor);
     magmaGapMat.color.setHex(theme.gapBaseColor);
 
-    rig.chestCore.visible = !!theme.hasChestCore;
+    rig.chestCore.visible = !!theme.hasChestCore || !!theme.bipedalWarrior;
+    if (rig.warriorArmorGroup) {
+      rig.warriorArmorGroup.visible = !!theme.bipedalWarrior;
+    }
+    const armScale = theme.bipedalWarrior ? 1.32 : 1.0;
+    const legScale = theme.bipedalWarrior ? 1.36 : 1.0;
+    rig.frontLeftLeg.scale.set(armScale * 0.96, armScale, armScale * 0.96);
+    rig.frontRightLeg.scale.set(armScale * 0.96, armScale, armScale * 0.96);
+    rig.backLeftLeg.scale.set(legScale * 0.98, legScale, legScale * 0.98);
+    rig.backRightLeg.scale.set(legScale * 0.98, legScale, legScale * 0.98);
     if (theme.chestCoreColor !== undefined) {
       chestCoreMat.color.setHex(theme.chestCoreColor);
       chestCoreMat.emissive.setHex(theme.chestCoreColor);
@@ -862,6 +957,7 @@ export function createDragonSystem(scene, mapManager, decals) {
     if (flight.mode !== 'airborne') return;
     const spd = startSpeed !== null ? startSpeed : Math.max(18.0, flight.speed);
     flight.flare.active = true;
+    flight.flare.isTornadoSpin = false;
     flight.flare.timer = 0.0;
     flight.flare.duration = Math.max(0.35, duration);
     flight.flare.startSpeed = spd;
@@ -871,6 +967,27 @@ export function createDragonSystem(scene, mapManager, decals) {
     const fwdZ = Math.cos(flight.yaw) * Math.cos(flight.pitch);
     flight.flare.dir.set(fwdX, fwdY, fwdZ).normalize();
     visualState.wingBurstBounce = 1.0;
+  }
+
+  // Rüzgar 2 (Sağ Tık + F): Akıcı ~120° kavisli dönüş → pürüzsüz Hover geçişi
+  function triggerWindTornadoSpin(duration = 0.78, startSpeed = null, spinDir = 1) {
+    if (flight.mode !== 'airborne') return;
+    const spd = startSpeed !== null ? startSpeed : Math.max(20.0, flight.speed);
+    flight.flare.active = true;
+    flight.flare.isTornadoSpin = true;
+    flight.flare.timer = 0.0;
+    flight.flare.duration = Math.max(0.55, duration);
+    flight.flare.startSpeed = spd;
+    flight.flare.spinStartYaw = flight.yaw;
+    flight.flare.spinDir = spinDir >= 0 ? 1 : -1;
+    flight.flare.spinAngle = THREE.MathUtils.degToRad(120);
+    flight.yawRate = 0.0;
+
+    const fwdX = Math.sin(flight.yaw) * Math.cos(flight.pitch);
+    const fwdY = Math.sin(flight.pitch);
+    const fwdZ = Math.cos(flight.yaw) * Math.cos(flight.pitch);
+    flight.flare.dir.set(fwdX, fwdY, fwdZ).normalize();
+    visualState.wingBurstBounce = 0.85;
   }
 
   function resetPositionToMapSpawn() {
@@ -969,7 +1086,19 @@ export function createDragonSystem(scene, mapManager, decals) {
           wingMat: wMat
         });
 
-        sRig.chestCore.visible = !!theme.hasChestCore;
+        sRig.chestCore.visible = !!theme.hasChestCore || !!theme.bipedalWarrior;
+        if (sRig.warriorArmorGroup) sRig.warriorArmorGroup.visible = !!theme.bipedalWarrior;
+        if (theme.bipedalWarrior) {
+          sRig.frontLeftLeg.scale.set(1.26, 1.32, 1.26);
+          sRig.frontRightLeg.scale.set(1.26, 1.32, 1.26);
+          sRig.backLeftLeg.scale.set(1.32, 1.36, 1.32);
+          sRig.backRightLeg.scale.set(1.32, 1.36, 1.32);
+          sRig.frontLeftLeg.position.set(-1.46, 0.35, 1.62);
+          sRig.frontRightLeg.position.set(1.46, 0.35, 1.62);
+          sRig.frontLeftLeg.rotation.set(-0.35, 0, 0.25);
+          sRig.frontRightLeg.rotation.set(-0.35, 0, -0.25);
+          sRig.model.rotation.x = -0.52;
+        }
         sRig.wingCrystalGroups.forEach((grp) => { grp.visible = !!theme.hasWingCrystals; });
         const sMorphs = attachElementalMorphKits(sRig);
         sMorphs.setElement(def.id);
@@ -1287,36 +1416,64 @@ export function createDragonSystem(scene, mapManager, decals) {
         flight.speed = Math.max(flight.speed, 34.0 * passiveSpd);
       }
 
-      // Rüzgar 2: Kuadratik Frenleme (Flare) → Otomatik Hover Geçişi
+      // Rüzgar 2: Kuadratik Frenleme (Flare) VEYA Akıcı ~120° Hortum Dönüşü → Pürüzsüz Hover Geçişi
       if (flight.flare.active) {
         flight.flare.timer += safeDt;
         const u = THREE.MathUtils.clamp(flight.flare.timer / flight.flare.duration, 0, 1);
-        const curSpd = flight.flare.startSpeed * (1.0 - u) * (1.0 - u); // v(t) = v0 * (1 - u)^2
 
-        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.1 * agility, safeDt * 6);
-        flight.yaw += flight.yawRate * safeDt;
-        flight.speed = curSpd;
-
-        // Burnu hafifçe yukarı kaldır, suya/yere yakınsa güvenli kaldırma uygula
         const groundBelow = Math.max(0.0, mapManager.getLandingSupportHeight(
           dragonRoot.position.x, dragonRoot.position.y, dragonRoot.position.z
         ));
         const nearSurfaceLift = dragonRoot.position.y - groundBelow < 18.0 ? 7.5 * (1.0 - u) : 2.2 * (1.0 - u);
 
-        flight.vel.set(
-          flight.flare.dir.x * curSpd,
-          Math.max(nearSurfaceLift, flight.flare.dir.y * curSpd * 0.45 + nearSurfaceLift),
-          flight.flare.dir.z * curSpd
-        );
-        flight.pitch = THREE.MathUtils.lerp(flight.pitch, 0.3 * (1.0 - u * 0.5), safeDt * 9);
-        flight.roll = THREE.MathUtils.lerp(flight.roll, 0, safeDt * 8);
-        flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, u, safeDt * 8);
-        visualState.wingFlareAmount = Math.sin(u * Math.PI);
+        if (flight.flare.isTornadoSpin) {
+          // Ease-out ~120° tek parça akıcı kavisli dönüş: sonunda hover duruşu (roll=0, pitch=0.04, hoverBlend=1) ile 0 sıçramalı birleşir!
+          const easeOut = 1.0 - Math.pow(1.0 - u, 2.5);
+          const curSpd = flight.flare.startSpeed * Math.pow(1.0 - u, 1.85);
+          const sweepAngle = flight.flare.spinDir * flight.flare.spinAngle * easeOut;
+          flight.yaw = flight.flare.spinStartYaw + sweepAngle;
+          flight.yawRate = 0.0;
+          flight.speed = curSpd;
+
+          // Yatay momentumu yana kavisli bir savrulmayla toplar (dönüş yönünde zarif yay)
+          const velYaw = flight.flare.spinStartYaw + sweepAngle * 0.55;
+          flight.vel.set(
+            Math.sin(velYaw) * curSpd,
+            Math.max(nearSurfaceLift, flight.flare.dir.y * curSpd * 0.35 + nearSurfaceLift),
+            Math.cos(velYaw) * curSpd
+          );
+
+          const arcEnv = Math.sin(u * Math.PI);
+          const targetPitch = THREE.MathUtils.lerp(0.24 * arcEnv, 0.04, easeOut);
+          const targetRoll = -flight.flare.spinDir * 0.68 * arcEnv * (1.0 - u * 0.25);
+          flight.pitch = THREE.MathUtils.lerp(flight.pitch, targetPitch, 1.0 - Math.exp(-safeDt * 12.0));
+          flight.roll = THREE.MathUtils.lerp(flight.roll, targetRoll, 1.0 - Math.exp(-safeDt * 12.0));
+          flight.hoverBlend = THREE.MathUtils.smoothstep(u, 0.12, 1.0);
+          visualState.wingFlareAmount = arcEnv * 0.85;
+        } else {
+          const curSpd = flight.flare.startSpeed * (1.0 - u) * (1.0 - u); // v(t) = v0 * (1 - u)^2
+
+          flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, turnInput * 1.1 * agility, safeDt * 6);
+          flight.yaw += flight.yawRate * safeDt;
+          flight.speed = curSpd;
+
+          flight.vel.set(
+            flight.flare.dir.x * curSpd,
+            Math.max(nearSurfaceLift, flight.flare.dir.y * curSpd * 0.45 + nearSurfaceLift),
+            flight.flare.dir.z * curSpd
+          );
+          flight.pitch = THREE.MathUtils.lerp(flight.pitch, 0.3 * (1.0 - u * 0.5), safeDt * 9);
+          flight.roll = THREE.MathUtils.lerp(flight.roll, 0, safeDt * 8);
+          flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, u, safeDt * 8);
+          visualState.wingFlareAmount = Math.sin(u * Math.PI);
+        }
 
         if (u >= 1.0) {
           flight.flare.active = false;
+          flight.flare.isTornadoSpin = false;
           flight.hoverMode = true;
           flight.hoverBlend = 1.0;
+          flight.roll = 0.0;
           flight.speed = 0.0;
           flight.vel.set(0, 0, 0);
           visualState.wingFlareAmount = 0.0;
@@ -1326,8 +1483,14 @@ export function createDragonSystem(scene, mapManager, decals) {
         const targetHover = flight.hoverMode ? 1.0 : 0.0;
         flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, targetHover, safeDt * 4.5);
 
-        const targetYawRate = turnInput * (flight.hoverMode ? 1.85 : 1.38) * agility;
-        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, targetYawRate, safeDt * (6.5 * agility));
+        // Aşırı hızda (ör. Şimşek Atılışı + Shift > 95 m/sn) ileri ivme keskin dönüşleri sınırlar (Sion ultisi gibi geniş/yuvarlak yaylar)
+        const extremeSpeedT = flight.hoverMode ? 0.0 : THREE.MathUtils.clamp((flight.speed - 95.0) / 95.0, 0, 1);
+        const extremeTurnScale = THREE.MathUtils.lerp(1.0, 0.30, extremeSpeedT);
+        const extremeYawLerp = THREE.MathUtils.lerp(6.5 * agility, 2.2, extremeSpeedT);
+        const extremePitchScale = THREE.MathUtils.lerp(1.0, 0.45, extremeSpeedT);
+
+        const targetYawRate = turnInput * (flight.hoverMode ? 1.85 : 1.38) * agility * extremeTurnScale;
+        flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, targetYawRate, safeDt * extremeYawLerp);
         flight.yaw += flight.yawRate * safeDt;
 
         const fwdX = Math.sin(flight.yaw);
@@ -1353,9 +1516,13 @@ export function createDragonSystem(scene, mapManager, decals) {
           flight.roll = THREE.MathUtils.lerp(flight.roll, -turnInput * 0.22, safeDt * 6);
         } else {
           const pitchIn = isLocked ? 0 : (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
-          const maxPitch = activeTheme && activeTheme.maxDivePitch ? activeTheme.maxDivePitch : 0.72;
-          const targetPitch = isLocked ? 0.0 : THREE.MathUtils.clamp(pitchIn * maxPitch, -maxPitch, 0.68);
-          flight.pitch = THREE.MathUtils.lerp(flight.pitch, targetPitch, safeDt * (isLocked ? 4.5 : 4.2 * agility));
+          const maxPitch = (activeTheme && activeTheme.maxDivePitch ? activeTheme.maxDivePitch : 0.72) * THREE.MathUtils.lerp(1.0, 0.65, extremeSpeedT);
+          const targetPitch = isLocked ? 0.0 : THREE.MathUtils.clamp(pitchIn * maxPitch, -maxPitch, 0.62);
+          flight.pitch = THREE.MathUtils.lerp(
+            flight.pitch,
+            targetPitch,
+            safeDt * (isLocked ? 4.5 : 4.2 * agility * extremePitchScale)
+          );
 
           if (flight.speedOverride !== null && !isLocked) {
             flight.speed = flight.speedOverride;
@@ -1363,10 +1530,11 @@ export function createDragonSystem(scene, mapManager, decals) {
             const boost = flight.baseCruiseSpeed;
             const diveGain = -Math.sin(flight.pitch) * 24.0;
             const rawTarget = (boost + diveGain + (isLocked ? 0 : flight.flapBoost * 16.0)) * spdMul;
+            const maxAirSpeed = Math.max(108.0, 108.0 * Math.min(3.5, spdMul));
             const targetSpeed = THREE.MathUtils.clamp(
               isLocked ? Math.max(34.0 * passiveSpd, rawTarget) : rawTarget,
               20.0,
-              108.0
+              maxAirSpeed
             );
             flight.speed = THREE.MathUtils.lerp(flight.speed, targetSpeed, safeDt * 2.8);
           }
@@ -1376,15 +1544,23 @@ export function createDragonSystem(scene, mapManager, decals) {
           flight.vel.z = fwdZ * cosP * flight.speed;
           flight.vel.y = Math.sin(flight.pitch) * flight.speed;
 
-          const targetRoll = isLocked ? 0.0 : THREE.MathUtils.clamp(-flight.yawRate * (0.34 / Math.sqrt(agility)), -0.56, 0.56);
-          flight.roll = THREE.MathUtils.lerp(flight.roll, targetRoll, safeDt * (isLocked ? 9.0 : 5.5 * agility));
+          const rollLimit = THREE.MathUtils.lerp(0.56, 0.42, extremeSpeedT);
+          const targetRoll = isLocked
+            ? 0.0
+            : THREE.MathUtils.clamp(-flight.yawRate * (0.34 / Math.sqrt(agility)), -rollLimit, rollLimit);
+          flight.roll = THREE.MathUtils.lerp(
+            flight.roll,
+            targetRoll,
+            safeDt * (isLocked ? 9.0 : THREE.MathUtils.lerp(5.5 * agility, 2.8, extremeSpeedT))
+          );
         }
       }
 
-      // v_toplam = v_oyuncu + v_dış + yüksek hızda tünelleme önleyici alt-adımlı (sub-step) taşıma
+      // v_toplam = v_oyuncu + v_dış + %300 aşırı hızda dahi tünellemeyi önleyen dinamik alt-adımlı (sub-step) taşıma
       tmpTotalVel.copy(flight.vel).add(flight.externalVelocity);
       const totalSpeed = tmpTotalVel.length();
-      const subSteps = totalSpeed > 52.0 ? 3 : (totalSpeed > 32.0 ? 2 : 1);
+      const frameDist = totalSpeed * safeDt;
+      const subSteps = Math.min(10, Math.max(1, Math.ceil(frameDist / 1.15)));
       const stepDt = safeDt / subSteps;
 
       for (let s = 0; s < subSteps; s++) {
@@ -1456,8 +1632,35 @@ export function createDragonSystem(scene, mapManager, decals) {
     dragonRoot.rotation.y = flight.yaw;
     dragonRoot.rotation.x = -flight.pitch + turbPitch + shockJitterPitch;
     dragonRoot.rotation.z = flight.roll + turbRoll + shockJitterRoll;
-    // Dikey uçuş (Hover) duruşu: Gövde ~44° yukarı dikilir, normal uçuşta 0'a döner
-    rig.model.rotation.x = -flight.hoverBlend * 0.76;
+    // Dikey uçuş (Hover) duruşu + Savaşçı İki Ayaklı Ejderha dik duruşu + Gerçek Okçu Yan Duruşu!
+    // YXZ sırası KRİTİK: Önce dünya dikey ekseni (Y) etrafında yan okçu duruşuna döner, sonra X ile dikleşir!
+    rig.model.rotation.order = 'YXZ';
+    const isBipedal = Boolean(activeTheme && activeTheme.bipedalWarrior);
+    const fbPullTorso = THREE.MathUtils.clamp(visualState.fireBowPull || 0.0, 0, 1);
+    const fbRelTorso = visualState.fireBowReleaseTimer > 0
+      ? Math.sin((visualState.fireBowReleaseTimer / 0.28) * Math.PI) * 0.75
+      : 0.0;
+    const bowStance = Math.max(fbPullTorso, fbRelTorso);
+
+    const uprightBlend = isBipedal
+      ? Math.max(flight.hoverBlend, flight.mode === 'grounded' && !flight.isSliding ? 1.0 : 0.0)
+      : flight.hoverBlend;
+    const baseUprightX = -uprightBlend * (isBipedal ? 0.88 : 0.76);
+    // Okçu duruşunda gövde neredeyse dimdik (-1.22 rad) durur ki kollar tam yatay omuz hattında yay çeksin!
+    rig.model.rotation.x = THREE.MathUtils.lerp(baseUprightX, -1.22, bowStance);
+
+    const spReadyTorso = THREE.MathUtils.clamp(visualState.spearReadyPose || 0.0, 0, 1);
+    const spThrowTwist = visualState.spearThrowTimer > 0
+      ? Math.sin((visualState.spearThrowTimer / 0.36) * Math.PI) * 0.34
+      : 0.0;
+    // Okçu yan duruşu (Simetrik) + Fare Nişan Takibi: Gövde -1.50 rad yan döner VE fareyle (aimState.currentYaw) birebir sağa-sola döner!
+    const bowAimYawFollow = bowStance * (aimState.currentYaw || 0.0);
+    const targetModelY = -spReadyTorso * 0.24 + spThrowTwist - bowStance * 1.50 + bowAimYawFollow;
+    rig.model.rotation.y = THREE.MathUtils.lerp(
+      rig.model.rotation.y,
+      targetModelY,
+      1.0 - Math.exp(-safeDt * 18.0)
+    );
 
     // --- KANAT, BOYUN, KAFA (NİŞAN DAHİL), ÇENE VE KUYRUK ANİMASYONU ---
     const isGrounded = flight.mode === 'grounded';
@@ -1483,7 +1686,13 @@ export function createDragonSystem(scene, mapManager, decals) {
     const fold = THREE.MathUtils.clamp(visualState.wingFoldAmount, 0, 1);
     const bounce = visualState.wingBurstBounce;
     const flareSpread = THREE.MathUtils.clamp(visualState.wingFlareAmount, 0, 1);
-    const flapAmp = (isGrounded ? 0.04 : (isHovering ? 0.68 : (flight.pitch > 0.1 || keys.ShiftLeft || flight.flapBoost > 0.1 ? 0.48 : 0.24))) * (1.0 - fold * 0.78) * (1.0 - flareSpread * 0.65);
+    // Aşırı hızda kanatlar aerodinamik olarak geriye/süzülme pozisyonuna sabitlenir (doğal olmayan hızlı çırpmayı engeller)
+    const highSpeedWingTuck = isGrounded ? 0.0 : THREE.MathUtils.clamp((flight.speed - 98.0) / 55.0, 0, 1);
+    const flapAmp =
+      (isGrounded ? 0.04 : (isHovering ? 0.68 : (flight.pitch > 0.1 || keys.ShiftLeft || flight.flapBoost > 0.1 ? 0.48 : 0.24))) *
+      (1.0 - fold * 0.78) *
+      (1.0 - flareSpread * 0.65) *
+      (1.0 - highSpeedWingTuck * 0.82);
     const flapAngle = Math.sin(flight.wingPhase) * flapAmp;
     const microBank = isGrounded ? 0 : flight.roll * 0.24;
 
@@ -1547,6 +1756,10 @@ export function createDragonSystem(scene, mapManager, decals) {
       visualState.spitAnimTimer = Math.max(0, visualState.spitAnimTimer - safeDt);
       spitPulse = Math.sin((visualState.spitAnimTimer / 0.36) * Math.PI);
     }
+    // Buz 1 (Adula Buzul Kılıcı): Kılıç oluşma -> gerilme -> savurma fazıyla %100 senkron boyun + kafa hareketi!
+    const frostSwingYaw = visualState.frostHeadYaw || 0.0;
+    const frostSwingPitch = visualState.frostHeadPitch || 0.0;
+    const frostSwingRoll = visualState.frostHeadRoll || 0.0;
     const tuck = THREE.MathUtils.clamp(visualState.neckTuckAmount, 0, 1);
     const ab = aimState.blend;
 
@@ -1556,18 +1769,22 @@ export function createDragonSystem(scene, mapManager, decals) {
       THREE.MathUtils.lerp(0.05, 0.22, flight.hoverBlend) - spitPulse * 0.1 + tuck * 0.14
     ];
 
+    // Gövde okçu duruşunda -1.50 rad yana döndüğünde, boyun + kafa ters yöne (+1.42 rad) dönerek omzunun üzerinden TAM HEDEFE bakar!
+    // Gövde zaten aimState.currentYaw ile döndüğü için okçu duruşunda kafa ekstra çift dönmez (1 - bowStance)
+    const bowNeckCompYaw = bowStance * 1.42;
+    const headAimYawEff = aimState.currentYaw * (1.0 - bowStance);
     rig.neckSegments[0].position.z = 2.25 + spitPulse * 0.65 - tuck * 0.42 + bounce * 0.55;
     for (let i = 0; i < 3; i++) {
       const w = NECK_AIM_WEIGHTS[i];
-      const segPitch = baseNeckPitch[i] * (1.0 - ab * 0.85) + (-aimState.currentPitch * w);
-      const segYaw = idleNeckYaw * (1.0 - ab) + aimState.currentYaw * w;
+      const segPitch = baseNeckPitch[i] * (1.0 - ab * 0.85) + (-aimState.currentPitch * w) + frostSwingPitch * w;
+      const segYaw = idleNeckYaw * (1.0 - ab) + headAimYawEff * w + frostSwingYaw * (0.24 + i * 0.10) + bowNeckCompYaw * (0.22 + i * 0.08);
       rig.neckSegments[i].rotation.x = segPitch;
-      rig.neckSegments[i].rotation.y = THREE.MathUtils.lerp(rig.neckSegments[i].rotation.y, segYaw, 1.0 - Math.exp(-safeDt * 14.0));
+      rig.neckSegments[i].rotation.y = THREE.MathUtils.lerp(rig.neckSegments[i].rotation.y, segYaw, 1.0 - Math.exp(-safeDt * 20.0));
     }
 
-    rig.headGroup.rotation.y = aimState.currentYaw * HEAD_AIM_WEIGHT;
-    rig.headGroup.rotation.x = -aimState.currentPitch * HEAD_AIM_WEIGHT;
-    rig.headGroup.rotation.z = -aimState.currentYaw * 0.12 * ab;
+    rig.headGroup.rotation.y = headAimYawEff * HEAD_AIM_WEIGHT + frostSwingYaw * 0.46 + bowNeckCompYaw * 0.42;
+    rig.headGroup.rotation.x = -aimState.currentPitch * HEAD_AIM_WEIGHT + frostSwingPitch * 0.45;
+    rig.headGroup.rotation.z = -aimState.currentYaw * 0.12 * ab + frostSwingRoll;
 
     const targetJaw = Math.max(
       visualState.jawOpenTarget,
@@ -1594,6 +1811,197 @@ export function createDragonSystem(scene, mapManager, decals) {
       rig.frontRightLeg.rotation.x = isGrounded ? -legPitch : legPitch;
       rig.backLeftLeg.rotation.x = isGrounded ? -legPitch : legPitch;
       rig.backRightLeg.rotation.x = legPitch;
+    }
+
+    // Yıldırım 4 (Büyük Şimşek Mızrağı):
+    // 1) Dolumda ön pençeler göğüste birleşip açılır (spearHoldAmount / spearSpreadAmount)
+    // 2) Fullenince cirit atma pozisyonu (spearReadyPose): Sağ kol yukarı-geriye kurulur, sol kol hedefe uzanır!
+    // 3) Atış anında (spearThrowTimer): Sağ kol hızla ileri-aşağı savrulup fırlatma hareketi yapar!
+    if (visualState.spearThrowTimer > 0) {
+      visualState.spearThrowTimer = Math.max(0, visualState.spearThrowTimer - safeDt);
+    }
+    const spHold = THREE.MathUtils.clamp(visualState.spearHoldAmount || 0.0, 0, 1);
+    const spSpread = THREE.MathUtils.clamp(visualState.spearSpreadAmount || 0.0, 0, 1);
+    const spReady = THREE.MathUtils.clamp(visualState.spearReadyPose || 0.0, 0, 1);
+    const spThrowProg = visualState.spearThrowTimer > 0 ? 1.0 - visualState.spearThrowTimer / 0.36 : 0.0;
+    const spThrowEnv = visualState.spearThrowTimer > 0 ? Math.sin(spThrowProg * Math.PI) : 0.0;
+    const wsPhase = visualState.windSlashPhase || 0;
+    const wsProg = THREE.MathUtils.clamp(visualState.windSlashProgress || 0.0, 0, 1);
+    const shX = isBipedal ? 1.48 : 0.82;
+    const shY = isBipedal ? 0.38 : -0.45;
+    const shZ = isBipedal ? 1.62 : 1.25;
+
+    if (isBipedal) {
+      rig.backLeftLeg.position.set(-1.02, -0.48, -1.75);
+      rig.backRightLeg.position.set(1.02, -0.48, -1.75);
+    } else {
+      rig.backLeftLeg.position.set(-0.88, -0.45, -2.25);
+      rig.backRightLeg.position.set(0.88, -0.45, -2.25);
+    }
+
+    const fbPull = THREE.MathUtils.clamp(visualState.fireBowPull || 0.0, 0, 1);
+    if (visualState.fireBowReleaseTimer > 0) {
+      visualState.fireBowReleaseTimer = Math.max(0, visualState.fireBowReleaseTimer - safeDt);
+    }
+    const fbRel = visualState.fireBowReleaseTimer > 0 ? Math.sin((visualState.fireBowReleaseTimer / 0.28) * Math.PI) : 0.0;
+    const leftElbow = rig.frontLeftLeg.userData.elbow;
+    const rightElbow = rig.frontRightLeg.userData.elbow;
+    const leftWrist = rig.frontLeftLeg.userData.wrist;
+    const rightWrist = rig.frontRightLeg.userData.wrist;
+
+    if (fbPull > 0.01 || fbRel > 0.01) {
+      // SUKUNA FUGA GERÇEK YAN OKÇU DURUŞU!
+      // Gövde YXZ sırasıyla +1.30 rad (~75°) yan dönüp -1.22 rad dikleştiğinde:
+      // - frontLeftLeg (-X omuz): TAM HEDEF YÖNÜNE (+Z) bakar! Omuzdan hedefe dümdüz uzanan YAY TUTAN ÖN KOL!
+      // - frontRightLeg (+X omuz): TAM GERİYE (-Z) bakar! Omuzdan yana açılıp dirsekten bükülerek çene/omuz hizasından KİRİŞ ÇEKEN ARKA KOL!
+      // Böylece (drawHand -> frontHand) vektörü DOĞRUDAN 0° HEDEF DOĞRULTUSUNA (+Z) oturur!
+      const p = Math.max(fbPull, fbRel * 0.7);
+      const aimPitchOffset = THREE.MathUtils.clamp(aimState.currentPitch || 0.0, -0.55, 0.55);
+
+      // Saldırı anında kolları belirgin okçu oranına hafifçe uzat
+      const bowArmScale = THREE.MathUtils.lerp(1.32, 1.56, p);
+      rig.frontLeftLeg.scale.set(1.26, bowArmScale, 1.26);
+      rig.frontRightLeg.scale.set(1.26, bowArmScale, 1.26);
+
+      // 1) ÖN KOL (frontRightLeg, +X omuz -> TAM HEDEF +Z'ye dümdüz uzanır!)
+      rig.frontRightLeg.position.set(
+        THREE.MathUtils.lerp(shX, 1.58, p),
+        THREE.MathUtils.lerp(shY, 0.08, p),
+        THREE.MathUtils.lerp(shZ, 1.85, p)
+      );
+      rig.frontRightLeg.rotation.set(
+        THREE.MathUtils.lerp(0.0, -0.14 - aimPitchOffset * 1.05, p),
+        THREE.MathUtils.lerp(0.0, 0.06, p),
+        THREE.MathUtils.lerp(-0.1, 1.56, p)
+      );
+      if (rightElbow) rightElbow.rotation.set(0.0, 0.0, 0.0);
+      if (rightWrist) rightWrist.rotation.set(0.0, 0.0, THREE.MathUtils.lerp(0.0, -0.32, p));
+
+      // 2) ARKA KİRİŞ ÇEKEN KOL (frontLeftLeg, -X omuz -> geriye açılıp dirsekten keskin bükülerek çene/göğüs hizasında ok kuyruğunu tutar!)
+      rig.frontLeftLeg.position.set(
+        THREE.MathUtils.lerp(-shX, -1.42, p),
+        THREE.MathUtils.lerp(shY, 0.05, p),
+        THREE.MathUtils.lerp(shZ, 1.82, p)
+      );
+      const drawPull = 0.25 + fbPull * 0.75;
+      rig.frontLeftLeg.rotation.set(
+        THREE.MathUtils.lerp(0.0, -0.16 - aimPitchOffset * 0.55, p),
+        THREE.MathUtils.lerp(0.0, -0.14 - drawPull * 0.22 - fbRel * 0.38, p),
+        THREE.MathUtils.lerp(0.1, -1.28 - drawPull * 0.22 - fbRel * 0.3, p)
+      );
+      if (leftElbow) {
+        leftElbow.rotation.set(
+          THREE.MathUtils.lerp(0.0, -0.12, p),
+          THREE.MathUtils.lerp(0.0, 0.18, p),
+          THREE.MathUtils.lerp(0.0, 2.52 - drawPull * 0.25 - fbRel * 0.95, p)
+        );
+      }
+      if (leftWrist) leftWrist.rotation.set(0.0, 0.0, THREE.MathUtils.lerp(0.0, -0.45, p));
+    } else {
+      if (isBipedal) {
+        rig.frontLeftLeg.scale.set(1.26, 1.32, 1.26);
+        rig.frontRightLeg.scale.set(1.26, 1.32, 1.26);
+      }
+      if (leftElbow) leftElbow.rotation.set(0, 0, 0);
+      if (rightElbow) rightElbow.rotation.set(0, 0, 0);
+      if (leftWrist) leftWrist.rotation.set(0, 0, 0);
+      if (rightWrist) rightWrist.rotation.set(0, 0, 0);
+    }
+
+    if (fbPull > 0.01 || fbRel > 0.01) {
+      // Yay pozu yukarıda uygulandı
+    } else if (wsPhase === 1) {
+      // Aşama 1 (İaijutsu Sağdan Kına Yerleşme): Sağ el sağ beldeki kını kavrar, sol el kabzaya uzanır (0 içe girme!)
+      rig.frontRightLeg.position.set(
+        THREE.MathUtils.lerp(shX, 1.62, wsProg),
+        THREE.MathUtils.lerp(shY, 0.12, wsProg),
+        THREE.MathUtils.lerp(shZ, 1.35, wsProg)
+      );
+      rig.frontRightLeg.rotation.set(
+        THREE.MathUtils.lerp(0.1, 0.42, wsProg),
+        0,
+        THREE.MathUtils.lerp(-0.15, 0.22, wsProg)
+      );
+      rig.frontLeftLeg.position.set(
+        THREE.MathUtils.lerp(-shX, -1.32, wsProg),
+        THREE.MathUtils.lerp(shY, -0.18, wsProg),
+        THREE.MathUtils.lerp(shZ, 1.48, wsProg)
+      );
+      rig.frontLeftLeg.rotation.set(
+        THREE.MathUtils.lerp(0.1, 0.36, wsProg),
+        0,
+        THREE.MathUtils.lerp(0.15, 0.68, wsProg)
+      );
+    } else if (wsPhase === 2) {
+      // Aşama 2 (Sağ Kında 3 Aşamalı Enerji Biriktirme): İki el gövdenin önünde kın & kabzada kilitli
+      const tension = wsProg * 0.12;
+      rig.frontRightLeg.position.set(1.62, 0.12 - tension * 0.4, 1.35);
+      rig.frontRightLeg.rotation.set(0.42 + tension, 0, 0.22);
+      rig.frontLeftLeg.position.set(-1.28, -0.22 - tension * 0.3, 1.48);
+      rig.frontLeftLeg.rotation.set(0.36 + tension, 0, 0.72);
+    } else if (wsPhase === 3) {
+      // Aşama 3 (Sağdan Aşağıdan Yukarıya Çekip Kesme!): Sağ el belde kında kalır, sol kol dışarıdan sol-yukarıya savrulur!
+      const draw = THREE.MathUtils.smoothstep(wsProg, 0.0, 0.58);
+      rig.frontRightLeg.position.set(1.66, 0.18, 1.25);
+      rig.frontRightLeg.rotation.set(0.48, 0, 0.28);
+      rig.frontLeftLeg.position.set(
+        THREE.MathUtils.lerp(-1.28, -1.72, draw),
+        THREE.MathUtils.lerp(-0.22, -0.05, draw),
+        THREE.MathUtils.lerp(1.48, 1.88, draw)
+      );
+      rig.frontLeftLeg.rotation.set(
+        THREE.MathUtils.lerp(0.36, -1.18, draw),
+        0,
+        THREE.MathUtils.lerp(0.72, -0.48, draw)
+      );
+    } else if (spThrowEnv > 0.005) {
+      // Hızlı cirit fırlatma savurma hareketi (dış omuzdan ileri-aşağı kırbaç!)
+      const whip = THREE.MathUtils.smoothstep(spThrowProg, 0.0, 0.55);
+      rig.frontRightLeg.position.set(
+        THREE.MathUtils.lerp(shX + 0.12, shX - 0.1, whip),
+        THREE.MathUtils.lerp(shY + 0.35, shY - 0.15, whip),
+        THREE.MathUtils.lerp(shZ - 0.35, shZ + 0.55, whip)
+      );
+      rig.frontRightLeg.rotation.set(
+        THREE.MathUtils.lerp(-2.55, -0.55, whip),
+        0,
+        THREE.MathUtils.lerp(-0.48, 0.2, whip)
+      );
+      rig.frontLeftLeg.position.set(-shX, shY, THREE.MathUtils.lerp(shZ + 0.35, shZ - 0.25, whip));
+      rig.frontLeftLeg.rotation.set(THREE.MathUtils.lerp(-1.42, 0.35, whip), 0, 0.38);
+    } else if (spReady > 0.005) {
+      // Referans cirit duruşu: Sağ kol dış omuzdan yukarı-geriye kurulu, sol kol ileri hedefi gösterir!
+      rig.frontRightLeg.position.set(
+        THREE.MathUtils.lerp(shX, shX + 0.12, spReady),
+        THREE.MathUtils.lerp(shY, shY + 0.38, spReady),
+        THREE.MathUtils.lerp(shZ, shZ - 0.35, spReady)
+      );
+      rig.frontRightLeg.rotation.set(
+        THREE.MathUtils.lerp(-1.24, -2.55, spReady),
+        0,
+        THREE.MathUtils.lerp(-0.2, -0.52, spReady)
+      );
+      rig.frontLeftLeg.position.set(-shX, shY + 0.08 * spReady, THREE.MathUtils.lerp(shZ, shZ + 0.38, spReady));
+      rig.frontLeftLeg.rotation.set(
+        THREE.MathUtils.lerp(-1.24, -1.48, spReady),
+        0,
+        THREE.MathUtils.lerp(0.2, 0.28, spReady)
+      );
+    } else if (spHold > 0.005) {
+      const targetX = THREE.MathUtils.lerp(0.65, shX + 0.08, spSpread);
+      const targetZ = THREE.MathUtils.lerp(shZ, shZ + 0.45, spHold);
+      const targetRotZ = THREE.MathUtils.lerp(0.45, -0.35, spSpread);
+      rig.frontLeftLeg.position.set(THREE.MathUtils.lerp(-shX, -targetX, spHold), shY, targetZ);
+      rig.frontRightLeg.position.set(THREE.MathUtils.lerp(shX, targetX, spHold), shY, targetZ);
+      rig.frontLeftLeg.rotation.x = THREE.MathUtils.lerp(rig.frontLeftLeg.rotation.x, -1.24, spHold);
+      rig.frontRightLeg.rotation.x = THREE.MathUtils.lerp(rig.frontRightLeg.rotation.x, -1.24, spHold);
+      rig.frontLeftLeg.rotation.z = targetRotZ * spHold;
+      rig.frontRightLeg.rotation.z = -targetRotZ * spHold;
+    } else {
+      rig.frontLeftLeg.position.set(-shX, shY, shZ);
+      rig.frontRightLeg.position.set(shX, shY, shZ);
+      rig.frontLeftLeg.rotation.z = isBipedal ? 0.24 : 0;
+      rig.frontRightLeg.rotation.z = isBipedal ? -0.24 : 0;
     }
 
     // --- GÖVDE VE GÖĞÜS PARILTI KATMANI + GECE MODU UYUMU ---
@@ -1696,9 +2104,18 @@ export function createDragonSystem(scene, mapManager, decals) {
     visualState,
     getActiveDragonId: () => activeDragonId,
     getActiveTheme: () => activeTheme,
+    getBowHandWorldPositions(frontOut, drawOut) {
+      dragonRoot.updateMatrixWorld(true);
+      // Simetrik yan okçu duruşunda frontRightLeg (+X) TAM HEDEF (+Z) yönündeki ön el, frontLeftLeg (-X) gerideki çeken el!
+      const frontHand = rig.frontRightLeg && rig.frontRightLeg.userData.handAnchor;
+      const drawHand = rig.frontLeftLeg && rig.frontLeftLeg.userData.handAnchor;
+      if (frontHand && frontOut) frontHand.getWorldPosition(frontOut);
+      if (drawHand && drawOut) drawHand.getWorldPosition(drawOut);
+    },
     applyTheme,
     applyExternalImpulse,
     triggerWindFlare,
+    triggerWindTornadoSpin,
     resetVisualState,
     resetPositionToMapSpawn,
     renderStaticDragonShowcase,

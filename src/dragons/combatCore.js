@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { initAudio, playSteamSound, silenceAllAudio } from '../core/audio.js';
+import { initAudio, playSteamSound, silenceAllAudio, playChargeMilestoneCue } from '../core/audio.js';
 import { emitEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { createCombatEntity, STATUS_REGISTRY, registerStatusEffect } from '../core/combatStatus.js';
@@ -9,20 +9,25 @@ const MAX_TARGET_EXT_SPEED = 30.0;
 export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonRegistry) {
   const { dragonRoot, mouthAnchor, mouthChargeCore, mouthLight, aimState } = dragonSys;
 
-  // HUD Referansları (Genişletilebilir 3+ Yetenek Slotu)
+  // HUD Referansları (Genişletilebilir 4 Yetenek Slotu)
   const slot1El = document.getElementById('slot-1');
   const slot2El = document.getElementById('slot-2');
   const slot3El = document.getElementById('slot-3');
+  const slot4El = document.getElementById('slot-4');
   const slot1IconEl = slot1El.querySelector('.ability-icon');
   const slot1NameEl = slot1El.querySelector('.ability-name');
   const slot2IconEl = slot2El.querySelector('.ability-icon');
   const slot2NameEl = slot2El.querySelector('.ability-name');
   const slot3IconEl = slot3El ? slot3El.querySelector('.ability-icon') : null;
   const slot3NameEl = slot3El ? slot3El.querySelector('.ability-name') : null;
+  const slot4IconEl = slot4El ? slot4El.querySelector('.ability-icon') : null;
+  const slot4NameEl = slot4El ? slot4El.querySelector('.ability-name') : null;
   const slot1CdBar = document.getElementById('slot-1-cd-bar');
   const slot1CdFill = document.getElementById('slot-1-cd-fill');
   const slot3CdBar = document.getElementById('slot-3-cd-bar');
   const slot3CdFill = document.getElementById('slot-3-cd-fill');
+  const slot4CdBar = document.getElementById('slot-4-cd-bar');
+  const slot4CdFill = document.getElementById('slot-4-cd-fill');
 
   const chargeBarEl = document.getElementById('dragon-charge-bar');
   const chargeLabelEl = document.getElementById('charge-label');
@@ -739,7 +744,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     const glow = t.hudGlow || 'rgba(255, 115, 25, 0.35)';
     const barGrad = t.hudBarGradient || 'linear-gradient(90deg, #ff7b00, #ffd166)';
 
-    [slot1El, slot2El, slot3El, chargeBarEl].forEach((el) => {
+    [slot1El, slot2El, slot3El, slot4El, chargeBarEl].forEach((el) => {
       if (!el) return;
       el.style.setProperty('--dragon-accent', accent);
       el.style.setProperty('--dragon-glow', glow);
@@ -765,6 +770,34 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         slot3El.style.display = 'none';
       }
     }
+
+    if (slot4El) {
+      if (t.slot4) {
+        slot4El.style.display = '';
+        if (slot4IconEl) slot4IconEl.textContent = t.slot4.icon;
+        if (slot4NameEl) slot4NameEl.textContent = t.slot4.name;
+        slot4El.title = t.slot4.title;
+      } else {
+        slot4El.style.display = 'none';
+      }
+    }
+  }
+
+  // Sesli dolum takip durumu (ekranda bar göstermeden eşik/kademe/tam dolum sesleri üretir)
+  const chargeAudioTracker = {
+    wasCharging: false,
+    prevRatio: 0.0,
+    passedThreshold: false,
+    passedMid: false,
+    playedMax: false
+  };
+
+  function resetChargeAudioTracker() {
+    chargeAudioTracker.wasCharging = false;
+    chargeAudioTracker.prevRatio = 0.0;
+    chargeAudioTracker.passedThreshold = false;
+    chargeAudioTracker.passedMid = false;
+    chargeAudioTracker.playedMax = false;
   }
 
   function updateHudFromState(hud) {
@@ -784,42 +817,76 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       }
     }
 
+    if (slot4CdBar && slot4CdFill) {
+      if (hud && hud.slot4CooldownRatio > 0) {
+        slot4CdBar.classList.add('visible');
+        slot4CdFill.style.width = `${THREE.MathUtils.clamp((1 - hud.slot4CooldownRatio) * 100, 0, 100)}%`;
+      } else {
+        slot4CdBar.classList.remove('visible');
+      }
+    }
+
     if (hud && hud.slot1DynamicName) {
       slot1NameEl.textContent = hud.slot1DynamicName;
     } else if (activeDragonDef) {
       slot1NameEl.textContent = activeDragonDef.theme.slot1.name;
     }
 
-    if (hud && hud.showChargeBar) {
-      chargeBarEl.classList.add('visible');
-      chargeBarEl.classList.toggle('maxed', !!hud.isMaxed);
-      chargeBarEl.classList.toggle('armed-blink', !!hud.isArmedBlink);
-      chargeLabelEl.textContent = hud.chargeLabel || '';
-      chargeMultEl.textContent = hud.chargeValueText || '';
-      chargeFillEl.style.width = `${THREE.MathUtils.clamp((hud.chargeRatio || 0) * 100, 0, 100)}%`;
+    // Ekranda ejderha yanında açılan yetenek dolum barı gizli kalır — doluluk tamamen SESLE takip edilir!
+    if (chargeBarEl) {
+      chargeBarEl.classList.remove('visible', 'maxed', 'armed-blink');
+    }
+    if (chargeThresholdEl) {
+      chargeThresholdEl.style.display = 'none';
+      chargeThresholdEl.classList.remove('passed');
+    }
 
-      if (hud.barColorOverride) {
-        chargeFillEl.style.background = hud.barColorOverride;
-      } else {
-        chargeFillEl.style.background = '';
+    // Sesli Dolum Takibi: Şarj artarken eşik / %50 / %100 (tam dolum) kademelerini ejderhanın kendi ses tonuyla bildirir!
+    if (hud && hud.showChargeBar) {
+      const ratio = THREE.MathUtils.clamp(hud.chargeRatio || 0, 0, 1);
+      const isRising = !chargeAudioTracker.wasCharging || ratio >= chargeAudioTracker.prevRatio - 0.02;
+      const elemId = activeDragonDef ? activeDragonDef.id : 'fire';
+
+      if (!chargeAudioTracker.wasCharging) {
+        chargeAudioTracker.wasCharging = true;
+        chargeAudioTracker.passedThreshold = false;
+        chargeAudioTracker.passedMid = false;
+        chargeAudioTracker.playedMax = false;
+      } else if (ratio < chargeAudioTracker.prevRatio - 0.18) {
+        // Yeni bir şarj döngüsü başladıysa eşikleri sıfırla
+        chargeAudioTracker.passedThreshold = false;
+        chargeAudioTracker.passedMid = false;
+        chargeAudioTracker.playedMax = false;
       }
 
-      if (chargeThresholdEl) {
-        if (hud.thresholdMark !== undefined && hud.thresholdMark !== null) {
-          chargeThresholdEl.style.display = 'block';
-          chargeThresholdEl.style.left = `${hud.thresholdMark * 100}%`;
-          chargeThresholdEl.classList.toggle('passed', (hud.chargeRatio || 0) >= hud.thresholdMark);
-        } else {
-          chargeThresholdEl.style.display = 'none';
-          chargeThresholdEl.classList.remove('passed');
+      if (isRising) {
+        if (
+          hud.thresholdMark !== undefined &&
+          hud.thresholdMark !== null &&
+          !chargeAudioTracker.passedThreshold &&
+          ratio >= hud.thresholdMark &&
+          !hud.isMaxed
+        ) {
+          chargeAudioTracker.passedThreshold = true;
+          playChargeMilestoneCue(elemId, 1, false);
+        } else if (
+          (hud.thresholdMark === undefined || hud.thresholdMark === null) &&
+          !chargeAudioTracker.passedMid &&
+          ratio >= 0.5 &&
+          !hud.isMaxed
+        ) {
+          chargeAudioTracker.passedMid = true;
+          playChargeMilestoneCue(elemId, 1, false);
+        }
+
+        if ((hud.isMaxed || ratio >= 0.995) && !chargeAudioTracker.playedMax) {
+          chargeAudioTracker.playedMax = true;
+          playChargeMilestoneCue(elemId, 3, true);
         }
       }
-    } else {
-      chargeBarEl.classList.remove('visible', 'maxed', 'armed-blink');
-      if (chargeThresholdEl) {
-        chargeThresholdEl.style.display = 'none';
-        chargeThresholdEl.classList.remove('passed');
-      }
+      chargeAudioTracker.prevRatio = ratio;
+    } else if (chargeAudioTracker.wasCharging) {
+      resetChargeAudioTracker();
     }
   }
 
@@ -841,8 +908,8 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       activeController.onSelect();
     }
 
-    // Seçilen ejderhada 3. slot yoksa aktif slotu 1'e çek
-    if (activeAbility === 3 && !nextDef.theme.slot3) {
+    // Seçilen ejderhada aktif slot yoksa 1'e çek
+    if ((activeAbility === 3 && !nextDef.theme.slot3) || (activeAbility === 4 && !nextDef.theme.slot4)) {
       activeAbility = 1;
     }
     document.querySelectorAll('.ability-slot').forEach((el, idx) => {
@@ -910,6 +977,28 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     }
   }
 
+  function shouldSuppressRightClickZoom() {
+    if (activeController && typeof activeController.shouldSuppressRightClickZoom === 'function') {
+      return Boolean(activeController.shouldSuppressRightClickZoom(activeAbility));
+    }
+    return false;
+  }
+
+  function handleRightClickPress() {
+    if (playerEntity.isControlLocked()) return;
+    initAudio();
+    if (activeController && activeController.onRightClickPress) {
+      activeController.onRightClickPress(activeAbility);
+    }
+  }
+
+  function handleRightClickRelease() {
+    if (playerEntity.isControlLocked()) return;
+    if (activeController && activeController.onRightClickRelease) {
+      activeController.onRightClickRelease(activeAbility);
+    }
+  }
+
   function triggerSelfShockTest() {
     playerEntity.triggerShock(COMBAT_CONFIG.dragons.lightning.shockDuration, 0);
     spawnSurfaceParticles(dragonRoot.position, 14, 0xfacc15, 1.35, 6.0);
@@ -932,6 +1021,9 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     if (steamAudioTimer > 0) steamAudioTimer = Math.max(0, steamAudioTimer - safeDt);
 
     getMouthWorldPosition(tmpMouthPos);
+    playerEntity.currentSpeed = dragonSys.flight.isGrounded
+      ? (dragonSys.flight.isSliding ? dragonSys.flight.slideSpeed : Math.abs(dragonSys.flight.speed))
+      : dragonSys.flight.speed;
     playerEntity.update(safeDt);
     dragonSys.flight.statusMoveMult = playerEntity.getMoveSpeedMultiplier();
     dragonSys.flight.statusTurnMult = playerEntity.getTurnSpeedMultiplier();
@@ -1047,6 +1139,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     slot1El,
     slot2El,
     slot3El,
+    slot4El,
     getActiveAbility: () => activeAbility,
     getActiveDragonId: () => (activeDragonDef ? activeDragonDef.id : null),
     selectDragon,
@@ -1058,6 +1151,9 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     playerEntity,
     handleFirePress,
     handleFireRelease,
+    shouldSuppressRightClickZoom,
+    handleRightClickPress,
+    handleRightClickRelease,
     cancelActiveAttacksOnPause,
     updateCombat
   };

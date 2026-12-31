@@ -757,3 +757,424 @@ export function playVenomSmokeBurst() {
   src.start(t);
   src.stop(t + 0.6);
 }
+
+// --- ALEV EJDERHASI 3. & 4. YETENEK SESLERİ (Meteor Yağmuru & Ateş Çemberi Kükremesi) ---
+export function playMeteorVolleyLaunch() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Derin fırlatma gümbürtüsü + havaya saçılan kor ıslığı
+  const osc = ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(145, t);
+  osc.frequency.exponentialRampToValueAtTime(42, t + 0.42);
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'lowpass';
+  flt.frequency.setValueAtTime(620, t);
+  flt.frequency.exponentialRampToValueAtTime(140, t + 0.45);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.18, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+  osc.connect(flt).connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.5);
+
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'bandpass';
+  nf.frequency.setValueAtTime(520, t);
+  nf.frequency.exponentialRampToValueAtTime(1380, t + 0.25);
+  nf.Q.value = 1.2;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.14, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+  src.connect(nf).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.4);
+}
+
+export function playFireRingRoar() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Katmanlı ejderha kükremesi (düşük testere + rezonant boğaz formu) + alev fırtınası patlaması
+  const osc1 = ctx.createOscillator();
+  osc1.type = 'sawtooth';
+  osc1.frequency.setValueAtTime(118, t);
+  osc1.frequency.exponentialRampToValueAtTime(165, t + 0.14);
+  osc1.frequency.exponentialRampToValueAtTime(54, t + 0.95);
+
+  const osc2 = ctx.createOscillator();
+  osc2.type = 'triangle';
+  osc2.frequency.setValueAtTime(59, t);
+  osc2.frequency.exponentialRampToValueAtTime(34, t + 0.95);
+
+  const roarFlt = ctx.createBiquadFilter();
+  roarFlt.type = 'bandpass';
+  roarFlt.frequency.setValueAtTime(420, t);
+  roarFlt.frequency.exponentialRampToValueAtTime(980, t + 0.2);
+  roarFlt.frequency.exponentialRampToValueAtTime(210, t + 0.98);
+  roarFlt.Q.value = 2.4;
+
+  const rg = ctx.createGain();
+  rg.gain.setValueAtTime(0.001, t);
+  rg.gain.linearRampToValueAtTime(0.24, t + 0.08);
+  rg.gain.exponentialRampToValueAtTime(0.001, t + 1.02);
+
+  osc1.connect(roarFlt);
+  osc2.connect(roarFlt);
+  roarFlt.connect(rg).connect(ctx.destination);
+  osc1.start(t);
+  osc2.start(t);
+  osc1.stop(t + 1.05);
+  osc2.stop(t + 1.05);
+
+  // Alev çemberi açılış gürlemesi
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'lowpass';
+  nf.frequency.setValueAtTime(1150, t);
+  nf.frequency.exponentialRampToValueAtTime(180, t + 0.9);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.2, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.95);
+  src.connect(nf).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.98);
+}
+
+export function playFireReject() {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(210, t);
+  osc.frequency.exponentialRampToValueAtTime(120, t + 0.14);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.09, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+  osc.connect(g).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.18);
+}
+
+// --- YILDIRIM EJDERHASI 4. YETENEK SESLERİ (Büyük Şimşek Mızrağı: Zirve Tonu, Fırlatma, Elde Patlama) ---
+export function playLightningReadyChime() {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Keskin yüksek voltaj kilitlenme / zirve çınlaması (görünmez barın dolduğunu anında bildirir)
+  [660, 990, 1320].forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    osc.type = idx === 2 ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(freq, t + idx * 0.035);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.06, t + 0.36);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t + idx * 0.035);
+    g.gain.linearRampToValueAtTime(idx === 0 ? 0.13 : 0.09, t + idx * 0.035 + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t + idx * 0.035);
+    osc.stop(t + 0.5);
+  });
+}
+
+export function playGiantSpearThrow() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Dev şimşek kırbacı + gök gürültüsü patlaması
+  const osc = ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(520, t);
+  osc.frequency.exponentialRampToValueAtTime(48, t + 0.55);
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'bandpass';
+  flt.frequency.setValueAtTime(1600, t);
+  flt.frequency.exponentialRampToValueAtTime(180, t + 0.58);
+  flt.Q.value = 1.6;
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.24, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.62);
+  osc.connect(flt).connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.64);
+
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'highpass';
+  nf.frequency.setValueAtTime(900, t);
+  nf.frequency.exponentialRampToValueAtTime(180, t + 0.5);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.22, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+  src.connect(nf).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.58);
+}
+
+export function playGiantSpearBackfire() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Elde boğuk kısa devre / elektrik ark patlaması
+  const osc = ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(185, t);
+  osc.frequency.exponentialRampToValueAtTime(32, t + 0.65);
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'lowpass';
+  flt.frequency.setValueAtTime(480, t);
+  flt.frequency.exponentialRampToValueAtTime(90, t + 0.65);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.24, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.68);
+  osc.connect(flt).connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.7);
+
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'bandpass';
+  nf.frequency.setValueAtTime(1100, t);
+  nf.frequency.exponentialRampToValueAtTime(220, t + 0.45);
+  nf.Q.value = 3.2;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.18, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+  src.connect(nf).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.5);
+}
+
+// --- ZEHİR EJDERHASI 3. & 4. YETENEK SESLERİ (Toksik Koza & Bulaşıcı Sıvı Asit Topu) ---
+export function playVenomCocoonLaunch() {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(160, t);
+  osc.frequency.exponentialRampToValueAtTime(340, t + 0.08);
+  osc.frequency.exponentialRampToValueAtTime(110, t + 0.22);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.14, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+  osc.connect(g).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.26);
+}
+
+export function playVenomAcidLaunch() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(220, t);
+  osc.frequency.exponentialRampToValueAtTime(75, t + 0.28);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.15, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+  osc.connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.32);
+
+  // Asit cızırtısı / buhar fırlatması
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'bandpass';
+  flt.frequency.setValueAtTime(1850, t);
+  flt.frequency.exponentialRampToValueAtTime(920, t + 0.32);
+  flt.Q.value = 2.2;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.11, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+  src.connect(flt).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.36);
+}
+
+export function playVenomAcidPop() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Hafif sulu asit patlaması + cızırtı
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(195, t);
+  osc.frequency.exponentialRampToValueAtTime(52, t + 0.24);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.16, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+  osc.connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.28);
+
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'highpass';
+  flt.frequency.setValueAtTime(1350, t);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.12, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+  src.connect(flt).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.38);
+}
+
+// --- BUZ EJDERHASI YENİ YETENEK SESLERİ (Buzul Kılıcı, Buz Nefesi, Yatay Buzul Hortumu) ---
+export function playFrostBladeSlash(comboStep = 1) {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+  const isFinisher = comboStep >= 3;
+
+  // Keskin buz kristali kesme + çınlama
+  const baseFreq = comboStep === 1 ? 1180 : (comboStep === 2 ? 1360 : 960);
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(baseFreq, t);
+  osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.65, t + 0.08);
+  osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.45, t + (isFinisher ? 0.38 : 0.24));
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.001, t);
+  og.gain.linearRampToValueAtTime(isFinisher ? 0.16 : 0.11, t + 0.02);
+  og.gain.exponentialRampToValueAtTime(0.001, t + (isFinisher ? 0.42 : 0.26));
+  osc.connect(og).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.44);
+
+  // Kristal parıltı armoniği
+  const chime = ctx.createOscillator();
+  chime.type = 'sine';
+  chime.frequency.setValueAtTime(baseFreq * 2.1, t + 0.02);
+  chime.frequency.exponentialRampToValueAtTime(baseFreq * 1.4, t + 0.26);
+  const cg = ctx.createGain();
+  cg.gain.setValueAtTime(0.001, t + 0.02);
+  cg.gain.linearRampToValueAtTime(0.075, t + 0.045);
+  cg.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+  chime.connect(cg).connect(ctx.destination);
+  chime.start(t + 0.02);
+  chime.stop(t + 0.32);
+
+  // Soğuk hava yarma sesi
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'bandpass';
+  flt.frequency.setValueAtTime(2200, t);
+  flt.frequency.exponentialRampToValueAtTime(620, t + (isFinisher ? 0.42 : 0.26));
+  flt.Q.value = 2.6;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.001, t);
+  ng.gain.linearRampToValueAtTime(isFinisher ? 0.22 : 0.15, t + 0.025);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + (isFinisher ? 0.44 : 0.28));
+  src.connect(flt).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.46);
+}
+
+export function playFrostGlacierLaunch() {
+  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+  const ctx = audio.ctx;
+  const t = ctx.currentTime;
+
+  // Derin buzul patlaması + pompalı soğuk rüzgar çıkışı
+  const sub = ctx.createOscillator();
+  sub.type = 'triangle';
+  sub.frequency.setValueAtTime(145, t);
+  sub.frequency.exponentialRampToValueAtTime(32, t + 0.85);
+  const sg = ctx.createGain();
+  sg.gain.setValueAtTime(0.001, t);
+  sg.gain.linearRampToValueAtTime(0.28, t + 0.03);
+  sg.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+  sub.connect(sg).connect(ctx.destination);
+  sub.start(t);
+  sub.stop(t + 0.92);
+
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuffer;
+  const flt = ctx.createBiquadFilter();
+  flt.type = 'bandpass';
+  flt.frequency.setValueAtTime(1900, t);
+  flt.frequency.exponentialRampToValueAtTime(280, t + 0.95);
+  flt.Q.value = 1.6;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.001, t);
+  ng.gain.linearRampToValueAtTime(0.26, t + 0.04);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.98);
+  src.connect(flt).connect(ng).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 1.0);
+}
+
+// --- EVRENSEL SESLİ DOLUM TAKİBİ (Bar Göstergesi Olmadan Eşik & Tam Dolum Bildirimi) ---
+export function playChargeMilestoneCue(element = 'fire', level = 1, isMax = false) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  try {
+    const ctx = audio.ctx;
+    const t = ctx.currentTime;
+
+    // Her elementin kendi karakteristik frekans ve dalga şekli
+    const profiles = {
+      fire: { type: 'triangle', base: 260, step: 110, maxBoost: 1.48 },
+      frost: { type: 'sine', base: 680, step: 220, maxBoost: 1.5 },
+      lightning: { type: 'sawtooth', base: 440, step: 190, maxBoost: 1.55 },
+      venom: { type: 'sine', base: 210, step: 95, maxBoost: 1.42 },
+      wind: { type: 'sine', base: 520, step: 170, maxBoost: 1.45 }
+    };
+    const p = profiles[element] || profiles.fire;
+    const freq = p.base + level * p.step;
+
+    const osc = ctx.createOscillator();
+    osc.type = p.type;
+    osc.frequency.setValueAtTime(freq * 0.88, t);
+    osc.frequency.exponentialRampToValueAtTime(isMax ? freq * p.maxBoost : freq * 1.12, t + (isMax ? 0.16 : 0.10));
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = element === 'lightning' ? 2400 : 1800;
+
+    const gain = ctx.createGain();
+    const peak = isMax ? 0.12 : 0.068;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(peak, t + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + (isMax ? 0.34 : 0.18));
+
+    osc.connect(filter).connect(gain).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + (isMax ? 0.36 : 0.2));
+
+    // %100 tam dolumda (isMax) belirgin 2. parlak harmonik kilit tonu!
+    if (isMax) {
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(freq * 1.5, t + 0.055);
+      osc2.frequency.exponentialRampToValueAtTime(freq * 2.0, t + 0.22);
+
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.001, t + 0.055);
+      g2.gain.linearRampToValueAtTime(0.095, t + 0.08);
+      g2.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+
+      osc2.connect(g2).connect(ctx.destination);
+      osc2.start(t + 0.055);
+      osc2.stop(t + 0.38);
+    }
+  } catch (e) {}
+}

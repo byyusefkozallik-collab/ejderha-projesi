@@ -16,9 +16,10 @@ export const COMBAT_CONFIG = {
     burnFireBonusMult: 1.12,          // Alev Pasifi (Kor Hiddeti): yanan hedefe +%12 Alev hasarı
     windShieldDamageReduction: 0.45,  // Rüzgar Kalkanı aktifken: -%45 alınan hasar
     maxMoveSlow: 0.55,                // Donma hareket yavaşlatma tavanı (%55)
-    maxTurnSlow: 0.50,                // Donma manevra yavaşlatma tavanı (%50)
+    maxTurnSlow: 0.72,                // Yeni Donma ağır manevra/dönüş kısıtlaması tavanı (%72)
+    frozenAllDamageBonusMult: 1.15,   // Donma aktifken alınan TÜM hasarlara +%15 bonus!
     wallSlamSpeedThreshold: 14.0,     // Duvar Çarpması minimum hız eşiği (m/sn)
-    wallSlamDamage: 125               // Duvar Çarpması ek hasarı
+    wallSlamDamage: 110               // Duvar Çarpması ek hasarı
   },
 
   dragons: {
@@ -41,13 +42,41 @@ export const COMBAT_CONFIG = {
       // Yetenek 2: Alev Nefesi (basınca anında çıkar -> düşük anlık DPS, aynı Yanma Barı'nı doldurur)
       flameStreamDps: 42,
       flameBurnFillPerSec: 34,        // ~2.9 sn kesintisiz püskürtme veya 3x top + 0.75 sn püskürtme = %100
-      // Ortak Yanma Barı (0 -> 100 dolunca tutuşur, 100 -> 0 bitene kadar sürekli yanar!)
+      // Ortak Yanma Barı (0 -> 100 dolunca tutuşur; yerde dururken sönmez, uçup hızlanınca ~2 sn'de rüzgarla söner!)
       burnThreshold: 100,
       burnMeterGrace: 2.0,            // Son alev temasından 2 sn sonra soğumaya başlar
       burnMeterDecayPerSec: 10.0,     // Henüz tutuşmadıysa soğuma hızı
-      burnDrainPerSec: 16.0,          // Tutuşunca 100 -> 0 arası ~6.25 sn boyunca boşalarak yanar
-      burnBurstOnFull: 45,            // %100 dolduğunda anlık "TUTUŞTU!" patlaması
-      burnDps: 40,                    // Bar 0'a inene kadar sürekli Yanma hasarı
+      burnQuenchMinSpeed: 18.0,       // Bu hızın altındayken (yerde/dururken) yanma sönmez!
+      burnQuenchRefSpeed: 38.0,       // Normal uçuş hızında (38 m/sn) tam ~2.0 sn'de söner (50/sn)
+      burnQuenchBaseRate: 50.0,       // Referans hızda saniyelik sönme hızı (100 / 50 = 2.0 sn)
+      burnBurstOnFull: 20,            // %100 dolduğunda hafif "TUTUŞTU!" patlaması
+      burnMaxHpPerSec: 0.025,         // Saniyede %2.5 MaxHP!
+      // Yetenek 3: Meteor Yağmuru (3 Aşamalı: 1: 6 top | 2: 11 top | 3: 6sn Volkan Püskürmesi 0.3sn aralıkla!)
+      meteorTierTimes: [1.0, 2.1, 3.3],
+      meteorChargeTime: 3.3,
+      meteorCooldown: 9.0,
+      meteorCount: 6,
+      meteorTier2Bonus: 5,
+      meteorVolcanoDuration: 6.0,
+      meteorVolcanoInterval: 0.24,
+      meteorDirectDamage: 72,
+      meteorDirectBurnFill: 35,
+      meteorBlastRadius: 5.5,
+      lavaPoolDuration: 10.0,
+      lavaPoolRadius: 5.5,
+      lavaPoolDps: 16,
+      lavaPoolBurnFillPerSec: 14,
+      lavaMaxDropHeight: 220.0,       // Bu düşüşten sonra FPS için lav bırakmaz
+      lavaMaxPlayerDist: 280.0,       // Oyuncudan bu mesafeden uzakta lav bırakmaz
+      // Yetenek 4: Alev Oku (Yalnızca Hover; görünmez yay pozu, orta mesafe düz -> sniper yerçekimi, direkt Yanma!)
+      fireArrowChargeTime: 2.5,
+      fireArrowCooldown: 10.0,
+      fireArrowSpeed: 132.0,          // Hızlı ama sniper mesafesinde yerçekimi hesabı gerektirir
+      fireArrowFlatRange: 130.0,      // İlk 130m boyunca ip gibi düz gider, sonrası yerçekimli!
+      fireArrowGravity: 34.0,
+      fireArrowMinDamage: 90,
+      fireArrowMaxDamage: 270,
+      fireArrowBlastRadius: 13.0,
       abilities: {}
     },
 
@@ -60,19 +89,45 @@ export const COMBAT_CONFIG = {
         turnMult: 0.96,
         damageTakenMult: 0.90
       },
-      // Yetenek 1: Buz Mızrakları (mızrak başına 0.9 sn şarj şartlı -> +1 kademeli Donma)
-      shardBaseDamage: 78,
-      chillMaxStacks: 5,
-      chillMoveSlowPerStack: 0.11,    // 5 yükte %55 hareket yavaşlatması
-      chillTurnSlowPerStack: 0.10,    // 5 yükte %50 manevra yavaşlatması
-      chillGraceDuration: 3.2,        // Son vuruştan sonra 3.2 sn sabit kalır
-      chillDecayInterval: 1.5,        // Ardından her 1.5 sn'de 1 yük azalarak çözülür (5->4->3->2->1->0)
-      shatterMinStacks: 4,            // 4+ Donma yükünde Kırılganlık (x1.45 Buz hasarı)
-      // Yetenek 2: Kar Fırtınası (%100 şarj şartlı -> havada 3 ok eşdeğeri, yerde FULL 5 Donma!)
+      // Global Yeni Donma Mekaniği (0 -> 100 Bar: ağır manevra cezası + fullenince %10 MaxHP ani hasar + +%15 tüm hasarlar!)
+      chillThreshold: 100,
+      chillMaxMoveSlow: 0.34,         // Hareket yavaşlaması (%34)
+      chillMaxTurnSlow: 0.68,         // Asıl belirgin etki: Ağır manevra/dönüş kısıtlaması (%68!)
+      chillGraceDuration: 3.5,        // Son temastan sonra 3.5 sn sabit kalır
+      chillMeterDecayPerSec: 15.0,    // Ardından saniyede 15 azalır
+      frozenDrainPerSec: 20.0,        // Fullenince tam 5.0 sn boyunca Donmuş (+%15 tüm hasarlar) kalır
+      frozenMaxHpBurstRatio: 0.045,   // Bar fullendiğinde anında MaxHP'nin %4.5'i kadar ani hasar!
+      // Yetenek 1: Buzul Kılıcı (3'lü ardışık ağız kesmesi — Elden Ring Adula)
+      bladeComboDamage: [68, 76, 108],
+      bladeComboChill: [26, 28, 40],
+      bladeMeleeBonusDmg: 30,
+      bladeMeleeBonusChill: 14,
+      bladeComboWindow: 1.55,
+      bladeStepCooldown: 0.25,
+      bladeFullCooldown: 2.0,
+      bladeWaveSpeed: 135.0,
+      bladeWaveRange: [144, 156, 192],
+      // Yetenek 2: Buz Nefesi (Yoğun Soğuk Toz & Donmuş Sis — görsel duman sınırıyla birebir hitbox!)
+      breathDps: 56,
+      breathChillPerSec: 36,
+      breathRange: 48.0,
+      // Yetenek 3: Kar Fırtınası (Havada 1x, Yerde tam 2x genişlik!)
       stormAirDamage: 145,
-      stormGroundDamage: 185,         // Yerde 4x dev fırtına
-      stormAirChillStacks: 3,         // Havada fırtına yerse direkt 3 Buz Oku yemiş gibi (+3 Donma)
-      stormGroundChillStacks: 5,      // Yerde bufflı fırtına yerse direkt FULL etki (5/5 Donma + Kırılma!)
+      stormGroundDamage: 185,
+      stormAirChillFill: 65,
+      stormGroundChillFill: 100,
+      stormCooldown: 9.5,
+      // Yetenek 4: Yatay Buzul Hortumu (Ulti — Hover'da dışarıdan güç topla, pompalı gibi genişleyerek saç!)
+      glacierChargeTime: 2.1,
+      glacierMinRatio: 0.45,
+      glacierSpeed: 64.0,
+      glacierDuration: 3.6,
+      glacierStartRadius: 6.8,
+      glacierEndRadius: 32.0,
+      glacierDps: 86,
+      glacierChillPerSec: 48,
+      glacierPushImpulse: 18.0,
+      glacierCooldown: 13.0,
       abilities: {}
     },
 
@@ -97,9 +152,23 @@ export const COMBAT_CONFIG = {
       shockThreshold: 100,
       shockMeterGrace: 5.0,           // Son vuruştan 5 sn geçtikten sonra azalmaya başlar!
       shockMeterDecayPerSec: 12.0,
-      shockBurstDamage: 95,
+      shockBurstDamage: 50,           // Kontrol bazlı olduğu için %MaxHP değil sabit 50 ani hasar
       shockDuration: 1.5,             // 1.5 sn Çarpılma: ejderha kontrol edilemez, dümdüz ileri uçar, aksiyon alamaz!
       shockCooldownPerTarget: 10.0,   // Çarpılma tetiklenen hedefte 10 sn tekrar tetiklenemez (kişi başı)
+      // Yetenek 3: Şimşek Atılışı (%300 uçuş hızı, ~2.5 sn enerji barı, %40+ yarım şarjla daha kısa atılış)
+      dashChargeTime: 1.6,
+      dashMinChargeRatio: 0.4,
+      dashMaxDuration: 2.5,
+      dashSpeedMult: 3.0,
+      dashCooldown: 8.5,
+      // Yetenek 4: Büyük Şimşek Mızrağı (Hover + Görünmez Bar ~2sn + 3sn Sağ Tık Penceresi / Elde Patlama -> Çarpılma)
+      giantSpearChargeTime: 2.0,
+      giantSpearReadyWindow: 3.0,
+      giantSpearCooldown: 11.0,
+      giantSpearDamage: 245,
+      giantSpearSplashDamage: 110,
+      giantSpearBlastRadius: 14.0,
+      giantSpearSplashShockFill: 45,
       abilities: {}
     },
 
@@ -113,12 +182,19 @@ export const COMBAT_CONFIG = {
         damageTakenMult: 1.0,
         siphonHealPerSec: 12
       },
-      // Yetenek 1 Aşama 1: Zehir Gaz Bulutu (temas anında 10 sn Zehir Dumanı bırakır + Zehir yükü)
+      // 1) GAZ / DUMANLI (1. yetenek Duman): -%8 hareket hızı + 5 DPS + Yeşil Alev patlamasına açık!
       cloudDps: 18,
-      venomCoatedDuration: 10.0,      // Duman hedefe değdiğinde 10 sn üzerinde "Zehir Dumanı" kalır
-      poisonMaxStacks: 6,
-      poisonDuration: 7.0,
-      poisonDotPerStack: 6.5,
+      venomCoatedDuration: 10.0,
+      venomCoatedSlow: 0.08,          // Dumanlı kaldığı sürece -%8 hareket hızı cezası
+      venomCoatedDps: 5,              // Dumanlı kaldığı sürece saniyede 5 sabit hasar
+      // 2) ZEHİR (Sadece 4. yetenek Bulaşıcı Sıvı): 6 sn boyunca saniyede %1.5 MaxHP!
+      poisonMaxStacks: 1,
+      poisonDuration: 6.0,
+      poisonMaxHpPerSec: 0.015,       // Saniyede %1.5 MaxHP (6 sn = %9.0 MaxHP)
+      // 3) ASİT (3. yetenek Toksik Kozalar): 4 sn boyunca +%20 alınan hasar (Aşındırma) + 20 DPS!
+      acidDuration: 4.0,
+      acidTakenBonus: 0.20,           // +%20 alınan hasar
+      acidDps: 20,                    // Saniyede 20 sabit asit hasarı
       // Yetenek 1 Aşama 2: Yeşil Alev (şarjsız direkt püskürtme -> Dumanlı hedefi anında patlatır!)
       greenFlameDps: 42,
       detonateBaseDamage: 105,
@@ -128,6 +204,25 @@ export const COMBAT_CONFIG = {
       smokeAirDamage: 145,
       smokeGroundDamage: 105,
       corrosionDuration: 5.5,
+      // Yetenek 3: Toksik Kozalar (Parlak neon yeşil, 1.5sn şarj, maks 6 aktif -> 7. atılınca 1. patlar!)
+      cocoonChargeTime: 1.5,
+      cocoonMaxActive: 6,
+      cocoonTriggerRadius: 7.5,
+      cocoonBlastRadius: 12.5,
+      cocoonDominoRadius: 13.5,
+      cocoonDamage: 68,
+      cocoonPoisonStacks: 2,
+      // Yetenek 4: Bulaşıcı Sıvı (Opak asit yeşili küre, 2sn şarj, yakın geçiş ~1.5x / direkt ~3x, %15 yavaşlatma + Dumanlı)
+      acidOrbChargeTime: 2.0,
+      acidOrbCooldown: 7.0,
+      acidOrbSpeed: 105.0,
+      acidOrbRadius: 1.9,             // Top yarıçapı (çap ~3.8m)
+      acidOrbAuraRadius: 6.0,         // ~1.5x top çapı yakın geçiş alanı
+      acidOrbBurstRadius: 12.0,       // ~3x top çapı direkt çarpma gaz alanı
+      acidOrbAuraDamage: 28,
+      acidOrbDirectDamage: 72,
+      acidSlowAmount: 0.15,           // %15 yavaşlatma
+      acidSlowDuration: 4.5,
       abilities: {}
     },
 
@@ -147,9 +242,38 @@ export const COMBAT_CONFIG = {
       speedScaleMax: 1.75,
       speedRefMin: 22.0,
       speedRefMax: 85.0,
-      // Yetenek 2: Dalış Kalkanı (-%45 hasar) & İtme Dalgası (alan hasarı + Wall Slam)
+      // Yetenek 2: Dalış Kalkanı (-%45 hasar) & İtme Dalgası / Sağ Tık+F Hortum Varyasyonu
       pushWaveBaseDamage: 78,
       pushWavePowerBonus: 65,
+      tornadoDpsBase: 74,
+      tornadoDpsPowerBonus: 44,
+      tornadoSpeed: 44.0,
+      tornadoDuration: 5.2,
+      tornadoRadius: 12.5,
+      tornadoHeight: 28.0,
+      tornadoPullStrength: 36.0,
+      tornadoLiftStrength: 28.0,
+      tornadoSwirlStrength: 34.0,
+      tornadoFlingImpulse: 52.0,      // Temasta rastgele sağ/sol sert savurma (Duvar Çarpması uyumlu!)
+      tornadoCooldown: 8.0,
+      // Yetenek 3: Dev Rüzgar Kılıcı (3 Aşamalı Büyüme & İaijutsu Kesme)
+      slashTierTimes: [0.85, 1.85, 2.95],       // Aşama 1 / 2 / 3 şarj eşikleri (sn)
+      slashWaveDamage: [85, 135, 195],          // Dikey Kesme Dalgası menzilli hasarı
+      slashMeleeBonusDamage: [55, 95, 145],     // Fiziksel kılıç isabeti ekstra hasarı
+      slashDownImpulse: [26, 36, 48],           // Sert savurma şiddeti (Duvar Çarpması uyumlu!)
+      slashWaveRange: [112.5, 157.5, 217.5],    // Kesme dalgası menzili (1.5x uzatılmış, m)
+      slashCooldown: [6.5, 8.5, 11.0],          // Aşamaya göre bekleme süresi (sn)
+      // Yetenek 4: Basınçlı Rüzgar Topu (Uçuşta şarj + direkt/duvar/manuel [F] havada patlatma + Hortum sinerjisi)
+      windOrbChargeTime: 1.45,
+      windOrbMinRatio: 0.55,
+      windOrbSpeed: 280.0,
+      windOrbMaxLife: 2.6,
+      windOrbDirectDamage: 145,
+      windOrbDirectImpulse: 58.0,
+      windOrbSplashRadius: 55.5,
+      windOrbSplashDamage: 92,
+      windOrbSplashImpulse: 44.0,
+      windOrbCooldown: 7.5,
       abilities: {}
     }
   }
