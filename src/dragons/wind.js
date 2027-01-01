@@ -141,9 +141,12 @@ export const windDragonDef = {
       emitWorldImpact,
       spawnWaterSteam,
       getMouthWorldPosition,
-      getDragonAimDirection
+      getDragonAimDirection,
+      emitRemoteVfx
     } = ctx;
     const { dragonRoot, extraGroup, flight, visualState } = dragonSys;
+    let windArrowSeq = 0;
+    let windOrbSeq = 0;
 
     const state = {
       selected: false,
@@ -508,6 +511,19 @@ export const windDragonDef = {
 
       spawnPressureShock(hitPos, radius, tier);
       playWindArrowImpact(tier);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'detonate_id',
+          oid: proj.oid,
+          ox: Math.round(hitPos.x * 10) / 10,
+          oy: Math.round(hitPos.y * 10) / 10,
+          oz: Math.round(hitPos.z * 10) / 10,
+          rad: Math.round(radius * 10) / 10,
+          col: 0xbae6fd,
+          p: 0.85
+        });
+      }
 
       if (ctx.applyWindRadialForce) {
         ctx.applyWindRadialForce(hitPos, radius, impulse);
@@ -540,6 +556,7 @@ export const windDragonDef = {
 
       const slot = activeArrows[arrowWriteIdx];
       arrowWriteIdx = (arrowWriteIdx + 1) % MAX_ARROWS;
+      slot.oid = 'wa_' + (++windArrowSeq);
       slot.active = true;
       slot.tier = tier;
       slot.life = WIND_ARROW_CONFIG.arrowMaxLife;
@@ -553,6 +570,22 @@ export const windDragonDef = {
       slot.grp.lookAt(slot.pos.x + dir.x * 10, slot.pos.y + dir.y * 10, slot.pos.z + dir.z * 10);
       slot.mat.color.setHex(tier === 3 ? 0xffffff : (tier === 2 ? 0xbae6fd : 0x7dd3fc));
       slot.grp.visible = true;
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'wind_arrow',
+          oid: slot.oid,
+          ox: Math.round(slot.pos.x * 10) / 10,
+          oy: Math.round(slot.pos.y * 10) / 10,
+          oz: Math.round(slot.pos.z * 10) / 10,
+          dx: Math.round(dir.x * 1000) / 1000,
+          dy: Math.round(dir.y * 1000) / 1000,
+          dz: Math.round(dir.z * 1000) / 1000,
+          spd: WIND_ARROW_CONFIG.arrowSpeed,
+          p: tier === 3 ? 1.85 : (tier === 2 ? 1.35 : 0.95),
+          life: WIND_ARROW_CONFIG.arrowMaxLife
+        });
+      }
 
       state.arrowCount = Math.max(0, state.arrowCount - 1);
       if (state.arrowCount === 0) {
@@ -778,6 +811,21 @@ export const windDragonDef = {
 
       spawnPressureShock(startPos.clone().add(new THREE.Vector3(0, 6, 0)), 9.5, 2);
       playWindFwump(0.85 + powerE * 0.25);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'wind_tornado',
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(t.dir.x * 1000) / 1000,
+          dy: Math.round(t.dir.y * 450) / 1000,
+          dz: Math.round(t.dir.z * 1000) / 1000,
+          spd: wCfg.tornadoSpeed || 44.0,
+          p: 0.85 + powerE * 0.35,
+          life: t.maxLife
+        });
+      }
     }
 
     // --- 4C) YETENEK 4: BASINÇLI RÜZGAR TOPU (Ağızda Sıkışan Küre + Fırlatılan Havuzlu Hava Bombası) ---
@@ -942,6 +990,7 @@ export const windDragonDef = {
       const aimDir = getDragonAimDirection(new THREE.Vector3());
       const startPos = getMouthWorldPosition(new THREE.Vector3()).addScaledVector(aimDir, 2.2);
 
+      activeWindOrb.oid = 'wo_' + (++windOrbSeq);
       activeWindOrb.active = true;
       activeWindOrb.pos.copy(startPos);
       activeWindOrb.prevPos.copy(startPos);
@@ -952,6 +1001,22 @@ export const windDragonDef = {
       windOrbMeshGrp.position.copy(startPos);
       windOrbMeshGrp.scale.setScalar((0.65 + power * 0.5) * 2.0);
       windOrbMeshGrp.visible = true;
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'wind_orb',
+          oid: activeWindOrb.oid,
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          spd: wCfg.windOrbSpeed || 280.0,
+          p: 0.8 + power * 0.5,
+          life: activeWindOrb.life
+        });
+      }
 
       state.s4Charging = false;
       state.s4ChargeTime = 0.0;
@@ -1038,6 +1103,19 @@ export const windDragonDef = {
 
       // Görsel şok dalgası halkaları + su/zemin etkileşimi + ses
       spawnPressureShock(pos, splashR, boostedTornado ? 3 : 2);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'detonate_id',
+          oid: activeWindOrb.oid,
+          ox: Math.round(pos.x * 10) / 10,
+          oy: Math.round(pos.y * 10) / 10,
+          oz: Math.round(pos.z * 10) / 10,
+          rad: Math.round(splashR * 10) / 10,
+          col: boostedTornado ? 0xffffff : 0xbae6fd,
+          p: boostedTornado ? 1.25 : 1.0
+        });
+      }
       if (boostedTornado) {
         spawnPressureShock(pos.clone().add(new THREE.Vector3(0, 4.0, 0)), splashR * 1.25, 3);
       }
@@ -1292,6 +1370,21 @@ export const windDragonDef = {
 
       spawnPressureShock(startPos.clone().addScaledVector(aimDir, 6.0), 6.0 + tierIdx * 4.5, tierIdx + 1);
       playWindSlashCleave(tierIdx + 1);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'wind_slash',
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          spd: 115.0,
+          p: tierIdx === 2 ? 1.85 : (tierIdx === 1 ? 1.3 : 0.9),
+          life: (sw.maxRange || 135) / 115.0
+        });
+      }
     }
 
     function resetWindSlashState() {
@@ -1325,6 +1418,21 @@ export const windDragonDef = {
       w.grp.position.copy(startPos);
       w.grp.lookAt(startPos.x + bodyFwd.x * 10, startPos.y + bodyFwd.y * 10, startPos.z + bodyFwd.z * 10);
       w.grp.visible = true;
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'wind',
+          kind: 'wind_wave',
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(bodyFwd.x * 1000) / 1000,
+          dy: Math.round(bodyFwd.y * 1000) / 1000,
+          dz: Math.round(bodyFwd.z * 1000) / 1000,
+          spd: WIND_SHIELD_CONFIG.waveSpeed,
+          p: 0.75 + powerE * 0.5,
+          life: WIND_SHIELD_CONFIG.waveMaxRange / WIND_SHIELD_CONFIG.waveSpeed
+        });
+      }
     }
 
     function canMergeArrows() {
@@ -1362,6 +1470,7 @@ export const windDragonDef = {
       state.s4ChargeTime = 0;
       mouthOrbGroup.visible = false;
       backArrowsGroup.visible = false;
+      visualState.remoteWeapon = null;
       resetShieldState();
       resetWindSlashState();
       stopWindAudio();
@@ -1539,6 +1648,7 @@ export const windDragonDef = {
       state.s4Charging = false;
       state.s4ChargeTime = 0;
       mouthOrbGroup.visible = false;
+      visualState.remoteWeapon = null;
       resetShieldState();
       resetWindSlashState();
       stopWindAudio();
@@ -2436,6 +2546,23 @@ export const windDragonDef = {
         chargeRatio = state.regenProgress;
         chargeLabel = `HAVA OKU (${state.arrowCount}/4)`;
         chargeValueText = `${Math.round(state.regenProgress * 100)}%`;
+      }
+
+      // Çok oyunculu senkron: Dev Rüzgar Kılıcı, Basınçlı Top ağız şarjı veya Dalış Hava Yaran Kubbesi!
+      if (state.s3Phase === 'CHARGING' || state.s3Phase === 'CLEAVING') {
+        const tierFrac = Math.max(0.25, state.s3Tier / 3);
+        visualState.remoteWeapon = {
+          t: 'wind_sword',
+          p: Math.round(tierFrac * 100) / 100,
+          s: state.s3Phase === 'CLEAVING' ? 1 : 0
+        };
+      } else if (state.s4Charging) {
+        const wp = THREE.MathUtils.clamp(state.s4ChargeTime / (wOrbCfg.windOrbChargeTime || 1.45), 0, 1);
+        visualState.remoteWeapon = { t: 'wind_orb_charge', p: Math.round(wp * 100) / 100 };
+      } else if (state.domeReveal > 0.05) {
+        visualState.remoteWeapon = { t: 'wind_dive', p: Math.round(state.domeReveal * 100) / 100 };
+      } else {
+        visualState.remoteWeapon = null;
       }
 
       return {

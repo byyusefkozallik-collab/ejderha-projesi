@@ -89,11 +89,16 @@ export const venomDragonDef = {
       queryEntityHitRay,
       queryEntitiesInRadius,
       dealEntityDamage,
-      playerEntity
+      playerEntity,
+      emitRemoteVfx
     } = ctx;
     let venomFlameDamageTimer = 0.0;
     let venomCloudTickTimer = 0.0;
     let venomCoatTouchTimer = 0.0;
+    let remoteVenomFlameTimer = 0.0;
+    let remoteVenomGasTimer = 0.0;
+    let cocoonSeq = 0;
+    let acidOrbSeq = 0;
     const { dragonRoot, extraGroup, mouthChargeCore, mouthLight, flight, visualState } = dragonSys;
 
     const state = {
@@ -561,6 +566,18 @@ export const venomDragonDef = {
     function detonateGasNode(node) {
       const origin = node.pos.clone();
       spawnVenomBurstVisual(origin, node.radius * 2.1, false);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'venom',
+          kind: 'burst',
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(node.radius * 21) / 10,
+          col: 0xa3e635,
+          p: 0.95
+        });
+      }
 
       // Ses çakışmasını önlemek için minimum 0.055 sn aralık
       if (state.popAudioTimer <= 0) {
@@ -608,6 +625,18 @@ export const venomDragonDef = {
       spawnVenomBurstVisual(origin, radius, true);
       spawnWaterSteam(origin, grounded ? 1.4 : 2.2, 14, 0x14532d, false);
       playVenomSmokeBurst();
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'venom',
+          kind: 'burst',
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(radius * 10) / 10,
+          col: 0x4ade80,
+          p: 1.05
+        });
+      }
 
       // Bonus etkileşim: Menzildeki Yetenek 1 gaz düğümlerini ve Yetenek 3 Toksik Kozaları domino patlat
       igniteNearbyGasNodes(origin, radius + 6.0, 0.04, 0.1);
@@ -678,6 +707,19 @@ export const venomDragonDef = {
       c.coreMat.dispose();
 
       spawnVenomBurstVisual(origin, cfg.cocoonBlastRadius * 0.85, false);
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'venom',
+          kind: 'detonate_id',
+          oid: c.oid,
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(cfg.cocoonBlastRadius * 10) / 10,
+          col: 0x39ff14,
+          p: 1.0
+        });
+      }
       if (state.popAudioTimer <= 0) {
         playVenomChainPop(0.78 + Math.random() * 0.2);
         state.popAudioTimer = 0.055;
@@ -782,7 +824,9 @@ export const venomDragonDef = {
       grp.add(outerMesh);
       scene.add(grp);
 
+      const oid = 'vc_' + (++cocoonSeq);
       cocoons.push({
+        oid,
         group: grp,
         coreMat,
         outerMat,
@@ -794,6 +838,24 @@ export const venomDragonDef = {
         age: 0,
         seed: Math.random() * 20
       });
+      if (emitRemoteVfx) {
+        const vLen = vel.length() || 1;
+        emitRemoteVfx({
+          elem: 'venom',
+          kind: 'venom_cocoon',
+          oid,
+          ox: Math.round(grp.position.x * 10) / 10,
+          oy: Math.round(grp.position.y * 10) / 10,
+          oz: Math.round(grp.position.z * 10) / 10,
+          dx: Math.round((vel.x / vLen) * 1000) / 1000,
+          dy: Math.round((vel.y / vLen) * 1000) / 1000,
+          dz: Math.round((vel.z / vLen) * 1000) / 1000,
+          spd: Math.round(vLen),
+          grav: 24.0,
+          p: 1.0,
+          life: 25.0
+        });
+      }
 
       state.isChargingCocoon = false;
       state.cocoonChargeTime = 0;
@@ -894,7 +956,9 @@ export const venomDragonDef = {
       const orbVel = aimDir.clone().multiplyScalar(cfg.acidOrbSpeed);
       orbVel.y += 6.0; // Yerçekimiyle doğal parabolik alçalma yayı
 
+      const oid = 'ao_' + (++acidOrbSeq);
       acidOrbs.push({
+        oid,
         group: grp,
         coreMat,
         hazeMat,
@@ -906,6 +970,24 @@ export const venomDragonDef = {
         age: 0,
         vaporTimer: 0
       });
+      if (emitRemoteVfx) {
+        const vLen = orbVel.length() || 1;
+        emitRemoteVfx({
+          elem: 'venom',
+          kind: 'acid_orb',
+          oid,
+          ox: Math.round(grp.position.x * 10) / 10,
+          oy: Math.round(grp.position.y * 10) / 10,
+          oz: Math.round(grp.position.z * 10) / 10,
+          dx: Math.round((orbVel.x / vLen) * 1000) / 1000,
+          dy: Math.round((orbVel.y / vLen) * 1000) / 1000,
+          dz: Math.round((orbVel.z / vLen) * 1000) / 1000,
+          spd: Math.round(vLen),
+          grav: 18.0,
+          p: 1.15,
+          life: 5.0
+        });
+      }
 
       state.isChargingAcid = false;
       state.acidChargeTime = 0;
@@ -1108,6 +1190,25 @@ export const venomDragonDef = {
           state.gasSpawnTimer = 0;
           spawnGasNode(tmpMouthPos, tmpAimDir);
         }
+        if (emitRemoteVfx) {
+          remoteVenomGasTimer += dt;
+          if (remoteVenomGasTimer >= 0.16) {
+            remoteVenomGasTimer = 0.0;
+            emitRemoteVfx({
+              elem: 'venom',
+              kind: 'venom_gas',
+              ox: Math.round(tmpMouthPos.x * 10) / 10,
+              oy: Math.round(tmpMouthPos.y * 10) / 10,
+              oz: Math.round(tmpMouthPos.z * 10) / 10,
+              dx: Math.round(tmpAimDir.x * 1000) / 1000,
+              dy: Math.round(tmpAimDir.y * 1000) / 1000,
+              dz: Math.round(tmpAimDir.z * 1000) / 1000,
+              p: 1.25,
+              spd: 62,
+              life: 6.5
+            });
+          }
+        }
 
         if (audio.started && !audio.muted && audio.ctx && audio.venomGasGain) {
           const t = audio.ctx.currentTime;
@@ -1133,6 +1234,24 @@ export const venomDragonDef = {
         for (let b = 0; b < 3; b++) spawnGreenFlameBlob(tmpMouthPos, tmpAimDir);
         venomFlameLight.position.copy(tmpMouthPos).addScaledVector(tmpAimDir, 14);
         venomFlameLight.intensity = 24 + Math.sin(elapsed * 34) * 5;
+        if (emitRemoteVfx) {
+          remoteVenomFlameTimer += dt;
+          if (remoteVenomFlameTimer >= 0.09) {
+            remoteVenomFlameTimer = 0.0;
+            emitRemoteVfx({
+              elem: 'venom',
+              kind: 'venom_flame',
+              ox: Math.round(tmpMouthPos.x * 10) / 10,
+              oy: Math.round(tmpMouthPos.y * 10) / 10,
+              oz: Math.round(tmpMouthPos.z * 10) / 10,
+              dx: Math.round(tmpAimDir.x * 1000) / 1000,
+              dy: Math.round(tmpAimDir.y * 1000) / 1000,
+              dz: Math.round(tmpAimDir.z * 1000) / 1000,
+              p: 1.2,
+              spd: 76
+            });
+          }
+        }
 
         if (audio.started && !audio.muted && audio.ctx && audio.venomFlameGain) {
           const t = audio.ctx.currentTime;
@@ -1538,6 +1657,16 @@ export const venomDragonDef = {
             }
             c.vel.set(0, 0, 0);
             c.stuck = true;
+            if (emitRemoteVfx && c.oid) {
+              emitRemoteVfx({
+                elem: 'venom',
+                kind: 'stick_id',
+                oid: c.oid,
+                ox: Math.round(c.pos.x * 10) / 10,
+                oy: Math.round(c.pos.y * 10) / 10,
+                oz: Math.round(c.pos.z * 10) / 10
+              });
+            }
           }
           c.group.position.copy(c.pos);
           c.group.rotation.x += dt * 3.0;
@@ -1585,6 +1714,19 @@ export const venomDragonDef = {
             spawnVenomBurstVisual(impactPos, vCfg.acidOrbBurstRadius * 0.72, false);
             spawnAcidVaporWisp(impactPos, 14, 4.5, 4.2);
             playVenomAcidPop();
+            if (emitRemoteVfx) {
+              emitRemoteVfx({
+                elem: 'venom',
+                kind: 'detonate_id',
+                oid: orb.oid,
+                ox: Math.round(impactPos.x * 10) / 10,
+                oy: Math.round(impactPos.y * 10) / 10,
+                oz: Math.round(impactPos.z * 10) / 10,
+                rad: Math.round(vCfg.acidOrbBurstRadius * 10) / 10,
+                col: 0x65a30d,
+                p: 0.95
+              });
+            }
 
             if (directHit) {
               applyAcidOrbEffect(directHit, true, vCfg.acidOrbDirectDamage, 'BULAŞICI SIVI!');

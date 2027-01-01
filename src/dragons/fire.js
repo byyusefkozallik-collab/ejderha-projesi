@@ -88,9 +88,11 @@ export const fireDragonDef = {
       queryEntityHitRay,
       queryEntitiesInRadius,
       dealEntityDamage,
-      playerEntity
+      playerEntity,
+      emitRemoteVfx
     } = ctx;
     let flameDamageTimer = 0.0;
+    let remoteBreathVfxTimer = 0.0;
     let lavaTickTimer = 0.0;
     let ringTickTimer = 0.0;
     let meteorAudioTimer = 0.0;
@@ -387,6 +389,8 @@ export const fireDragonDef = {
       }
     }
 
+    let fireProjSeq = 0;
+
     function triggerFireArrowTimeoutBurst() {
       // 5 sn içinde atılmazsa ejderhanın etrafında Kar Fırtınası tarzı görsel ateş patlaması (hasar almaz!)
       const origin = dragonRoot.position.clone();
@@ -402,6 +406,7 @@ export const fireDragonDef = {
       heldFireArrow.grp.visible = false;
       hideBowChargeEffects();
       visualState.fireBowPull = 0.0;
+      visualState.remoteWeapon = null;
       visualState.wingBurstBounce = 1.0;
     }
 
@@ -430,7 +435,9 @@ export const fireDragonDef = {
       meshObj.grp.lookAt(startPos.x + aimDir.x * 20, startPos.y + aimDir.y * 20, startPos.z + aimDir.z * 20);
       scene.add(meshObj.grp);
 
+      const oid = 'fa_' + (++fireProjSeq);
       fireArrows.push({
+        oid,
         meshObj,
         pos: startPos.clone(),
         vel: aimDir.clone().multiplyScalar(speed),
@@ -440,6 +447,25 @@ export const fireDragonDef = {
         trailTimer: 0.0
       });
 
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'fire',
+          kind: 'fire_arrow',
+          oid,
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          spd: speed,
+          flat: cfg.fireArrowFlatRange || 50,
+          grav: cfg.fireArrowGravity || 24,
+          p: 0.75 + ratio * 0.9,
+          life: 6.0
+        });
+      }
+
       state.isChargingRing = false;
       state.ringChargeTime = 0;
       state.fireArrowHoldTimer = 0;
@@ -447,6 +473,7 @@ export const fireDragonDef = {
       heldFireArrow.grp.visible = false;
       hideBowChargeEffects();
       visualState.fireBowPull = 0.0;
+      visualState.remoteWeapon = null;
       visualState.fireBowReleaseTimer = 0.28;
       playFireballLaunch(1.4 + ratio * 1.4);
     }
@@ -827,7 +854,20 @@ export const fireDragonDef = {
       fp.startScale = 0.82 + Math.random() * 0.45;
     }
 
-    function spawnFireballExplosion(origin, scale, hitType, isMeteor = false) {
+    function spawnFireballExplosion(origin, scale, hitType, isMeteor = false, oid = null) {
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'fire',
+          kind: oid ? 'detonate_id' : 'burst',
+          oid: oid || undefined,
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(Math.max(4.5, 5.2 * scale) * 10) / 10,
+          col: 0xff6b00,
+          p: Math.min(2.2, scale)
+        });
+      }
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xffd166,
         transparent: true,
@@ -905,7 +945,9 @@ export const fireDragonDef = {
       fbGroup.add(outerMesh);
       scene.add(fbGroup);
 
+      const oid = 'fb_' + (++fireProjSeq);
       fireballs.push({
+        oid,
         group: fbGroup,
         pos: fbGroup.position.clone(),
         vel,
@@ -913,6 +955,25 @@ export const fireDragonDef = {
         age: 0,
         trailTimer: 0
       });
+
+      if (emitRemoteVfx) {
+        const vLen = vel.length() || 1;
+        emitRemoteVfx({
+          elem: 'fire',
+          kind: 'fireball',
+          oid,
+          ox: Math.round(fbGroup.position.x * 10) / 10,
+          oy: Math.round(fbGroup.position.y * 10) / 10,
+          oz: Math.round(fbGroup.position.z * 10) / 10,
+          dx: Math.round((vel.x / vLen) * 1000) / 1000,
+          dy: Math.round((vel.y / vLen) * 1000) / 1000,
+          dz: Math.round((vel.z / vLen) * 1000) / 1000,
+          spd: Math.round(vLen),
+          grav: 26.0,
+          p: sizeScale,
+          life: 6.0
+        });
+      }
 
       state.isCharging = false;
       state.chargeTime = 0;
@@ -979,6 +1040,17 @@ export const fireDragonDef = {
       posAttr.needsUpdate = true;
       pool.baseGeo.computeBoundingSphere();
       pool.grp.visible = true;
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'fire',
+          kind: 'lava_pool',
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(radius * 10) / 10,
+          life: cfg.lavaPoolDuration || 10.0
+        });
+      }
     }
 
     function spawnSingleMeteor(spawnPos, vel, scale = 1.0) {
@@ -993,10 +1065,30 @@ export const fireDragonDef = {
       core.scale.setScalar(0.95 * scale);
       const outer = new THREE.Mesh(sharedUnitSphereGeo, sharedMeteorOuterMat);
       outer.scale.setScalar(1.45 * scale);
+      const oid = 'mt_' + (++fireProjSeq);
+      if (emitRemoteVfx) {
+        const vLen = vel.length() || 1;
+        emitRemoteVfx({
+          elem: 'fire',
+          kind: 'fireball',
+          oid,
+          ox: Math.round(mGroup.position.x * 10) / 10,
+          oy: Math.round(mGroup.position.y * 10) / 10,
+          oz: Math.round(mGroup.position.z * 10) / 10,
+          dx: Math.round((vel.x / vLen) * 1000) / 1000,
+          dy: Math.round((vel.y / vLen) * 1000) / 1000,
+          dz: Math.round((vel.z / vLen) * 1000) / 1000,
+          spd: Math.round(vLen),
+          grav: 30.0,
+          p: scale * 1.15,
+          life: 8.5
+        });
+      }
       mGroup.add(core, outer);
       scene.add(mGroup);
 
       meteors.push({
+        oid,
         group: mGroup,
         pos: mGroup.position.clone(),
         vel,
@@ -1172,6 +1264,7 @@ export const fireDragonDef = {
       visualState.wingFoldAmount = 0;
       visualState.neckTuckAmount = 0;
       visualState.tailCurlAmount = 0;
+      visualState.remoteWeapon = null;
       flameMarkTracker.active = false;
       flameBreathLight.intensity = 0;
       stopFireAudio();
@@ -1185,6 +1278,7 @@ export const fireDragonDef = {
       state.meteorChargeTime = 0;
       state.isChargingRing = false;
       state.ringChargeTime = 0;
+      visualState.remoteWeapon = null;
       flameMarkTracker.active = false;
       stopFireAudio();
     }
@@ -1251,6 +1345,7 @@ export const fireDragonDef = {
       state.meteorChargeTime = 0;
       state.isChargingRing = false;
       state.ringChargeTime = 0;
+      visualState.remoteWeapon = null;
       flameMarkTracker.active = false;
       stopFireAudio();
     }
@@ -1384,6 +1479,7 @@ export const fireDragonDef = {
           heldFireArrow.grp.visible = false;
           hideBowChargeEffects();
           visualState.fireBowPull = 0.0;
+          visualState.remoteWeapon = null;
         } else {
           // YETENEK 4: ALEV OKU (Mat/sönükten canlı sarı-turuncu-kırmızıya geçiş; fullenince sivri uçta kontrollü blur + 5 sn zaman aşımı!)
           const maxT = fireCfg.fireArrowChargeTime || 2.5;
@@ -1408,6 +1504,7 @@ export const fireDragonDef = {
 
           if (state.isChargingRing) {
             visualState.fireBowPull = THREE.MathUtils.lerp(visualState.fireBowPull || 0, 0.4 + chargeRatio * 0.6, dt * 10);
+            visualState.remoteWeapon = { t: 'fire_bow', p: Math.round(chargeRatio * 100) / 100, s: isMaxed ? 1 : 0 };
             visualState.bodyGlowIntensity = 0.15 + chargeRatio * 0.55;
             mouthLight.intensity = 4 + chargeRatio * 12;
 
@@ -1539,6 +1636,7 @@ export const fireDragonDef = {
       }
 
       if (!state.isChargingRing) {
+        visualState.remoteWeapon = null;
         visualState.wingFoldAmount = THREE.MathUtils.lerp(visualState.wingFoldAmount, 0.0, dt * 7);
         visualState.neckTuckAmount = THREE.MathUtils.lerp(visualState.neckTuckAmount, 0.0, dt * 7);
         visualState.tailCurlAmount = THREE.MathUtils.lerp(visualState.tailCurlAmount, 0.0, dt * 7);
@@ -1643,7 +1741,7 @@ export const fireDragonDef = {
             : mapManager.checkAttackSurfaceHit(fb.pos.x, fb.pos.y, fb.pos.z, 1.1 * fb.scale);
           if (hit.hit) {
             const impactPos = new THREE.Vector3(fb.pos.x, hit.y, fb.pos.z);
-            spawnFireballExplosion(impactPos, fb.scale, hit.type);
+            spawnFireballExplosion(impactPos, fb.scale, hit.type, false, fb.oid);
             playFireballExplosion(fb.scale);
             if (queryEntitiesInRadius && dealEntityDamage) {
               const cfg = COMBAT_CONFIG.dragons.fire;
@@ -1686,6 +1784,26 @@ export const fireDragonDef = {
       }
 
       // 4) Alev Konisi Parçacıkları + Sürekli Alev Hedef Hasarı & Ortak Yanma Barı
+      if (activelyBreathing && emitRemoteVfx) {
+        remoteBreathVfxTimer += dt;
+        if (remoteBreathVfxTimer >= 0.09) {
+          remoteBreathVfxTimer = 0.0;
+          emitRemoteVfx({
+            elem: 'fire',
+            kind: 'fire_breath',
+            ox: Math.round(tmpMouthPos.x * 10) / 10,
+            oy: Math.round(tmpMouthPos.y * 10) / 10,
+            oz: Math.round(tmpMouthPos.z * 10) / 10,
+            dx: Math.round(tmpAimDir.x * 1000) / 1000,
+            dy: Math.round(tmpAimDir.y * 1000) / 1000,
+            dz: Math.round(tmpAimDir.z * 1000) / 1000,
+            p: 1.45,
+            spd: 82
+          });
+        }
+      } else {
+        remoteBreathVfxTimer = 0.09;
+      }
       if (activelyBreathing && queryEntityHitRay && dealEntityDamage) {
         flameDamageTimer += dt;
         if (flameDamageTimer >= 0.25) {
@@ -1795,7 +1913,7 @@ export const fireDragonDef = {
             const impactPos = new THREE.Vector3(m.pos.x, hit.y, m.pos.z);
             const dropHeight = m.launchY - hit.y;
             const distToPlayer = impactPos.distanceTo(dragonRoot.position);
-            spawnFireballExplosion(impactPos, 1.1, hit.type, true);
+            spawnFireballExplosion(impactPos, 1.1, hit.type, true, m.oid);
             if (distToPlayer < 220 && meteorAudioTimer <= 0) {
               playFireballExplosion(0.9);
               meteorAudioTimer = 0.09;
@@ -2004,7 +2122,7 @@ export const fireDragonDef = {
                 directTarget.entity.addBurnMeter(100);
               }
             }
-            spawnFireballExplosion(fa.pos, 1.1 + fa.ratio * 1.2, 'target');
+            spawnFireballExplosion(fa.pos, 1.1 + fa.ratio * 1.2, 'target', false, fa.oid);
             playFireballExplosion(1.1 + fa.ratio * 0.8);
             arrowHit = true;
             break;
@@ -2013,7 +2131,7 @@ export const fireDragonDef = {
           const hit = mapManager.checkAttackSurfaceHit(fa.pos.x, fa.pos.y, fa.pos.z, 0.9);
           if (hit.hit) {
             const impPos = new THREE.Vector3(fa.pos.x, hit.y, fa.pos.z);
-            spawnFireballExplosion(impPos, 1.2 + fa.ratio * 1.4, hit.type);
+            spawnFireballExplosion(impPos, 1.2 + fa.ratio * 1.4, hit.type, false, fa.oid);
             playFireballExplosion(1.2 + fa.ratio * 0.9);
             if (queryEntitiesInRadius && dealEntityDamage) {
               const blastR = (fireCfg.fireArrowBlastRadius || 13.0) * (0.75 + fa.ratio * 0.45);

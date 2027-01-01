@@ -88,9 +88,13 @@ export const lightningDragonDef = {
       queryEntityHitRay,
       queryEntitiesInRadius,
       dealEntityDamage,
-      playerEntity
+      playerEntity,
+      emitRemoteVfx
     } = ctx;
     let laserDamageTimer = 0.0;
+    let remoteBeamVfxTimer = 0.0;
+    let lightSpearSeq = 0;
+    let giantSpearSeq = 0;
     const { dragonRoot, rig, flight, aimState, mouthChargeCore, mouthLight, visualState } = dragonSys;
 
     const state = {
@@ -466,6 +470,18 @@ export const lightningDragonDef = {
       }
       spawnSurfaceParticles(origin, 18, 0x38f2ff, 1.8, 5.0);
       playThunderStrike();
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'burst',
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: 10.5,
+          col: 0x38f2ff,
+          p: 1.0
+        });
+      }
     }
 
     // --- YETENEK 4: BÜYÜK ŞİMŞEK MIZRAĞI (Elde Oluşan + Fırlatılan Dev Mızrak) ---
@@ -567,7 +583,17 @@ export const lightningDragonDef = {
     }
 
     // Yetenek 4: Çarpma anında gökten değil mızrağın kendi enerjisini 8 ince mor-mavi yıldırım olarak etrafa saçan patlama!
-    function spawnGiantSpearDischarge(origin, hitType) {
+    function spawnGiantSpearDischarge(origin, hitType, oid = null) {
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'radial_bolts',
+          oid,
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10
+        });
+      }
       const grp = new THREE.Group();
       const geos = [];
       const mats = [];
@@ -790,7 +816,9 @@ export const lightningDragonDef = {
         wildArcs.push({ line, geo, mat, pts, segs: WILD_SEGS });
       }
 
+      const oid = 'gs_' + (++giantSpearSeq);
       giantSpears.push({
+        oid,
         group: proj.grp,
         rings: proj.rings,
         sheathMat: proj.sheathMat,
@@ -803,6 +831,22 @@ export const lightningDragonDef = {
         boltTimer: 0,
         audioTimer: 0
       });
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'giant_spear',
+          oid,
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          spd: 285,
+          p: 1.25,
+          life: 4.5
+        });
+      }
 
       // Fırlatma anı güçlü enerji salınımı & cirit atma animasyonu!
       for (let k = 0; k < 34; k++) {
@@ -848,6 +892,18 @@ export const lightningDragonDef = {
       dashBodyLight.position.copy(tmpSpearAnchorPos);
       dashBodyLight.intensity = 68;
       playGiantSpearBackfire();
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'burst',
+          ox: Math.round(tmpSpearAnchorPos.x * 10) / 10,
+          oy: Math.round(tmpSpearAnchorPos.y * 10) / 10,
+          oz: Math.round(tmpSpearAnchorPos.z * 10) / 10,
+          rad: 9.0,
+          col: 0xfacc15,
+          p: 1.05
+        });
+      }
 
       resetGiantSpearState();
       state.s4Cooldown = cfg.giantSpearCooldown;
@@ -898,7 +954,17 @@ export const lightningDragonDef = {
       if (beamSparkInst.instanceColor) beamSparkInst.instanceColor.needsUpdate = true;
     }
 
-    function spawnLightningStrike(origin, hitType) {
+    function spawnLightningStrike(origin, hitType, oid = null) {
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'light_strike',
+          oid,
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10
+        });
+      }
       const strikeGroup = new THREE.Group();
       const strikeHeight = 155;
 
@@ -1065,7 +1131,9 @@ export const lightningDragonDef = {
       spearGroup.lookAt(spearGroup.position.clone().add(aimDir));
       scene.add(spearGroup);
 
+      const oid = 'ls_' + (++lightSpearSeq);
       lightningSpears.push({
+        oid,
         group: spearGroup,
         rings,
         disposableGeos,
@@ -1077,6 +1145,23 @@ export const lightningDragonDef = {
         age: 0,
         trailTimer: 0
       });
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'lightning',
+          kind: 'light_spear',
+          oid,
+          ox: Math.round(spearGroup.position.x * 10) / 10,
+          oy: Math.round(spearGroup.position.y * 10) / 10,
+          oz: Math.round(spearGroup.position.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          spd: 235,
+          col: volleyTotal === 3 ? 0xfacc15 : 0xa855f7,
+          p: 1.0,
+          life: 4.5
+        });
+      }
 
       visualState.spitAnimTimer = 0.24;
       playLightningSpearLaunch();
@@ -1126,6 +1211,7 @@ export const lightningDragonDef = {
       visualState.wingFoldAmount = 0;
       visualState.neckTuckAmount = 0;
       visualState.tailCurlAmount = 0;
+      visualState.remoteWeapon = null;
       beamMarkTracker.active = false;
       hideBeamVisuals();
       stopLightningAudio();
@@ -1226,6 +1312,7 @@ export const lightningDragonDef = {
       state.burstRemaining = 0;
       endLightningDash();
       resetGiantSpearState();
+      visualState.remoteWeapon = null;
       beamMarkTracker.active = false;
       stopLightningAudio();
     }
@@ -1693,6 +1780,24 @@ export const lightningDragonDef = {
         lightningBeamGroup.visible = true;
         lightningBeamGroup.position.copy(tmpBeamStart);
         lightningBeamGroup.quaternion.setFromUnitVectors(tmpBeamUp, tmpAimDir);
+        if (emitRemoteVfx) {
+          remoteBeamVfxTimer += dt;
+          if (remoteBeamVfxTimer >= 0.11) {
+            remoteBeamVfxTimer = 0.0;
+            emitRemoteVfx({
+              elem: 'lightning',
+              kind: 'light_beam',
+              ox: Math.round(tmpBeamStart.x * 10) / 10,
+              oy: Math.round(tmpBeamStart.y * 10) / 10,
+              oz: Math.round(tmpBeamStart.z * 10) / 10,
+              dx: Math.round(tmpAimDir.x * 1000) / 1000,
+              dy: Math.round(tmpAimDir.y * 1000) / 1000,
+              dz: Math.round(tmpAimDir.z * 1000) / 1000,
+              len: Math.round(hitDist * 10) / 10,
+              rad: 1.45
+            });
+          }
+        }
         const pulse = 0.88 + Math.sin(elapsed * 55) * 0.16;
         beamCoreMesh.scale.set(pulse, hitDist, pulse);
         beamGlowMesh.scale.set(pulse * 1.15, hitDist, pulse * 1.15);
@@ -1845,14 +1950,14 @@ export const lightningDragonDef = {
                 }
               }
             }
-            spawnLightningStrike(sp.pos.clone(), 'target');
+            spawnLightningStrike(sp.pos.clone(), 'target', sp.oid);
             playThunderStrike();
             hitTriggered = true;
             break;
           }
           const hit = mapManager.checkAttackSurfaceHit(sp.pos.x, sp.pos.y, sp.pos.z, 1.0);
           if (hit.hit) {
-            spawnLightningStrike(new THREE.Vector3(sp.pos.x, hit.y, sp.pos.z), hit.type);
+            spawnLightningStrike(new THREE.Vector3(sp.pos.x, hit.y, sp.pos.z), hit.type, sp.oid);
             playThunderStrike();
             hitTriggered = true;
             break;
@@ -1902,7 +2007,7 @@ export const lightningDragonDef = {
           if (hit.hit) {
             const impactPos = new THREE.Vector3(gs.pos.x, hit.y, gs.pos.z);
             // 1. yetenek gibi gökten değil -> kendi enerjisini 8 ince mor-mavi yıldırımla etrafa saçar!
-            spawnGiantSpearDischarge(impactPos, hit.type);
+            spawnGiantSpearDischarge(impactPos, hit.type, gs.oid);
             playThunderStrike();
 
             if (dealEntityDamage) {
@@ -2102,6 +2207,23 @@ export const lightningDragonDef = {
           ls.ringMesh.scale.set(rGrow, rGrow, 1);
           ls.ringMat.opacity = f * 0.9;
         }
+      }
+
+      // Çok oyunculu senkron: Elde tutulan Dev Şimşek Mızrağı veya Şimşek Atılışı konisi!
+      if (state.s4Phase === 'CHARGING' || state.s4Phase === 'READY') {
+        const s4p = state.s4Phase === 'READY'
+          ? 1.0
+          : THREE.MathUtils.clamp(state.s4Timer / Math.max(0.1, lCfg.giantSpearChargeTime), 0, 1);
+        visualState.remoteWeapon = {
+          t: 'light_spear',
+          p: Math.round(s4p * 100) / 100,
+          s: state.s4Phase === 'READY' ? 1 : 0
+        };
+      } else if (state.dashRemaining > 0) {
+        const dp = THREE.MathUtils.clamp(state.dashRemaining / Math.max(0.1, state.dashTotal), 0, 1);
+        visualState.remoteWeapon = { t: 'light_dash', p: Math.round(dp * 100) / 100 };
+      } else {
+        visualState.remoteWeapon = null;
       }
 
       return {

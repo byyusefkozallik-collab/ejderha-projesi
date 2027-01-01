@@ -91,8 +91,10 @@ export const frostDragonDef = {
       getMouthWorldPosition,
       getDragonAimDirection,
       queryEntitiesInRadius,
-      dealEntityDamage
+      dealEntityDamage,
+      emitRemoteVfx
     } = ctx;
+    let remoteFrostBreathTimer = 0.0;
     const { dragonRoot, mouthAnchor, mouthChargeCore, mouthLight, flight, visualState } = dragonSys;
 
     const state = {
@@ -801,6 +803,23 @@ export const frostDragonDef = {
       sw.grp.rotateZ(THREE.MathUtils.degToRad(rollDeg));
       sw.grp.visible = true;
 
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'frost',
+          kind: 'frost_slash',
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(dir.x * 1000) / 1000,
+          dy: Math.round(dir.y * 1000) / 1000,
+          dz: Math.round(dir.z * 1000) / 1000,
+          tilt: THREE.MathUtils.degToRad(rollDeg),
+          p: step === 3 ? 1.55 : (step === 2 ? 1.15 : 1.0),
+          spd: 122,
+          life: 1.25
+        });
+      }
+
       // Yakın mesafe fiziksel Buzul Kılıcı darbesi (kılıcın gerçek erişimiyle birebir uyumlu!)
       if (queryEntitiesInRadius && dealEntityDamage) {
         const meleeCenter = origin.clone().addScaledVector(dir, 7.2);
@@ -973,6 +992,17 @@ export const frostDragonDef = {
       state.blizzardChargeTime = 0;
       state.s3CooldownTotal = COMBAT_CONFIG.dragons.frost.stormCooldown || 1.0;
       state.s3Cooldown = state.s3CooldownTotal;
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'frost',
+          kind: 'blizzard_nova',
+          ox: Math.round(origin.x * 10) / 10,
+          oy: Math.round(origin.y * 10) / 10,
+          oz: Math.round(origin.z * 10) / 10,
+          rad: Math.round(radius * 10) / 10,
+          p: 1.0
+        });
+      }
       playBlizzardBurst();
     }
 
@@ -998,6 +1028,22 @@ export const frostDragonDef = {
       gt.grp.position.copy(startPos);
       gt.grp.lookAt(startPos.x + aimDir.x * 20, startPos.y + aimDir.y * 20, startPos.z + aimDir.z * 20);
       gt.grp.visible = true;
+
+      if (emitRemoteVfx) {
+        emitRemoteVfx({
+          elem: 'frost',
+          kind: 'glacier_tornado',
+          ox: Math.round(startPos.x * 10) / 10,
+          oy: Math.round(startPos.y * 10) / 10,
+          oz: Math.round(startPos.z * 10) / 10,
+          dx: Math.round(aimDir.x * 1000) / 1000,
+          dy: Math.round(aimDir.y * 1000) / 1000,
+          dz: Math.round(aimDir.z * 1000) / 1000,
+          p: power,
+          spd: cfg.glacierSpeed || 64.0,
+          life: cfg.glacierDuration || 3.6
+        });
+      }
 
       // Final Saldırısı Etkisi: Ejderhanın kendi etrafında 1x (11m) yarıçaplı görsel buzul patlaması!
       const blastOrigin = dragonRoot.position.clone();
@@ -1100,6 +1146,7 @@ export const frostDragonDef = {
       visualState.neckTuckAmount = 0;
       visualState.tailCurlAmount = 0;
       visualState.chestEmissive = 0;
+      visualState.remoteWeapon = null;
       stopFrostAudio();
     }
 
@@ -1201,6 +1248,7 @@ export const frostDragonDef = {
       state.isChargingGlacier = false;
       state.glacierChargeTime = 0;
       glacierOrbGrp.visible = false;
+      visualState.remoteWeapon = null;
       resetIceBladeState();
       stopFrostAudio();
     }
@@ -1379,6 +1427,18 @@ export const frostDragonDef = {
         }
       }
 
+      // Çok oyunculu senkron: Ağızdaki Adula Buzul Kılıcı veya Buz 4 toplama küresi!
+      if (mouthIceBladeGrp.visible) {
+        const bSc = Math.round(Math.min(1.35, Math.max(0.05, bladeLengthGrp.scale.x)) * 100) / 100;
+        const sw = Math.round((visualState.frostHeadYaw || 0) * 100) / 100;
+        visualState.remoteWeapon = { t: 'frost_sword', p: bSc, s: sw };
+      } else if (state.isChargingGlacier) {
+        const gp = THREE.MathUtils.clamp(state.glacierChargeTime / (cfg.glacierChargeTime || 2.1), 0, 1);
+        visualState.remoteWeapon = { t: 'frost_orb', p: Math.round(gp * 100) / 100 };
+      } else {
+        visualState.remoteWeapon = null;
+      }
+
       let showChargeBar = false;
       let chargeRatio = 0;
       let isMaxed = false;
@@ -1392,6 +1452,24 @@ export const frostDragonDef = {
       // YETENEK 2: BUZ NEFESİ (YOĞUN SOĞUK TOZ & DONMUŞ SİS — ALEV NEFESİ ÖLÇEĞİNDE!)
       // ============================================================
       if (state.isBreathingFrost && activeAbility === 2) {
+        if (emitRemoteVfx) {
+          remoteFrostBreathTimer += safeDt;
+          if (remoteFrostBreathTimer >= 0.09) {
+            remoteFrostBreathTimer = 0.0;
+            emitRemoteVfx({
+              elem: 'frost',
+              kind: 'frost_breath',
+              ox: Math.round(tmpMouthPos.x * 10) / 10,
+              oy: Math.round(tmpMouthPos.y * 10) / 10,
+              oz: Math.round(tmpMouthPos.z * 10) / 10,
+              dx: Math.round(tmpAimDir.x * 1000) / 1000,
+              dy: Math.round(tmpAimDir.y * 1000) / 1000,
+              dz: Math.round(tmpAimDir.z * 1000) / 1000,
+              p: 1.45,
+              spd: 76
+            });
+          }
+        }
         visualState.jawOpenTarget = 0.68;
         visualState.chestEmissive = 0.45;
         mouthLight.intensity = 0;

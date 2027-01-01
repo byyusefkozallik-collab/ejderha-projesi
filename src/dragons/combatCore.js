@@ -396,9 +396,11 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   let localRespawnTimer = 0.0;
   let lastAttackerName = 'Rakip';
   let lastAttackerElem = 'neutral';
-  let localFireHeld = false;
-  let localRmbHeld = false;
-  let continuousVfxTimer = 0.0;
+
+  function emitRemoteVfx(payload) {
+    if (!mpHooks.onEmitVfx || !payload) return;
+    mpHooks.onEmitVfx(payload);
+  }
 
   function shortestAngleLerp(cur, target, alpha) {
     let diff = target - cur;
@@ -608,6 +610,14 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     r.animState.locked = Boolean(st.lck);
     r.animState.modelX = st.mX;
     r.animState.modelY = st.mY || 0;
+    r.animState.jaw = st.jw || 0;
+    r.animState.hy = st.hy || 0;
+    r.animState.hp = st.hpt || 0;
+    r.animState.mc = st.mc || 0;
+    r.animState.smk = Boolean(st.smk);
+    r.animState.bgC = st.bgC || null;
+    r.animState.bgI = st.bgI || 0;
+    r.animState.wpn = st.wpn || null;
 
     if (typeof st.hp === 'number') r.hp = st.hp;
     if (typeof st.mhp === 'number') r.maxHp = Math.max(1, st.mhp);
@@ -766,6 +776,14 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       lck: dragonSys.flight.controlLocked ? 1 : 0,
       mX: Math.round((dragonSys.rig.model.rotation.x || 0) * 100) / 100,
       mY: Math.round((dragonSys.rig.model.rotation.y || 0) * 100) / 100,
+      jw: Math.round((dragonSys.visualState.jawOpenTarget || 0) * 100) / 100,
+      hy: Math.round((aimState.currentYaw || 0) * 100) / 100,
+      hpt: Math.round((aimState.currentPitch || 0) * 100) / 100,
+      mc: mouthChargeCore.visible ? Math.round((mouthChargeCore.scale.x || 1) * 100) / 100 : 0,
+      smk: dragonSys.visualState.smokeFormActive ? 1 : 0,
+      bgC: dragonSys.visualState.bodyGlowColor || 0,
+      bgI: Math.round((dragonSys.visualState.bodyGlowIntensity || 0) * 100) / 100,
+      wpn: dragonSys.visualState.remoteWeapon || null,
       dId: activeDragonDef ? activeDragonDef.id : 'fire',
       hp: Math.ceil(playerEntity.hp),
       mhp: playerEntity.maxHp,
@@ -790,70 +808,10 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       ox: Math.round(ev.pos.x * 10) / 10,
       oy: Math.round(ev.pos.y * 10) / 10,
       oz: Math.round(ev.pos.z * 10) / 10,
-      p: Math.min(2.6, Math.max(0.7, (ev.radius || 8) / 8.0))
+      rad: Math.min(28, Math.max(5, ev.radius || 8)),
+      p: 1.0
     });
   });
-
-  function emitLocalAbilityVfx(triggerKind) {
-    if (!mpHooks.onEmitVfx || !activeDragonDef) return;
-    const elem = activeDragonDef.id;
-    const mouth = getMouthWorldPosition(new THREE.Vector3());
-    const dir = getDragonAimDirection(new THREE.Vector3());
-    const base = {
-      elem,
-      ox: Math.round(mouth.x * 10) / 10,
-      oy: Math.round(mouth.y * 10) / 10,
-      oz: Math.round(mouth.z * 10) / 10,
-      dx: Math.round(dir.x * 1000) / 1000,
-      dy: Math.round(dir.y * 1000) / 1000,
-      dz: Math.round(dir.z * 1000) / 1000
-    };
-
-    if (triggerKind === 'continuous') {
-      if (elem === 'fire' && activeAbility === 2 && localFireHeld) {
-        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.5 });
-      } else if (elem === 'frost' && activeAbility === 2 && localFireHeld) {
-        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.5 });
-      } else if (elem === 'lightning' && activeAbility === 2 && localFireHeld) {
-        mpHooks.onEmitVfx({ ...base, kind: 'beam', len: 135, rad: 1.6, p: 1.2 });
-      } else if (elem === 'venom' && activeAbility === 1 && (localFireHeld || localRmbHeld)) {
-        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.35, col: localRmbHeld ? 0x65a30d : 0x22c55e });
-      }
-      return;
-    }
-
-    if (triggerKind === 'release') {
-      if (elem === 'fire') {
-        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.35, spd: 115 });
-        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.5, spd: 86, grav: 26 });
-        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.6, spd: 210 });
-      } else if (elem === 'frost') {
-        if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 2.2 });
-        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 2.2, spd: 72, life: 2.4 });
-      } else if (elem === 'lightning') {
-        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.25, spd: 225 });
-        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 1.6 });
-      } else if (elem === 'venom') {
-        if (activeAbility === 2) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 1.8 });
-        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.0, spd: 75, grav: 22, col: 0x39ff14 });
-        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.4, spd: 95, grav: 16, col: 0x4d7c0f });
-      } else if (elem === 'wind') {
-        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.15, spd: 195 });
-        else if (activeAbility === 2) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.9, spd: 85, life: 1.8 });
-        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'slash', p: 1.8 });
-        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.7, spd: 160 });
-      }
-      return;
-    }
-
-    if (triggerKind === 'press') {
-      if (elem === 'frost' && activeAbility === 1) {
-        mpHooks.onEmitVfx({ ...base, kind: 'slash', p: 1.35 });
-      } else if (elem === 'lightning' && activeAbility === 4) {
-        mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 2.0, spd: 230 });
-      }
-    }
-  }
 
   // --- ORTAK HEDEF SORGULAMA VE HASAR UYGULAMA API'Sİ (TÜM 5 EJDERHA + PvP OYUNCULAR İÇİN) ---
   function queryEntityHitSphere(x, y, z, projRadius = 1.4) {
@@ -1236,6 +1194,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     STATUS_REGISTRY,
     applyWindRadialForce,
     applyWindCylinderForce,
+    emitRemoteVfx,
     getActiveAbility: () => activeAbility
   };
 
@@ -1476,16 +1435,12 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   function handleFirePress() {
     if (playerEntity.isControlLocked() || localRespawnTimer > 0) return;
     initAudio();
-    localFireHeld = true;
-    emitLocalAbilityVfx('press');
     if (activeController && activeController.onFirePress) {
       activeController.onFirePress(activeAbility);
     }
   }
 
   function handleFireRelease() {
-    localFireHeld = false;
-    if (localRespawnTimer <= 0) emitLocalAbilityVfx('release');
     if (activeController && activeController.onFireRelease) {
       activeController.onFireRelease(activeAbility);
     }
@@ -1501,14 +1456,12 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   function handleRightClickPress() {
     if (playerEntity.isControlLocked() || localRespawnTimer > 0) return;
     initAudio();
-    localRmbHeld = true;
     if (activeController && activeController.onRightClickPress) {
       activeController.onRightClickPress(activeAbility);
     }
   }
 
   function handleRightClickRelease() {
-    localRmbHeld = false;
     if (playerEntity.isControlLocked()) return;
     if (activeController && activeController.onRightClickRelease) {
       activeController.onRightClickRelease(activeAbility);
@@ -1567,16 +1520,6 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       }
     } else if (!playerEntity.alive) {
       triggerLocalPlayerRespawnSequence();
-    }
-
-    if (localFireHeld || localRmbHeld) {
-      continuousVfxTimer += safeDt;
-      if (continuousVfxTimer >= 0.14) {
-        continuousVfxTimer = 0.0;
-        emitLocalAbilityVfx('continuous');
-      }
-    } else {
-      continuousVfxTimer = 0.12;
     }
 
     updatePlayerHpHud();
