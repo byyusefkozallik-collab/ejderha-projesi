@@ -5,7 +5,7 @@ import { createDecalSystem } from './core/decals.js';
 import { createMapManager } from './maps/mapManager.js';
 import { createDragonSystem, AIM_LIMITS } from './dragons/dragonBase.js';
 import { createDragonRegistry } from './dragons/registry.js';
-import { createCombatCore } from './dragons/combatCore.js';
+import { createCombatCore } from './combat/combatCore.js';
 import {
   applyRendererGraphics,
   getGraphicsConfig,
@@ -16,6 +16,7 @@ import {
 import { createPerfMonitor } from './core/perfMonitor.js';
 import { createPostAndAtmosphereSystem } from './core/postAndAtmosphere.js';
 import { createMultiplayerClient, getInviteRoomFromUrl } from './net/multiplayer.js';
+import { attachAdminDebugBridge } from './core/debugBridge.js';
 
 // --- KAMERA, NİŞAN VE FPS KİLİDİ İNCE AYAR BLOĞU ---
 const CAMERA_TUNING = {
@@ -1363,6 +1364,7 @@ function animate() {
 
   postAtmo.render();
   perfMonitor.update(dt);
+  debugBridge.update(unClampedDt);
 
   // Sürekli düşük FPS (< 18 FPS, 4 sn boyunca, sekme görünürken) algılanırsa grafik profilini otomatik hafiflet
   if (!isPaused && !document.hidden) {
@@ -1392,6 +1394,20 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   postAtmo.resize();
   if (isPaused) pauseNeedsRender = true;
+});
+
+const debugBridge = attachAdminDebugBridge({
+  renderer,
+  scene,
+  camera,
+  dragonSys,
+  combat,
+  mapManager,
+  mp,
+  getIsPaused: () => isPaused,
+  setPaused,
+  switchMapWithTransition,
+  syncEnvAndSettingsUi
 });
 
 animate();
