@@ -493,8 +493,7 @@ export const fireDragonDef = {
 
     function spawnFugaPillarExplosion(origin, ratio = 1.0, surfaceType = 'ground', oid = null) {
       const isAirHit = surfaceType === 'target' || surfaceType === 'air';
-      const power = (0.72 + THREE.MathUtils.clamp(ratio, 0, 1) * 0.56) * (isAirHit ? 0.78 : 1.0); // genel olarak biraz daha kompakt
-      const heightMult = isAirHit ? 0.5 : 1.0; // havada çarpınca yükselen sütun yarısı kadar!
+      const power = (0.76 + THREE.MathUtils.clamp(ratio, 0, 1) * 0.62) * (isAirHit ? 0.85 : 1.0);
       const grp = new THREE.Group();
       grp.position.copy(origin);
       scene.add(grp);
@@ -597,7 +596,7 @@ export const fireDragonDef = {
         shardMats: [shardGoldMat, shardOrangeMat, shardRedMat],
         power,
         isAirHit,
-        maxHeight: 42.0 * power * heightMult,
+        maxHeight: 55.0 * power,
         implodeDur: 0.14,
         burstTriggered: false,
         origin: origin.clone(),
@@ -2488,10 +2487,10 @@ export const fireDragonDef = {
         const burstDur = fx.maxAge - fx.implodeDur;
         const u = THREE.MathUtils.clamp(burstAge / burstDur, 0, 1);
 
-        // Hızla göğe fırlayan GLSL burgu alev sütunu (biraz daha ince ve zarif; havada yarım boy)
+        // Hızla göğe fırlayan ince, uzun (%30 daha yüksek, yarı kalınlıkta) GLSL burgu alev sütunu
         const riseT = 1.0 - Math.pow(1.0 - THREE.MathUtils.clamp(u / 0.22, 0, 1), 3.2);
         const curH = Math.max(1.0, fx.maxHeight * riseT);
-        const pillarW = (3.8 + riseT * 2.2) * fx.power * (1.0 - THREE.MathUtils.smoothstep(u, 0.55, 1.0) * 0.45);
+        const pillarW = (1.9 + riseT * 1.1) * fx.power * (1.0 - THREE.MathUtils.smoothstep(u, 0.55, 1.0) * 0.45);
         const pillarAlpha = u < 0.6 ? 0.96 : (1.0 - THREE.MathUtils.smoothstep(u, 0.6, 1.0)) * 0.96;
 
         fx.pillarOuter.scale.set(pillarW, curH, pillarW);
