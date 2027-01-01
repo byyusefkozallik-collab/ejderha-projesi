@@ -492,7 +492,9 @@ export const fireDragonDef = {
     }
 
     function spawnFugaPillarExplosion(origin, ratio = 1.0, surfaceType = 'ground', oid = null) {
-      const power = 0.78 + THREE.MathUtils.clamp(ratio, 0, 1) * 0.67; // 0.78 .. 1.45
+      const isAirHit = surfaceType === 'target' || surfaceType === 'air';
+      const power = (0.72 + THREE.MathUtils.clamp(ratio, 0, 1) * 0.56) * (isAirHit ? 0.78 : 1.0); // genel olarak biraz daha kompakt
+      const heightMult = isAirHit ? 0.5 : 1.0; // havada çarpınca yükselen sütun yarısı kadar!
       const grp = new THREE.Group();
       grp.position.copy(origin);
       scene.add(grp);
@@ -594,7 +596,8 @@ export const fireDragonDef = {
         shards,
         shardMats: [shardGoldMat, shardOrangeMat, shardRedMat],
         power,
-        maxHeight: 46.0 * power,
+        isAirHit,
+        maxHeight: 42.0 * power * heightMult,
         implodeDur: 0.14,
         burstTriggered: false,
         origin: origin.clone(),
@@ -2485,20 +2488,20 @@ export const fireDragonDef = {
         const burstDur = fx.maxAge - fx.implodeDur;
         const u = THREE.MathUtils.clamp(burstAge / burstDur, 0, 1);
 
-        // Hızla göğe fırlayan GLSL burgu alev sütunu
+        // Hızla göğe fırlayan GLSL burgu alev sütunu (biraz daha ince ve zarif; havada yarım boy)
         const riseT = 1.0 - Math.pow(1.0 - THREE.MathUtils.clamp(u / 0.22, 0, 1), 3.2);
         const curH = Math.max(1.0, fx.maxHeight * riseT);
-        const pillarW = (5.4 + riseT * 3.2) * fx.power * (1.0 - THREE.MathUtils.smoothstep(u, 0.55, 1.0) * 0.45);
+        const pillarW = (3.8 + riseT * 2.2) * fx.power * (1.0 - THREE.MathUtils.smoothstep(u, 0.55, 1.0) * 0.45);
         const pillarAlpha = u < 0.6 ? 0.96 : (1.0 - THREE.MathUtils.smoothstep(u, 0.6, 1.0)) * 0.96;
 
         fx.pillarOuter.scale.set(pillarW, curH, pillarW);
         fx.pillarOuter.rotation.y += dt * 1.6;
-        fx.pillarInner.scale.set(pillarW * 0.62, curH * 0.94, pillarW * 0.62);
+        fx.pillarInner.scale.set(pillarW * 0.6, curH * 0.94, pillarW * 0.6);
         fx.pillarInner.rotation.y -= dt * 2.8;
 
-        // Kaynayan taban alev kubbesi
-        const domeW = (7.5 + riseT * 7.5 + u * 4.0) * fx.power;
-        const domeH = (4.8 + riseT * 4.5) * fx.power * (1.0 - u * 0.3);
+        // Kaynayan taban alev kubbesi (daha toplu etki alanı)
+        const domeW = (5.6 + riseT * 5.2 + u * 2.8) * fx.power;
+        const domeH = (3.8 + riseT * 3.4) * fx.power * (1.0 - u * 0.3);
         fx.baseDome.scale.set(domeW, domeH, domeW);
         fx.baseDome.rotation.y -= dt * 1.1;
 
@@ -2514,13 +2517,13 @@ export const fireDragonDef = {
         fx.baseDomeMat.uniforms.uProgress.value = u;
         fx.baseDomeMat.uniforms.uOpacity.value = pillarAlpha;
 
-        // Çift katmanlı keskin şok halkaları
-        const r1 = 1.5 + Math.pow(u, 0.58) * 32.0 * fx.power;
-        fx.shockRing1.scale.set(r1, r1, 1.2 + u * 2.0);
+        // Çift katmanlı keskin şok halkaları (daha dengeli etki çapı)
+        const r1 = 1.2 + Math.pow(u, 0.58) * 23.0 * fx.power;
+        fx.shockRing1.scale.set(r1, r1, 1.1 + u * 1.6);
         fx.ring1Mat.opacity = Math.max(0, (1.0 - u * 1.45) * 0.88);
 
         const u2 = THREE.MathUtils.clamp((u - 0.08) / 0.92, 0, 1);
-        const r2 = 1.2 + Math.pow(u2, 0.62) * 24.0 * fx.power;
+        const r2 = 1.0 + Math.pow(u2, 0.62) * 17.5 * fx.power;
         fx.shockRing2.scale.set(r2, r2, 1.4 + u2 * 2.4);
         fx.ring2Mat.opacity = u < 0.08 ? 0 : Math.max(0, (1.0 - u2 * 1.35) * 0.82);
 
