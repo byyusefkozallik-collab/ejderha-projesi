@@ -147,8 +147,8 @@ function createTrackTexture() {
 }
 
 export function createDecalSystem(scene, getActiveMap) {
-  const MAX_IMPACT_MARKS = 120;
-  const MAX_MOVEMENT_TRACKS = 400;
+  const MAX_IMPACT_MARKS = 72;
+  const MAX_MOVEMENT_TRACKS = 240;
 
   const impactGeo = new THREE.PlaneGeometry(1, 1);
   impactGeo.rotateX(-Math.PI / 2);
@@ -157,8 +157,68 @@ export function createDecalSystem(scene, getActiveMap) {
   trackGeo.rotateX(-Math.PI / 2);
   const trackTex = createTrackTexture();
 
-  const impactMarks = [];
-  const movementTracks = [];
+  // Sabit havuzlu izler (0 çalışma zamanı Material/Mesh tahsisi & USE_MAP ön-derlemeli -> 0 shader recompile!)
+  const defaultMarkTex = getElementMarkTexture('fire', false);
+  const impactPool = [];
+  for (let i = 0; i < MAX_IMPACT_MARKS; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      map: defaultMarkTex,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2
+    });
+    const mesh = new THREE.Mesh(impactGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    impactPool.push({
+      active: false,
+      mesh,
+      mat,
+      customGeo: null,
+      age: 0,
+      maxLife: 10.0,
+      baseOpacity: 0.8
+    });
+  }
+  let impactWriteIdx = 0;
+
+  // Hareket/kayma izleri tek InstancedMesh (400 draw call -> 1 draw call!)
+  const trackInst = new THREE.InstancedMesh(
+    trackGeo,
+    new THREE.MeshBasicMaterial({
+      map: trackTex,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1
+    }),
+    MAX_MOVEMENT_TRACKS
+  );
+  trackInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  trackInst.frustumCulled = false;
+  scene.add(trackInst);
+
+  const trackDummy = new THREE.Object3D();
+  const trackSlots = [];
+  for (let i = 0; i < MAX_MOVEMENT_TRACKS; i++) {
+    trackDummy.scale.set(0, 0, 0);
+    trackDummy.updateMatrix();
+    trackInst.setMatrixAt(i, trackDummy.matrix);
+    trackSlots.push({
+      active: false,
+      pos: new THREE.Vector3(),
+      quat: new THREE.Quaternion(),
+      width: 1.0,
+      length: 2.0,
+      age: 0,
+      maxLife: 12.0
+    });
+  }
+  let trackWriteIdx = 0;
+
   const upVec = new THREE.Vector3(0, 1, 0);
   const tmpNormal = new THREE.Vector3();
   const tmpQuat = new THREE.Quaternion();
@@ -194,7 +254,7 @@ export function createDecalSystem(scene, getActiveMap) {
       return null;
     }
 
-    const segs = diameter >= 22.0 ? 12 : diameter >= 8.0 ? 8 : 5;
+    const segs = diameter >= 22.0 ? 8 : diameter >= 8.0 ? 6 : 4;
     const geo = new THREE.PlaneGeometry(diameter, diameter, segs, segs);
     geo.rotateX(-Math.PI / 2);
     const posAttr = geo.attributes.position;
@@ -231,102 +291,98 @@ export function createDecalSystem(scene, getActiveMap) {
     const isWind = element === 'wind' || element === 'tempest';
     const isSnowCleared = isWind && envState.snowIntensity > 0;
 
-    if (impactMarks.length >= MAX_IMPACT_MARKS) {
-      const oldest = impactMarks.shift();
-      scene.remove(oldest.mesh);
-      if (oldest.customGeo) oldest.customGeo.dispose();
-      oldest.mat.dispose();
+    const slot = impactPool[impactWriteIdx];
+    impactWriteIdx = (impactWriteIdx + 1) % MAX_IMPACT_MARKS;
+    if (slot.customGeo) {
+      slot.customGeo.dispose();
+      slot.customGeo = null;
     }
 
-    const mat = new THREE.MeshBasicMaterial({
-      map: getElementMarkTexture(element, isSnowCleared),
-      transparent: true,
-      opacity: Math.min(0.92, style.opacity * Math.max(0.45, intensity)),
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2
-    });
+    slot.mat.map = getElementMarkTexture(element, isSnowCleared);
+    slot.baseOpacity = Math.min(0.92, style.opacity * Math.max(0.45, intensity));
+    slot.mat.opacity = slot.baseOpacity;
+    slot.mat.needsUpdate = false;
 
     const diameter = Math.max(1.8, radius * 2.0);
     const yaw = Math.random() * Math.PI * 2;
     const customGeo = createConformedMarkGeometry(pos.x, pos.y, pos.z, diameter, yaw, onFlatSurface);
-    let mesh;
     if (customGeo) {
-      mesh = new THREE.Mesh(customGeo, mat);
-      mesh.position.set(pos.x, pos.y, pos.z);
+      slot.customGeo = customGeo;
+      slot.mesh.geometry = customGeo;
+      slot.mesh.scale.set(1, 1, 1);
+      slot.mesh.rotation.set(0, 0, 0);
+      slot.mesh.position.set(pos.x, pos.y, pos.z);
     } else {
-      mesh = new THREE.Mesh(impactGeo, mat);
-      mesh.scale.set(diameter, 1, diameter);
-      alignMeshToSurface(mesh, pos.x, pos.y, pos.z, yaw, onFlatSurface);
+      slot.mesh.geometry = impactGeo;
+      slot.mesh.scale.set(diameter, 1, diameter);
+      alignMeshToSurface(slot.mesh, pos.x, pos.y, pos.z, yaw, onFlatSurface);
     }
-    scene.add(mesh);
-
-    const life = isWind ? 6.0 + Math.random() * 2.0 : style.life;
-    impactMarks.push({
-      mesh,
-      customGeo,
-      mat,
-      age: 0,
-      maxLife: life,
-      baseOpacity: mat.opacity
-    });
+    slot.mesh.visible = true;
+    slot.active = true;
+    slot.age = 0;
+    slot.maxLife = isWind ? 6.0 + Math.random() * 2.0 : style.life;
   }
 
   function spawnMovementTrack(x, y, z, yaw, width = 1.1, length = 2.6, onFlatSurface = false) {
     if (y <= 0.05) return;
-    if (movementTracks.length >= MAX_MOVEMENT_TRACKS) {
-      const oldest = movementTracks.shift();
-      scene.remove(oldest.mesh);
-      oldest.mat.dispose();
-    }
+    const idx = trackWriteIdx;
+    trackWriteIdx = (trackWriteIdx + 1) % MAX_MOVEMENT_TRACKS;
+    const slot = trackSlots[idx];
 
-    const mat = new THREE.MeshBasicMaterial({
-      map: trackTex,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1
-    });
-    const mesh = new THREE.Mesh(trackGeo, mat);
-    mesh.scale.set(width, 1, length);
-    alignMeshToSurface(mesh, x, y, z, yaw, onFlatSurface);
-    scene.add(mesh);
+    slot.active = true;
+    slot.age = 0;
+    slot.maxLife = 12.0;
+    slot.width = width;
+    slot.length = length;
 
-    movementTracks.push({
-      mesh,
-      mat,
-      age: 0,
-      maxLife: 12.0,
-      baseOpacity: 0.48
-    });
+    trackDummy.scale.set(width, 1, length);
+    alignMeshToSurface(trackDummy, x, y, z, yaw, onFlatSurface);
+    slot.pos.copy(trackDummy.position);
+    slot.quat.copy(trackDummy.quaternion);
+    trackDummy.updateMatrix();
+    trackInst.setMatrixAt(idx, trackDummy.matrix);
+    trackInst.instanceMatrix.needsUpdate = true;
   }
 
   function clearAll() {
-    while (impactMarks.length > 0) {
-      const m = impactMarks.pop();
-      scene.remove(m.mesh);
-      if (m.customGeo) m.customGeo.dispose();
-      m.mat.dispose();
+    for (let i = 0; i < MAX_IMPACT_MARKS; i++) {
+      const m = impactPool[i];
+      m.active = false;
+      m.mesh.visible = false;
+      if (m.customGeo) {
+        m.customGeo.dispose();
+        m.customGeo = null;
+        m.mesh.geometry = impactGeo;
+      }
     }
-    while (movementTracks.length > 0) {
-      const t = movementTracks.pop();
-      scene.remove(t.mesh);
-      t.mat.dispose();
+    let clearedTracks = false;
+    for (let i = 0; i < MAX_MOVEMENT_TRACKS; i++) {
+      if (trackSlots[i].active) {
+        trackSlots[i].active = false;
+        trackDummy.scale.set(0, 0, 0);
+        trackDummy.updateMatrix();
+        trackInst.setMatrixAt(i, trackDummy.matrix);
+        clearedTracks = true;
+      }
     }
+    if (clearedTracks) trackInst.instanceMatrix.needsUpdate = true;
   }
 
   function update(dt) {
     const safeDt = Math.min(dt, 0.05);
 
-    for (let i = impactMarks.length - 1; i >= 0; i--) {
-      const m = impactMarks[i];
+    for (let i = 0; i < MAX_IMPACT_MARKS; i++) {
+      const m = impactPool[i];
+      if (!m.active) continue;
       m.age += safeDt;
       if (m.age >= m.maxLife) {
-        scene.remove(m.mesh);
-        if (m.customGeo) m.customGeo.dispose();
-        m.mat.dispose();
-        impactMarks.splice(i, 1);
+        m.active = false;
+        m.mesh.visible = false;
+        if (m.customGeo) {
+          m.customGeo.dispose();
+          m.customGeo = null;
+          m.mesh.geometry = impactGeo;
+        }
       } else {
         const fadeStart = m.maxLife * 0.65;
         if (m.age > fadeStart) {
@@ -336,18 +392,28 @@ export function createDecalSystem(scene, getActiveMap) {
       }
     }
 
-    for (let i = movementTracks.length - 1; i >= 0; i--) {
-      const t = movementTracks[i];
+    let tracksDirty = false;
+    for (let i = 0; i < MAX_MOVEMENT_TRACKS; i++) {
+      const t = trackSlots[i];
+      if (!t.active) continue;
       t.age += safeDt;
       if (t.age >= t.maxLife) {
-        scene.remove(t.mesh);
-        t.mat.dispose();
-        movementTracks.splice(i, 1);
+        t.active = false;
+        trackDummy.scale.set(0, 0, 0);
+        trackDummy.updateMatrix();
+        trackInst.setMatrixAt(i, trackDummy.matrix);
+        tracksDirty = true;
       } else if (t.age > t.maxLife * 0.7) {
         const k = 1.0 - (t.age - t.maxLife * 0.7) / (t.maxLife * 0.3);
-        t.mat.opacity = t.baseOpacity * k;
+        trackDummy.position.copy(t.pos);
+        trackDummy.quaternion.copy(t.quat);
+        trackDummy.scale.set(t.width * k, 1, t.length * k);
+        trackDummy.updateMatrix();
+        trackInst.setMatrixAt(i, trackDummy.matrix);
+        tracksDirty = true;
       }
     }
+    if (tracksDirty) trackInst.instanceMatrix.needsUpdate = true;
   }
 
   // Dünya çarpışma olaylarını otomatik dinle

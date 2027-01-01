@@ -989,13 +989,13 @@ export function createDragonSystem(scene, mapManager, decals) {
 
     const scaleTex = createDragonScaleTextures(dragonId, theme.scalePalette);
 
+    // map / normalMap / roughnessMap başlangıçtan beri dolu olduğu için needsUpdate=true gerekmez (0 shader yeniden derleme!)
     [dragonScaleMat, dragonCoreMat].forEach((m) => {
       m.map = scaleTex.diffuse;
       m.normalMap = scaleTex.normal;
       m.roughnessMap = scaleTex.roughness;
       m.metalness = theme.metalness !== undefined ? theme.metalness : 0.26;
       m.roughness = theme.roughness !== undefined ? theme.roughness : 0.5;
-      m.needsUpdate = true;
     });
     morphKits.setElement(dragonId);
 
@@ -1155,10 +1155,15 @@ export function createDragonSystem(scene, mapManager, decals) {
     if (pending.length === 0) return;
 
     showcaseBusy = true;
-    const w = 440, h = 304;
+    const w = 280, h = 194;
     let pRenderer;
     try {
-      pRenderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+      pRenderer = new THREE.WebGLRenderer({
+        alpha: true,
+        antialias: false,
+        powerPreference: 'low-power',
+        preserveDrawingBuffer: true
+      });
       pRenderer.setSize(w, h, false);
       pRenderer.setPixelRatio(1);
       pRenderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1319,8 +1324,8 @@ export function createDragonSystem(scene, mapManager, decals) {
         });
       } catch (e) {}
 
-      // Kareyi bloklamadan bir sonraki animasyon karesinde sıradaki kartı çiz
-      requestAnimationFrame(renderNextCard);
+      // Çok oyunculu ana WebGL bağlamıyla çakışmaması için kartlar arasında kısa nefes bırak
+      setTimeout(() => requestAnimationFrame(renderNextCard), 45);
     }
 
     requestAnimationFrame(renderNextCard);
@@ -2320,9 +2325,20 @@ export function createDragonSystem(scene, mapManager, decals) {
 export function createRemoteDragonAvatar(scene) {
   const metalMaps = getDragonMetalSurfaceMaps();
   const hornMaps = getDragonHornSurfaceMaps();
+  const initRemoteTex = createDragonScaleTextures('default-init', {
+    bg: '#4e0c12',
+    scaleCenter: '#aa1e28',
+    scaleMid: '#620e15',
+    scaleEdge: '#d4a342',
+    roughBg: '#999999',
+    roughScale: '#505050'
+  });
 
   const scaleMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map: initRemoteTex.diffuse,
+    normalMap: initRemoteTex.normal,
+    roughnessMap: initRemoteTex.roughness,
     roughness: 0.48,
     metalness: 0.24,
     normalScale: new THREE.Vector2(1.05, 1.05),
@@ -2330,6 +2346,9 @@ export function createRemoteDragonAvatar(scene) {
   });
   const coreMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map: initRemoteTex.diffuse,
+    normalMap: initRemoteTex.normal,
+    roughnessMap: initRemoteTex.roughness,
     roughness: 0.46,
     metalness: 0.26,
     normalScale: new THREE.Vector2(1.05, 1.05),
@@ -2576,13 +2595,13 @@ export function createRemoteDragonAvatar(scene) {
     currentTheme = theme;
 
     const scaleTex = createDragonScaleTextures(dragonId, theme.scalePalette);
+    // Başlangıçtan beri map/normalMap/roughnessMap bağlı -> needsUpdate=true OLMADAN anında geçiş (0 shader donması!)
     [scaleMat, coreMat].forEach((m) => {
       m.map = scaleTex.diffuse;
       m.normalMap = scaleTex.normal;
       m.roughnessMap = scaleTex.roughness;
       m.metalness = theme.metalness !== undefined ? theme.metalness : 0.26;
       m.roughness = theme.roughness !== undefined ? theme.roughness : 0.5;
-      m.needsUpdate = true;
     });
     morphKits.setElement(dragonId);
 

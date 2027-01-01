@@ -251,6 +251,7 @@ export function createPostAndAtmosphereSystem(renderer, scene, camera) {
   }
 
   function resize() {
+    if (!useComposer) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
     const dpr = renderer.getPixelRatio();

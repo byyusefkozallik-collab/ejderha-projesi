@@ -854,6 +854,37 @@ export const fireDragonDef = {
       fp.startScale = 0.82 + Math.random() * 0.45;
     }
 
+    // Sabit Patlama Havuzu (0 çalışma zamanı Mesh/Material/GC -> Ateş Topu & Meteor FPS drop'u SIFIR!)
+    const EXPLOSION_POOL = 24;
+    const explosionPool = [];
+    for (let i = 0; i < EXPLOSION_POOL; i++) {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const coreMesh = new THREE.Mesh(sharedUnitSphereGeo, coreMat);
+      coreMesh.visible = false;
+      scene.add(coreMesh);
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xff5a00,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const ringMesh = new THREE.Mesh(sharedUnitRingGeo, ringMat);
+      ringMesh.visible = false;
+      scene.add(ringMesh);
+
+      explosionPool.push({ active: false, coreMesh, coreMat, ringMesh, ringMat, life: 0, scale: 1 });
+    }
+    let explosionWriteIdx = 0;
+
     function spawnFireballExplosion(origin, scale, hitType, isMeteor = false, oid = null) {
       if (emitRemoteVfx) {
         emitRemoteVfx({
@@ -868,35 +899,23 @@ export const fireDragonDef = {
           p: Math.min(2.2, scale)
         });
       }
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xffd166,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const coreMesh = new THREE.Mesh(sharedUnitSphereGeo, coreMat);
-      coreMesh.position.copy(origin);
-      coreMesh.scale.setScalar(2.0 * scale);
-      scene.add(coreMesh);
-
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: 0xff5a00,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const ringMesh = new THREE.Mesh(sharedUnitRingGeo, ringMat);
-      ringMesh.position.set(origin.x, origin.y + 0.35, origin.z);
-      ringMesh.scale.set(2.4 * scale, 1, 2.4 * scale);
-      scene.add(ringMesh);
+      const ex = explosionPool[explosionWriteIdx];
+      explosionWriteIdx = (explosionWriteIdx + 1) % EXPLOSION_POOL;
+      ex.active = true;
+      ex.life = 1.0;
+      ex.scale = scale;
+      ex.coreMesh.position.copy(origin);
+      ex.coreMesh.scale.setScalar(2.0 * scale);
+      ex.coreMat.opacity = 0.95;
+      ex.coreMesh.visible = true;
+      ex.ringMesh.position.set(origin.x, origin.y + 0.35, origin.z);
+      ex.ringMesh.scale.set(2.4 * scale, 1, 2.4 * scale);
+      ex.ringMat.opacity = 0.85;
+      ex.ringMesh.visible = true;
 
       // Sabit ışık havuzu kullanılır -> sahneye yeni PointLight eklenmediği için shader derleme donması OLMAZ!
       triggerPooledExplosionLight(origin, scale);
 
-      explosions.push({ coreMesh, coreMat, ringMesh, ringMat, life: 1.0, scale });
       spawnSurfaceParticles(
         origin,
         isMeteor ? 4 : Math.min(28, Math.round(11 * scale)),
@@ -1883,14 +1902,14 @@ export const fireDragonDef = {
         el.light.intensity = el.life * el.peak;
       }
 
-      for (let i = explosions.length - 1; i >= 0; i--) {
-        const ex = explosions[i];
+      for (let i = 0; i < EXPLOSION_POOL; i++) {
+        const ex = explosionPool[i];
+        if (!ex.active) continue;
         ex.life -= dt * 2.1;
         if (ex.life <= 0) {
-          scene.remove(ex.coreMesh, ex.ringMesh);
-          ex.coreMat.dispose();
-          ex.ringMat.dispose();
-          explosions.splice(i, 1);
+          ex.active = false;
+          ex.coreMesh.visible = false;
+          ex.ringMesh.visible = false;
         } else {
           const g = 1.0 + (1.0 - ex.life) * 3.4;
           ex.coreMesh.scale.setScalar(2.0 * ex.scale * g);

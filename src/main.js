@@ -9,7 +9,9 @@ import { createCombatCore } from './dragons/combatCore.js';
 import {
   applyRendererGraphics,
   getGraphicsConfig,
-  cycleGraphicsQuality
+  cycleGraphicsQuality,
+  autoDetectGraphicsProfile,
+  stepDownQualityForLowFps
 } from './core/graphicsConfig.js';
 import { createPerfMonitor } from './core/perfMonitor.js';
 import { createPostAndAtmosphereSystem } from './core/postAndAtmosphere.js';
@@ -42,6 +44,7 @@ const userSettings = {
 // --- 1. RENDERER, SAHNE VE KAMERA ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
+autoDetectGraphicsProfile(renderer);
 applyRendererGraphics(renderer);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
@@ -332,7 +335,11 @@ function switchMapWithTransition(targetMapId, fromNetworkSync = false) {
   }
 
   isMapTransitioning = true;
-  if (mapTransitionEl) mapTransitionEl.classList.add('active');
+  if (mapTransitionEl) {
+    const label = targetMapId === 'mountain' ? 'Dikey Dağ Haritası Yükleniyor...' : 'İstanbul Boğazı Yükleniyor...';
+    mapTransitionEl.innerHTML = `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#e2e8f0;font-size:18px;font-weight:700;letter-spacing:0.06em;text-shadow:0 2px 12px rgba(0,0,0,0.6);">${label}</div>`;
+    mapTransitionEl.classList.add('active');
+  }
 
   setTimeout(() => {
     decals.clearAll();
@@ -1277,13 +1284,16 @@ const clock = new THREE.Clock();
 let elapsed = 0;
 let hudTickTimer = 0;
 let pauseNeedsRender = false;
+let lowFpsAccum = 0;
+let lowFpsCooldown = 5.0; // İlk 5 sn yükleme ısınması boyunca otomatik düşürme yapma
 
 const EMPTY_KEYS = {};
 
 function animate() {
   requestAnimationFrame(animate);
 
-  const rawDt = Math.min(clock.getDelta(), 0.05);
+  const unClampedDt = clock.getDelta();
+  const rawDt = Math.min(unClampedDt, 0.05);
   const mpOnline = mp.isConnected();
 
   if (isPaused && !mpOnline) {
@@ -1306,7 +1316,7 @@ function animate() {
   combat.updateCombat(dt, elapsed, activeKeys, camera);
 
   if (mpOnline) {
-    mp.sendPlayerState(dt, combat.buildLocalNetworkSnapshot(mp.getLocalName()));
+    mp.sendPlayerState(dt, () => combat.buildLocalNetworkSnapshot(mp.getLocalName()));
   }
 
   // Özel atmosferli haritalarda (Dikey Dağ) Boğaz hava/gökyüzü güncellemesini atla
@@ -1353,6 +1363,26 @@ function animate() {
 
   postAtmo.render();
   perfMonitor.update(dt);
+
+  // Sürekli düşük FPS (< 18 FPS, 4 sn boyunca, sekme görünürken) algılanırsa grafik profilini otomatik hafiflet
+  if (!isPaused && !document.hidden) {
+    if (lowFpsCooldown > 0) {
+      lowFpsCooldown -= dt;
+    } else if (unClampedDt > 0.055) {
+      lowFpsAccum += Math.min(unClampedDt, 0.25);
+      if (lowFpsAccum >= 4.0) {
+        lowFpsAccum = 0;
+        lowFpsCooldown = 8.0;
+        const nextCfg = stepDownQualityForLowFps(renderer);
+        if (nextCfg) {
+          syncEnvAndSettingsUi();
+          showMpToast(`⚡ Düşük FPS algılandı — Grafik: ${nextCfg.label}`);
+        }
+      }
+    } else {
+      lowFpsAccum = Math.max(0, lowFpsAccum - dt * 1.5);
+    }
+  }
 }
 
 window.addEventListener('resize', () => {

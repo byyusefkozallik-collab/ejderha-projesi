@@ -35,6 +35,7 @@ export function createRemoteVfxSystem(scene) {
   const sharedBoltRodGeo = new THREE.CylinderGeometry(0.28, 0.12, 1.0, 5);
   sharedBoltRodGeo.translate(0, 0.5, 0);
 
+  const MAX_REMOTE_EFFECTS = 80;
   const activeEffects = [];
   const trackedById = new Map();
   const tmpDir = new THREE.Vector3();
@@ -52,6 +53,10 @@ export function createRemoteVfxSystem(scene) {
 
   function spawnRemoteVfx(payload) {
     if (!payload) return;
+    // Yoğun çok oyunculu çatışmada draw call patlamasını önlemek için en eski izsiz efekti temizle
+    while (activeEffects.length >= MAX_REMOTE_EFFECTS) {
+      removeEffectAt(0);
+    }
     const elem = payload.elem || 'fire';
     const pal = ELEMENT_COLORS[elem] || ELEMENT_COLORS.fire;
     const mainCol = payload.col !== undefined ? payload.col : pal.main;

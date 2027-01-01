@@ -4,6 +4,18 @@
 export const MAX_DPR = 1.5;
 
 export const GRAPHICS_PRESETS = {
+  ultra_low: {
+    id: 'ultra_low',
+    label: 'Çok Düşük (Maks FPS)',
+    maxDpr: 0.75,
+    bloomEnabled: false,
+    bloomStrength: 0.0,
+    cloudQuality: 0,
+    pmremEnabled: false,
+    shadowMapSize: 256,
+    waterDetail: 0,
+    surfaceDetail: false
+  },
   low: {
     id: 'low',
     label: 'Düşük',
@@ -42,17 +54,21 @@ export const GRAPHICS_PRESETS = {
   }
 };
 
-const STORAGE_KEY = 'ejderha_graphics_quality_v1';
+const STORAGE_KEY = 'ejderha_graphics_quality_v2';
 const listeners = new Set();
+let hasUserExplicitChoice = false;
 
 function loadInitialQuality() {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved && GRAPHICS_PRESETS[saved]) return saved;
+    if (saved && GRAPHICS_PRESETS[saved]) {
+      hasUserExplicitChoice = true;
+      return saved;
+    }
   } catch {
     // localStorage erişilemezse varsayılana dön
   }
-  return 'high';
+  return 'medium';
 }
 
 let currentQualityId = loadInitialQuality();
@@ -76,13 +92,16 @@ export function applyRendererGraphics(renderer, qualityId = currentQualityId) {
   renderer.setPixelRatio(computeEffectiveDpr(qualityId));
 }
 
-export function setGraphicsQuality(qualityId, renderer = null) {
+export function setGraphicsQuality(qualityId, renderer = null, { persist = true } = {}) {
   if (!GRAPHICS_PRESETS[qualityId]) return getGraphicsConfig();
   currentQualityId = qualityId;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, qualityId);
-  } catch {
-    // sessiz geç
+  if (persist) {
+    hasUserExplicitChoice = true;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, qualityId);
+    } catch {
+      // sessiz geç
+    }
   }
   if (renderer) {
     applyRendererGraphics(renderer, qualityId);
@@ -93,9 +112,43 @@ export function setGraphicsQuality(qualityId, renderer = null) {
 }
 
 export function cycleGraphicsQuality(renderer = null) {
-  const order = ['low', 'medium', 'high'];
+  const order = ['ultra_low', 'low', 'medium', 'high'];
   const next = order[(order.indexOf(currentQualityId) + 1) % order.length];
-  return setGraphicsQuality(next, renderer);
+  return setGraphicsQuality(next, renderer, { persist: true });
+}
+
+/**
+ * Yazılım WebGL (SwiftShader / Basic Render Driver / llvmpipe) tarayıcılarını algılayıp
+ * 4 FPS yerine akıcı oynanış için otomatik Çok Düşük profile alır.
+ */
+export function autoDetectGraphicsProfile(renderer) {
+  if (!renderer || hasUserExplicitChoice) return getGraphicsConfig();
+  try {
+    const gl = renderer.getContext();
+    if (!gl) return getGraphicsConfig();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const rawName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    const name = String(rawName || '').toLowerCase();
+    const isSoftware =
+      name.includes('swiftshader') ||
+      name.includes('llvmpipe') ||
+      name.includes('software') ||
+      name.includes('microsoft basic render');
+    if (isSoftware) {
+      return setGraphicsQuality('ultra_low', renderer, { persist: false });
+    }
+  } catch {
+    // sessiz geç
+  }
+  return getGraphicsConfig();
+}
+
+export function stepDownQualityForLowFps(renderer) {
+  if (hasUserExplicitChoice) return null;
+  const order = ['ultra_low', 'low', 'medium', 'high'];
+  const idx = order.indexOf(currentQualityId);
+  if (idx <= 0) return null;
+  return setGraphicsQuality(order[idx - 1], renderer, { persist: false });
 }
 
 export function onGraphicsQualityChange(fn) {

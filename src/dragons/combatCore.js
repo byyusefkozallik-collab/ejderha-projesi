@@ -3,7 +3,7 @@ import { initAudio, playSteamSound, silenceAllAudio, playChargeMilestoneCue } fr
 import { emitEvent, onEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { createCombatEntity, STATUS_REGISTRY, registerStatusEffect } from '../core/combatStatus.js';
-import { createRemoteDragonAvatar } from './dragonBase.js';
+import { createRemoteDragonAvatar, createDragonScaleTextures } from './dragonBase.js';
 import { createRemoteVfxSystem } from '../net/remoteVfx.js';
 
 const MAX_TARGET_EXT_SPEED = 30.0;
@@ -110,28 +110,57 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       .join('');
   }
 
+  const playerHudCache = {
+    pct: '',
+    text: '',
+    bg: '',
+    locked: false,
+    meters: '',
+    badges: ''
+  };
+
   function updatePlayerHpHud() {
     if (!playerHpFillEl || !playerHpTextEl) return;
     const ratio = THREE.MathUtils.clamp(playerEntity.hp / Math.max(1, playerEntity.maxHp), 0, 1);
     const pct = `${(ratio * 100).toFixed(1)}%`;
-    playerHpFillEl.style.width = pct;
-    if (playerHpDelayEl) playerHpDelayEl.style.width = pct;
-    playerHpTextEl.textContent = `${Math.ceil(playerEntity.hp)} / ${playerEntity.maxHp}`;
-    if (ratio > 0.5) {
-      playerHpFillEl.style.background = 'linear-gradient(90deg, #16a34a 0%, #4ade80 100%)';
-    } else if (ratio > 0.25) {
-      playerHpFillEl.style.background = 'linear-gradient(90deg, #d97706 0%, #facc15 100%)';
-    } else {
-      playerHpFillEl.style.background = 'linear-gradient(90deg, #b91c1c 0%, #f87171 100%)';
+    if (pct !== playerHudCache.pct) {
+      playerHudCache.pct = pct;
+      playerHpFillEl.style.width = pct;
+      if (playerHpDelayEl) playerHpDelayEl.style.width = pct;
     }
-    if (playerHpWrapEl) {
-      playerHpWrapEl.classList.toggle('control-locked', playerEntity.isControlLocked());
+    const hpText = `${Math.ceil(playerEntity.hp)} / ${playerEntity.maxHp}`;
+    if (hpText !== playerHudCache.text) {
+      playerHudCache.text = hpText;
+      playerHpTextEl.textContent = hpText;
+    }
+    const bg =
+      ratio > 0.5
+        ? 'linear-gradient(90deg, #16a34a 0%, #4ade80 100%)'
+        : ratio > 0.25
+          ? 'linear-gradient(90deg, #d97706 0%, #facc15 100%)'
+          : 'linear-gradient(90deg, #b91c1c 0%, #f87171 100%)';
+    if (bg !== playerHudCache.bg) {
+      playerHudCache.bg = bg;
+      playerHpFillEl.style.background = bg;
+    }
+    const locked = playerEntity.isControlLocked();
+    if (playerHpWrapEl && locked !== playerHudCache.locked) {
+      playerHudCache.locked = locked;
+      playerHpWrapEl.classList.toggle('control-locked', locked);
     }
     if (playerMeterRowEl) {
-      playerMeterRowEl.innerHTML = renderStatusMetersHtml(playerEntity.getActiveMeters());
+      const mHtml = renderStatusMetersHtml(playerEntity.getActiveMeters());
+      if (mHtml !== playerHudCache.meters) {
+        playerHudCache.meters = mHtml;
+        playerMeterRowEl.innerHTML = mHtml;
+      }
     }
     if (playerStatusRowEl) {
-      playerStatusRowEl.innerHTML = renderStatusBadgesHtml(playerEntity.getActiveStatusBadges());
+      const bHtml = renderStatusBadgesHtml(playerEntity.getActiveStatusBadges());
+      if (bHtml !== playerHudCache.badges) {
+        playerHudCache.badges = bHtml;
+        playerStatusRowEl.innerHTML = bHtml;
+      }
     }
   }
 
@@ -140,66 +169,145 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   let activeController = null;
   const controllerCache = new Map();
 
-  // --- ORTAK EFEKT HAVUZLARI (Parçacık, Su Buharı / Köpük, Şarj Kıvılcımları) ---
-  const surfaceParticles = [];
-  const steamPuffs = [];
-  const chargeSparks = [];
+  // --- ORTAK EFEKT HAVUZLARI (0 GC Sabit InstancedMesh: Parçacık, Su Buharı / Köpük, Şarj Kıvılcımları) ---
   let steamAudioTimer = 0;
+  const fxDummy = new THREE.Object3D();
+  const fxColorTmp = new THREE.Color();
 
+  const SURF_PART_POOL = 240;
   const surfPartGeo = new THREE.SphereGeometry(0.24, 6, 6);
+  const surfPartInst = new THREE.InstancedMesh(
+    surfPartGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }),
+    SURF_PART_POOL
+  );
+  surfPartInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  surfPartInst.frustumCulled = false;
+  scene.add(surfPartInst);
+  const surfaceParticles = [];
+  for (let i = 0; i < SURF_PART_POOL; i++) {
+    fxDummy.scale.set(0, 0, 0);
+    fxDummy.updateMatrix();
+    surfPartInst.setMatrixAt(i, fxDummy.matrix);
+    surfPartInst.setColorAt(i, fxColorTmp.setHex(0xffffff));
+    surfaceParticles.push({
+      active: false,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      gravity: 24.0,
+      baseScale: 1.0,
+      color: new THREE.Color(0xffffff),
+      life: 0
+    });
+  }
+  let surfPartWriteIdx = 0;
+
+  const STEAM_POOL = 120;
   const steamGeo = new THREE.SphereGeometry(0.95, 8, 8);
+  const steamInst = new THREE.InstancedMesh(
+    steamGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false
+    }),
+    STEAM_POOL
+  );
+  steamInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  steamInst.frustumCulled = false;
+  scene.add(steamInst);
+  const steamPuffs = [];
+  for (let i = 0; i < STEAM_POOL; i++) {
+    fxDummy.scale.set(0, 0, 0);
+    fxDummy.updateMatrix();
+    steamInst.setMatrixAt(i, fxDummy.matrix);
+    steamInst.setColorAt(i, fxColorTmp.setHex(0xe2e8f0));
+    steamPuffs.push({
+      active: false,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      scale: 1.0,
+      life: 0
+    });
+  }
+  let steamWriteIdx = 0;
+
+  const SPARK_POOL = 120;
   const sparkGeo = new THREE.SphereGeometry(0.14, 5, 5);
+  const sparkInst = new THREE.InstancedMesh(
+    sparkGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }),
+    SPARK_POOL
+  );
+  sparkInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  sparkInst.frustumCulled = false;
+  scene.add(sparkInst);
+  const chargeSparks = [];
+  for (let i = 0; i < SPARK_POOL; i++) {
+    fxDummy.scale.set(0, 0, 0);
+    fxDummy.updateMatrix();
+    sparkInst.setMatrixAt(i, fxDummy.matrix);
+    sparkInst.setColorAt(i, fxColorTmp.setHex(0xffffff));
+    chargeSparks.push({
+      active: false,
+      pos: new THREE.Vector3(),
+      life: 0
+    });
+  }
+  let sparkWriteIdx = 0;
 
   function spawnSurfaceParticles(origin, count, colorHex, speedScale = 1.0, gravity = 24.0) {
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const mesh = new THREE.Mesh(surfPartGeo, mat);
-      mesh.position.copy(origin);
-      mesh.scale.setScalar((0.6 + Math.random() * 0.9) * speedScale);
-      scene.add(mesh);
-      surfaceParticles.push({
-        mesh,
-        mat,
-        gravity,
-        vel: new THREE.Vector3(
-          (Math.random() - 0.5) * 22 * speedScale,
-          (4 + Math.random() * 14) * speedScale,
-          (Math.random() - 0.5) * 22 * speedScale
-        ),
-        life: 1.0
-      });
+      const idx = surfPartWriteIdx;
+      surfPartWriteIdx = (surfPartWriteIdx + 1) % SURF_PART_POOL;
+      const sp = surfaceParticles[idx];
+      sp.active = true;
+      sp.life = 1.0;
+      sp.gravity = gravity;
+      sp.pos.copy(origin);
+      sp.baseScale = (0.6 + Math.random() * 0.9) * speedScale;
+      sp.vel.set(
+        (Math.random() - 0.5) * 22 * speedScale,
+        (4 + Math.random() * 14) * speedScale,
+        (Math.random() - 0.5) * 22 * speedScale
+      );
+      sp.color.setHex(colorHex);
+      surfPartInst.setColorAt(idx, sp.color);
     }
+    if (surfPartInst.instanceColor) surfPartInst.instanceColor.needsUpdate = true;
   }
 
   function spawnWaterSteam(origin, scale = 1.0, count = 6, colorHex = 0xe2e8f0, withSound = false) {
+    fxColorTmp.setHex(colorHex);
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false
-      });
-      const mesh = new THREE.Mesh(steamGeo, mat);
-      mesh.position.set(
+      const idx = steamWriteIdx;
+      steamWriteIdx = (steamWriteIdx + 1) % STEAM_POOL;
+      const st = steamPuffs[idx];
+      st.active = true;
+      st.life = 1.0;
+      st.pos.set(
         origin.x + (Math.random() - 0.5) * 3.5 * scale,
         Math.max(0.4, origin.y) + Math.random() * 1.2,
         origin.z + (Math.random() - 0.5) * 3.5 * scale
       );
-      mesh.scale.setScalar((0.8 + Math.random() * 0.8) * scale);
-      scene.add(mesh);
-      steamPuffs.push({
-        mesh,
-        mat,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 4.5, 5.2 + Math.random() * 4.5, (Math.random() - 0.5) * 4.5),
-        life: 1.0
-      });
+      st.scale = (0.8 + Math.random() * 0.8) * scale;
+      st.vel.set((Math.random() - 0.5) * 4.5, 5.2 + Math.random() * 4.5, (Math.random() - 0.5) * 4.5);
+      steamInst.setColorAt(idx, fxColorTmp);
     }
+    if (steamInst.instanceColor) steamInst.instanceColor.needsUpdate = true;
     if (withSound && steamAudioTimer <= 0) {
       playSteamSound(scale);
       steamAudioTimer = 0.28;
@@ -207,22 +315,21 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function spawnInwardSpark(targetPos, colorHex, distMin = 3.0, distSpread = 3.2) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
-    const mesh = new THREE.Mesh(sparkGeo, mat);
+    const idx = sparkWriteIdx;
+    sparkWriteIdx = (sparkWriteIdx + 1) % SPARK_POOL;
+    const sp = chargeSparks[idx];
     const theta = Math.random() * Math.PI * 2;
     const phi = (Math.random() - 0.5) * Math.PI;
     const dist = distMin + Math.random() * distSpread;
-    mesh.position.set(
+    sp.active = true;
+    sp.life = 1.0;
+    sp.pos.set(
       targetPos.x + Math.cos(theta) * Math.cos(phi) * dist,
       targetPos.y + Math.sin(phi) * dist,
       targetPos.z + Math.sin(theta) * Math.cos(phi) * dist
     );
-    scene.add(mesh);
-    chargeSparks.push({ mesh, mat, life: 1.0 });
+    sparkInst.setColorAt(idx, fxColorTmp.setHex(colorHex));
+    if (sparkInst.instanceColor) sparkInst.instanceColor.needsUpdate = true;
   }
 
   // --- EVRENSEL TEST HEDEFLERİ (DUMMY) — Her İki Haritada Çalışır (F4 Aç/Kapa, F5 Önüne Çağır/Sıfırla) ---
@@ -701,17 +808,45 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
           tmpProj.set(r.pos.x, r.pos.y + 5.2, r.pos.z).project(camera);
           const distCam = camera.position.distanceTo(r.pos);
           if (tmpProj.z < 1.0 && distCam < 950) {
-            const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
-            const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
-            r.plate.root.style.display = 'block';
-            r.plate.root.style.left = `${sx}px`;
-            r.plate.root.style.top = `${sy}px`;
+            const sx = Math.round((tmpProj.x * 0.5 + 0.5) * window.innerWidth);
+            const sy = Math.round((-tmpProj.y * 0.5 + 0.5) * window.innerHeight);
+            if (!r.plate._vis) {
+              r.plate._vis = true;
+              r.plate.root.style.display = 'block';
+            }
+            if (sx !== r.plate._lx) {
+              r.plate._lx = sx;
+              r.plate.root.style.left = `${sx}px`;
+            }
+            if (sy !== r.plate._ly) {
+              r.plate._ly = sy;
+              r.plate.root.style.top = `${sy}px`;
+            }
             const ratio = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
-            r.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
-            r.plate.nums.textContent = `${Math.ceil(r.hp)}/${r.maxHp}`;
-            if (r.plate.meters) r.plate.meters.innerHTML = renderStatusMetersHtml(r.syncedMeters);
-            r.plate.statuses.innerHTML = renderStatusBadgesHtml(r.syncedBadges);
-          } else {
+            const pct = `${(ratio * 100).toFixed(1)}%`;
+            if (pct !== r.plate._pct) {
+              r.plate._pct = pct;
+              r.plate.fill.style.width = pct;
+            }
+            const nums = `${Math.ceil(r.hp)}/${r.maxHp}`;
+            if (nums !== r.plate._nums) {
+              r.plate._nums = nums;
+              r.plate.nums.textContent = nums;
+            }
+            if (r.plate.meters) {
+              const mHtml = renderStatusMetersHtml(r.syncedMeters);
+              if (mHtml !== r.plate._mHtml) {
+                r.plate._mHtml = mHtml;
+                r.plate.meters.innerHTML = mHtml;
+              }
+            }
+            const bHtml = renderStatusBadgesHtml(r.syncedBadges);
+            if (bHtml !== r.plate._bHtml) {
+              r.plate._bHtml = bHtml;
+              r.plate.statuses.innerHTML = bHtml;
+            }
+          } else if (r.plate._vis !== false) {
+            r.plate._vis = false;
             r.plate.root.style.display = 'none';
           }
         }
@@ -1131,24 +1266,50 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         }
       }
 
-      // Yüzen Hedef Can Barı + Canlı Durum Metresi (3D -> 2D ekran projeksiyonu)
+      // Yüzen Hedef Can Barı + Canlı Durum Metresi (değişiklik bazlı 0-thrash DOM güncellemesi)
       if (t.plate && camera) {
         tmpProj.set(t.pos.x, t.pos.y + t.radius + 2.8, t.pos.z).project(camera);
         const distCam = camera.position.distanceTo(t.pos);
         if (tmpProj.z < 1.0 && distCam < 480) {
-          const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
-          t.plate.root.style.display = 'block';
-          t.plate.root.style.left = `${sx}px`;
-          t.plate.root.style.top = `${sy}px`;
-          const ratio = THREE.MathUtils.clamp(t.entity.hp / Math.max(1, t.entity.maxHp), 0, 1);
-          t.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
-          t.plate.nums.textContent = `${Math.ceil(t.entity.hp)}/${t.entity.maxHp}`;
-          if (t.plate.meters) {
-            t.plate.meters.innerHTML = renderStatusMetersHtml(t.entity.getActiveMeters());
+          const sx = Math.round((tmpProj.x * 0.5 + 0.5) * window.innerWidth);
+          const sy = Math.round((-tmpProj.y * 0.5 + 0.5) * window.innerHeight);
+          if (!t.plate._vis) {
+            t.plate._vis = true;
+            t.plate.root.style.display = 'block';
           }
-          t.plate.statuses.innerHTML = renderStatusBadgesHtml(t.entity.getActiveStatusBadges());
-        } else {
+          if (sx !== t.plate._lx) {
+            t.plate._lx = sx;
+            t.plate.root.style.left = `${sx}px`;
+          }
+          if (sy !== t.plate._ly) {
+            t.plate._ly = sy;
+            t.plate.root.style.top = `${sy}px`;
+          }
+          const ratio = THREE.MathUtils.clamp(t.entity.hp / Math.max(1, t.entity.maxHp), 0, 1);
+          const pct = `${(ratio * 100).toFixed(1)}%`;
+          if (pct !== t.plate._pct) {
+            t.plate._pct = pct;
+            t.plate.fill.style.width = pct;
+          }
+          const nums = `${Math.ceil(t.entity.hp)}/${t.entity.maxHp}`;
+          if (nums !== t.plate._nums) {
+            t.plate._nums = nums;
+            t.plate.nums.textContent = nums;
+          }
+          if (t.plate.meters) {
+            const mHtml = renderStatusMetersHtml(t.entity.getActiveMeters());
+            if (mHtml !== t.plate._mHtml) {
+              t.plate._mHtml = mHtml;
+              t.plate.meters.innerHTML = mHtml;
+            }
+          }
+          const bHtml = renderStatusBadgesHtml(t.entity.getActiveStatusBadges());
+          if (bHtml !== t.plate._bHtml) {
+            t.plate._bHtml = bHtml;
+            t.plate.statuses.innerHTML = bHtml;
+          }
+        } else if (t.plate._vis !== false) {
+          t.plate._vis = false;
           t.plate.root.style.display = 'none';
         }
       }
@@ -1596,46 +1757,79 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
 
     updateHudFromState(hudState);
 
-    for (let i = chargeSparks.length - 1; i >= 0; i--) {
+    let sparkDirty = false;
+    for (let i = 0; i < SPARK_POOL; i++) {
       const sp = chargeSparks[i];
+      if (!sp.active) continue;
+      sparkDirty = true;
       sp.life -= safeDt * 3.4;
       if (sp.life <= 0) {
-        scene.remove(sp.mesh);
-        sp.mat.dispose();
-        chargeSparks.splice(i, 1);
+        sp.active = false;
+        fxDummy.scale.set(0, 0, 0);
+        fxDummy.updateMatrix();
+        sparkInst.setMatrixAt(i, fxDummy.matrix);
       } else {
-        sp.mesh.position.lerp(tmpMouthPos, safeDt * 11);
-        sp.mesh.scale.setScalar(sp.life);
+        sp.pos.lerp(tmpMouthPos, safeDt * 11);
+        fxDummy.position.copy(sp.pos);
+        fxDummy.rotation.set(0, 0, 0);
+        fxDummy.scale.setScalar(sp.life);
+        fxDummy.updateMatrix();
+        sparkInst.setMatrixAt(i, fxDummy.matrix);
       }
     }
+    if (sparkDirty) sparkInst.instanceMatrix.needsUpdate = true;
 
-    for (let i = surfaceParticles.length - 1; i >= 0; i--) {
+    let surfDirty = false;
+    for (let i = 0; i < SURF_PART_POOL; i++) {
       const sp = surfaceParticles[i];
+      if (!sp.active) continue;
+      surfDirty = true;
       sp.life -= safeDt * 1.8;
       if (sp.life <= 0) {
-        scene.remove(sp.mesh);
-        sp.mat.dispose();
-        surfaceParticles.splice(i, 1);
+        sp.active = false;
+        fxDummy.scale.set(0, 0, 0);
+        fxDummy.updateMatrix();
+        surfPartInst.setMatrixAt(i, fxDummy.matrix);
       } else {
         sp.vel.y -= sp.gravity * safeDt;
-        sp.mesh.position.addScaledVector(sp.vel, safeDt);
-        sp.mat.opacity = sp.life;
+        sp.pos.addScaledVector(sp.vel, safeDt);
+        fxDummy.position.copy(sp.pos);
+        fxDummy.rotation.set(0, 0, 0);
+        fxDummy.scale.setScalar(sp.baseScale * (0.25 + sp.life * 0.75));
+        fxDummy.updateMatrix();
+        surfPartInst.setMatrixAt(i, fxDummy.matrix);
+        fxColorTmp.copy(sp.color).multiplyScalar(sp.life);
+        surfPartInst.setColorAt(i, fxColorTmp);
       }
+    }
+    if (surfDirty) {
+      surfPartInst.instanceMatrix.needsUpdate = true;
+      if (surfPartInst.instanceColor) surfPartInst.instanceColor.needsUpdate = true;
     }
 
-    for (let i = steamPuffs.length - 1; i >= 0; i--) {
+    let steamDirty = false;
+    for (let i = 0; i < STEAM_POOL; i++) {
       const st = steamPuffs[i];
+      if (!st.active) continue;
+      steamDirty = true;
       st.life -= safeDt * 0.85;
       if (st.life <= 0) {
-        scene.remove(st.mesh);
-        st.mat.dispose();
-        steamPuffs.splice(i, 1);
+        st.active = false;
+        fxDummy.scale.set(0, 0, 0);
+        fxDummy.updateMatrix();
+        steamInst.setMatrixAt(i, fxDummy.matrix);
       } else {
-        st.mesh.position.addScaledVector(st.vel, safeDt);
-        st.mesh.scale.addScalar(safeDt * 1.6);
-        st.mat.opacity = st.life * 0.52;
+        st.pos.addScaledVector(st.vel, safeDt);
+        st.scale += safeDt * 1.6;
+        const visScale = st.scale * Math.min(1.0, st.life * 2.2);
+        fxDummy.position.copy(st.pos);
+        fxDummy.rotation.set(0, 0, 0);
+        fxDummy.scale.setScalar(visScale);
+        fxDummy.updateMatrix();
+        steamInst.setMatrixAt(i, fxDummy.matrix);
       }
     }
+    if (steamDirty) steamInst.instanceMatrix.needsUpdate = true;
 
     if (hudState && hudState.showChargeBar) {
       tmpProj.copy(dragonRoot.position);
@@ -1649,6 +1843,25 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       }
     }
   }
+
+  // Arka planda kademeli ejderha doku & kontrolcü ön-ısıtma (ejderha değiştirirken 0 ms geçiş!)
+  function scheduleDragonPrewarm() {
+    const allDefs = dragonRegistry.getAll();
+    let idx = 0;
+    function warmNext() {
+      if (idx >= allDefs.length) return;
+      const def = allDefs[idx++];
+      if (def && def.theme && def.theme.scalePalette) {
+        createDragonScaleTextures(def.id, def.theme.scalePalette);
+      }
+      if (def && !controllerCache.has(def.id)) {
+        getOrCreateController(def);
+      }
+      setTimeout(warmNext, 240);
+    }
+    setTimeout(warmNext, 1200);
+  }
+  scheduleDragonPrewarm();
 
   return {
     slot1El,

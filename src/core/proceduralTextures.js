@@ -507,9 +507,11 @@ export function patchTriplanarRockDetail(
   const prevCompile = mat.onBeforeCompile;
   const prevKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey.bind(mat) : null;
 
+  // Tüm 13 parametre uniform olduğu için GLSL kaynağı birebir aynıdır; tek paylaşımlı program anahtarı kullan!
+  // (Dağ haritasında 20 ayrı ağır shader derlemesi yerine 1-2 paylaşımlı program -> 15-20 sn donma biter!)
   mat.customProgramCacheKey = () => {
     const base = prevKey ? prevKey() : '';
-    return `${base}|trirock6_${rockStyle}_${scale}_${normalStrength}_${roughVariance}_${colorStrength}_${macroScale}_${lavaGlowHeight}_${wetBandY}_${wetBandMaxR}_${heatMaxY}_${heatStrength}_${heatSideOnly}_${mossStrength}`;
+    return `${base}|trirock6`;
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
