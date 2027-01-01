@@ -54,8 +54,15 @@ export function getInviteRoomFromUrl() {
   }
 }
 
+const PUBLIC_GITHUB_PAGES_URL = 'https://byyusefkozallik-collab.github.io/ejderha-projesi/';
+
 export function buildInviteUrl(roomCode) {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const host = window.location.hostname || '';
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '';
+  // Localhost linki dışarıdan açılamayacağı için arkadaşlara her zaman canlı github.io linkini üret!
+  const base = isLocal
+    ? PUBLIC_GITHUB_PAGES_URL
+    : `${window.location.origin}${window.location.pathname}`;
   return `${base}?room=${encodeURIComponent(roomCode)}`;
 }
 
