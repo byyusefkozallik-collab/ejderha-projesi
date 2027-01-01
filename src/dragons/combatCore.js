@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { initAudio, playSteamSound, silenceAllAudio, playChargeMilestoneCue } from '../core/audio.js';
-import { emitEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
+import { emitEvent, onEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { createCombatEntity, STATUS_REGISTRY, registerStatusEffect } from '../core/combatStatus.js';
+import { createRemoteDragonAvatar } from './dragonBase.js';
+import { createRemoteVfxSystem } from '../net/remoteVfx.js';
 
 const MAX_TARGET_EXT_SPEED = 30.0;
 
@@ -382,8 +384,486 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     positionTargetsRelativeTo(dragonRoot.position, dragonSys.flight.yaw);
   }
 
-  // --- ORTAK HEDEF SORGULAMA VE HASAR UYGULAMA API'Sİ (TÜM 5 EJDERHA İÇİN) ---
+  // --- ÇOK OYUNCULU (MULTIPLAYER) UZAK EJDERHA HEDEFLERİ & PvP SENKRONU ---
+  const remoteTargets = new Map();
+  const remoteVfx = createRemoteVfxSystem(scene);
+  const mpHooks = {
+    onSendHit: null,
+    onEmitVfx: null,
+    onLocalDeath: null,
+    onRespawnState: null
+  };
+  let localRespawnTimer = 0.0;
+  let lastAttackerName = 'Rakip';
+  let lastAttackerElem = 'neutral';
+  let localFireHeld = false;
+  let localRmbHeld = false;
+  let continuousVfxTimer = 0.0;
+
+  function shortestAngleLerp(cur, target, alpha) {
+    let diff = target - cur;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    return cur + diff * alpha;
+  }
+
+  function createRemotePlayerProxyEntity(remoteObj) {
+    const pushHit = (hitBody) => {
+      if (mpHooks.onSendHit) {
+        mpHooks.onSendHit({ targetId: remoteObj.id, ...hitBody });
+      }
+    };
+    const proxyStatuses = {
+      isBurning: false,
+      conductiveTimer: 0,
+      venomCoatingTimer: 0,
+      poisonStacks: 0,
+      acidTimer: 0,
+      shockTimer: 0
+    };
+    return {
+      id: remoteObj.id,
+      get name() {
+        return remoteObj.label;
+      },
+      isPlayer: true,
+      isRemotePlayer: true,
+      radius: remoteObj.radius,
+      pos: remoteObj.pos,
+      statuses: proxyStatuses,
+      get hp() {
+        return remoteObj.hp;
+      },
+      get maxHp() {
+        return remoteObj.maxHp;
+      },
+      get alive() {
+        return remoteObj.alive;
+      },
+      applyDamage(payload) {
+        if (!remoteObj.alive) return { finalDamage: 0, mult: 1.0, killed: false };
+        const raw = Math.max(0, Math.round(payload && payload.amount ? payload.amount : 0));
+        if (raw <= 0) return { finalDamage: 0, mult: 1.0, killed: false };
+        const elem = (payload && payload.element) || 'neutral';
+        const tag = (payload && payload.tag) || '';
+        remoteObj.avatar.triggerHitFlash();
+        spawnDamagePopup(remoteObj.pos, raw, 1.0, elem, tag, Boolean(payload && payload.isDot));
+        pushHit({ amount: raw, element: elem, tag, isDot: Boolean(payload && payload.isDot) });
+        return { finalDamage: raw, mult: 1.0, killed: false };
+      },
+      addBurnMeter(payload) {
+        const amt = typeof payload === 'number' ? payload : (payload && payload.amount) || 0;
+        if (amt > 0) pushHit({ fx: { burn: amt } });
+      },
+      applyChill(payload) {
+        const amt = typeof payload === 'number' ? payload : (payload && payload.amount) || 0;
+        if (amt > 0) pushHit({ fx: { chill: amt } });
+      },
+      applyConductive(dur) {
+        pushHit({ fx: { conductive: dur || 5.0 } });
+      },
+      addShockMeter(amount, opts) {
+        if (amount > 0) pushHit({ fx: { shock: amount, shockRaw: Boolean(opts && opts.raw) } });
+      },
+      forceTriggerShock(tag) {
+        pushHit({ fx: { forceShock: true, tag: tag || '3x ÇARPILMA!' } });
+      },
+      triggerShock(duration, burstDamage) {
+        pushHit({ fx: { instantShock: true, duration: duration || 1.5, burstDamage: burstDamage || 0 } });
+      },
+      applyVenomCoating(dur) {
+        pushHit({ fx: { venomCoating: dur || 5.0 } });
+      },
+      consumeVenomCoating() {
+        proxyStatuses.venomCoatingTimer = 0;
+        pushHit({ fx: { consumeVenom: true } });
+      },
+      canDetonateVenom() {
+        return proxyStatuses.venomCoatingTimer > 0;
+      },
+      markVenomDetonated() {
+        proxyStatuses.venomCoatingTimer = 0;
+      },
+      applyPoison(payload) {
+        pushHit({ fx: { poison: payload || true } });
+      },
+      consumePoisonStacks() {
+        const s = proxyStatuses.poisonStacks || 0;
+        proxyStatuses.poisonStacks = 0;
+        return s;
+      },
+      applyCorrosion(dur) {
+        pushHit({ fx: { acid: dur || 4.0 } });
+      },
+      applyAcid(dur) {
+        pushHit({ fx: { acid: dur || 4.0 } });
+      },
+      applyAcidSlow(dur) {
+        pushHit({ fx: { acidSlow: dur || 3.0 } });
+      },
+      applyStatus(id, payload) {
+        pushHit({ fx: { statusId: id, statusPayload: payload || {} } });
+      },
+      isControlLocked() {
+        return Boolean(remoteObj.animState.locked);
+      },
+      getActiveStatusBadges() {
+        return remoteObj.syncedBadges || [];
+      },
+      getActiveMeters() {
+        return remoteObj.syncedMeters || [];
+      }
+    };
+  }
+
+  function registerRemotePlayer(peer) {
+    if (!peer || !peer.id) return null;
+    if (remoteTargets.has(peer.id)) {
+      updateRemotePlayerProfile(peer.id, peer.name, peer.dragonId);
+      return remoteTargets.get(peer.id);
+    }
+    const avatar = createRemoteDragonAvatar(scene);
+    const def = dragonRegistry.getById(peer.dragonId || 'fire') || dragonRegistry.getAll()[0];
+    if (def) avatar.applyTheme(def.id, def.theme);
+
+    const sp = mapManager.getSpawnPoint();
+    avatar.root.position.set(sp.x + (Math.random() - 0.5) * 18, sp.y + 8, sp.z + (Math.random() - 0.5) * 18);
+
+    const plate = createTargetHpPlateEl(peer.name || 'Ejderha');
+    if (plate) plate.root.classList.add('is-remote-player');
+
+    const remoteObj = {
+      id: peer.id,
+      isRemotePlayer: true,
+      label: peer.name || 'Ejderha',
+      dragonId: def ? def.id : 'fire',
+      avatar,
+      mesh: avatar.root,
+      pos: avatar.root.position,
+      radius: 3.4,
+      hp: 1000,
+      maxHp: 1000,
+      alive: true,
+      hasSnapshot: false,
+      targetPos: avatar.root.position.clone(),
+      targetYaw: sp.yaw !== undefined ? sp.yaw : Math.PI,
+      targetPitch: 0,
+      targetRoll: 0,
+      animState: { speed: 0, hoverBlend: 0, grounded: false, sliding: false, locked: false, modelX: 0, modelY: 0 },
+      syncedBadges: [],
+      syncedMeters: [],
+      plate,
+      externalVelocity: {
+        addScaledVector(vec, mag) {
+          if (!mpHooks.onSendHit || !vec || !mag) return;
+          mpHooks.onSendHit({
+            targetId: peer.id,
+            fx: { impulse: [vec.x * mag, vec.y * mag, vec.z * mag] }
+          });
+        },
+        add(vec) {
+          if (!mpHooks.onSendHit || !vec) return;
+          mpHooks.onSendHit({ targetId: peer.id, fx: { impulse: [vec.x, vec.y, vec.z] } });
+        },
+        length() {
+          return 0;
+        },
+        setLength() {}
+      },
+      entity: null
+    };
+    remoteObj.entity = createRemotePlayerProxyEntity(remoteObj);
+    remoteTargets.set(peer.id, remoteObj);
+    return remoteObj;
+  }
+
+  function updateRemotePlayerProfile(peerId, name, dragonId) {
+    const r = remoteTargets.get(peerId);
+    if (!r) return;
+    if (name) {
+      r.label = name;
+      if (r.plate) {
+        const titleSpan = r.plate.root.querySelector('.target-hp-title span:first-child');
+        if (titleSpan) titleSpan.textContent = name;
+      }
+    }
+    if (dragonId && dragonId !== r.dragonId) {
+      const def = dragonRegistry.getById(dragonId);
+      if (def) {
+        r.dragonId = def.id;
+        r.avatar.applyTheme(def.id, def.theme);
+      }
+    }
+  }
+
+  function updateRemotePlayerSnapshot(peerId, st) {
+    let r = remoteTargets.get(peerId);
+    if (!r) {
+      r = registerRemotePlayer({ id: peerId, name: st.nm || 'Ejderha', dragonId: st.dId || 'fire' });
+    }
+    if (!r) return;
+    if (st.dId && st.dId !== r.dragonId) {
+      updateRemotePlayerProfile(peerId, st.nm, st.dId);
+    }
+    r.targetPos.set(st.x || 0, st.y || 30, st.z || 0);
+    if (!r.hasSnapshot) {
+      r.pos.copy(r.targetPos);
+      r.avatar.root.rotation.set(-(st.p || 0), st.yw || 0, st.rl || 0);
+      r.hasSnapshot = true;
+    }
+    r.targetYaw = st.yw || 0;
+    r.targetPitch = st.p || 0;
+    r.targetRoll = st.rl || 0;
+    r.animState.speed = st.spd || 0;
+    r.animState.hoverBlend = st.hb || 0;
+    r.animState.grounded = Boolean(st.grd);
+    r.animState.sliding = Boolean(st.sl);
+    r.animState.locked = Boolean(st.lck);
+    r.animState.modelX = st.mX;
+    r.animState.modelY = st.mY || 0;
+
+    if (typeof st.hp === 'number') r.hp = st.hp;
+    if (typeof st.mhp === 'number') r.maxHp = Math.max(1, st.mhp);
+    const prevAlive = r.alive;
+    r.alive = st.al !== false;
+    r.avatar.root.visible = r.alive;
+    if (prevAlive && !r.alive) {
+      spawnSurfaceParticles(r.pos, 22, 0xff7b29, 1.45, 16.0);
+    }
+    if (st.st) r.syncedBadges = st.st;
+    if (st.mt) r.syncedMeters = st.mt;
+    if (st.fl) {
+      r.entity.statuses.isBurning = Boolean(st.fl.b);
+      r.entity.statuses.conductiveTimer = st.fl.c ? 2.0 : 0.0;
+      r.entity.statuses.venomCoatingTimer = st.fl.v ? 2.0 : 0.0;
+      r.entity.statuses.poisonStacks = st.fl.p || 0;
+    }
+  }
+
+  function removeRemotePlayer(peerId) {
+    const r = remoteTargets.get(peerId);
+    if (!r) return;
+    r.avatar.dispose();
+    if (r.plate && r.plate.root) r.plate.root.remove();
+    remoteTargets.delete(peerId);
+  }
+
+  function clearRemotePlayers() {
+    Array.from(remoteTargets.keys()).forEach((pid) => removeRemotePlayer(pid));
+    remoteVfx.clear();
+  }
+
+  function updateRemotePlayers(dt, elapsed, camera) {
+    const lerpPos = 1.0 - Math.exp(-dt * 14.0);
+    const lerpRot = 1.0 - Math.exp(-dt * 16.0);
+    remoteTargets.forEach((r) => {
+      if (!r.alive) {
+        r.avatar.root.visible = false;
+        if (r.plate) r.plate.root.style.display = 'none';
+        return;
+      }
+      r.avatar.root.visible = true;
+      r.pos.lerp(r.targetPos, lerpPos);
+      r.avatar.root.rotation.y = shortestAngleLerp(r.avatar.root.rotation.y, r.targetYaw, lerpRot);
+      r.avatar.root.rotation.x = THREE.MathUtils.lerp(r.avatar.root.rotation.x, -r.targetPitch, lerpRot);
+      r.avatar.root.rotation.z = THREE.MathUtils.lerp(r.avatar.root.rotation.z, r.targetRoll, lerpRot);
+      r.avatar.animate(dt, elapsed, r.animState);
+
+      if (r.plate && camera) {
+        tmpProj.set(r.pos.x, r.pos.y + 5.2, r.pos.z).project(camera);
+        const distCam = camera.position.distanceTo(r.pos);
+        if (tmpProj.z < 1.0 && distCam < 950) {
+          const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+          const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+          r.plate.root.style.display = 'block';
+          r.plate.root.style.left = `${sx}px`;
+          r.plate.root.style.top = `${sy}px`;
+          const ratio = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
+          r.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+          r.plate.nums.textContent = `${Math.ceil(r.hp)}/${r.maxHp}`;
+          if (r.plate.meters) r.plate.meters.innerHTML = renderStatusMetersHtml(r.syncedMeters);
+          r.plate.statuses.innerHTML = renderStatusBadgesHtml(r.syncedBadges);
+        } else {
+          r.plate.root.style.display = 'none';
+        }
+      }
+    });
+  }
+
+  function triggerLocalPlayerRespawnSequence() {
+    if (localRespawnTimer > 0) return;
+    localRespawnTimer = 4.0;
+    cancelActiveAttacksOnPause();
+    spawnSurfaceParticles(dragonRoot.position, 26, 0xff6b00, 1.6, 18.0);
+    dragonRoot.visible = false;
+    if (mpHooks.onLocalDeath) {
+      mpHooks.onLocalDeath({ killerName: lastAttackerName, element: lastAttackerElem });
+    }
+    if (mpHooks.onRespawnState) {
+      mpHooks.onRespawnState({ active: true, remaining: localRespawnTimer, killerName: lastAttackerName });
+    }
+  }
+
+  function applyIncomingRemoteHit(hitMsg) {
+    if (!hitMsg || !playerEntity.alive || localRespawnTimer > 0) return;
+    if (hitMsg.attackerName) lastAttackerName = hitMsg.attackerName;
+    if (hitMsg.element) lastAttackerElem = hitMsg.element;
+
+    if (hitMsg.amount && hitMsg.amount > 0) {
+      const res = playerEntity.applyDamage({
+        amount: hitMsg.amount,
+        element: hitMsg.element || 'neutral',
+        tag: hitMsg.tag || '',
+        isDot: Boolean(hitMsg.isDot)
+      });
+      if (res.finalDamage > 0) {
+        spawnDamagePopup(dragonRoot.position, res.finalDamage, res.mult, hitMsg.element || 'neutral', hitMsg.tag || '', Boolean(hitMsg.isDot));
+        dragonSys.visualState.cameraFx.shakeIntensity = Math.max(dragonSys.visualState.cameraFx.shakeIntensity || 0, 0.35);
+      }
+    }
+
+    const fx = hitMsg.fx;
+    if (fx && playerEntity.alive) {
+      if (fx.burn) playerEntity.addBurnMeter({ amount: fx.burn });
+      if (fx.chill) playerEntity.applyChill({ amount: fx.chill });
+      if (fx.conductive) playerEntity.applyConductive(fx.conductive);
+      if (fx.shock) playerEntity.addShockMeter(fx.shock, { raw: Boolean(fx.shockRaw) });
+      if (fx.forceShock) playerEntity.forceTriggerShock(fx.tag || '3x ÇARPILMA!');
+      if (fx.instantShock) playerEntity.triggerShock(fx.duration || 1.5, fx.burstDamage || 0);
+      if (fx.venomCoating) playerEntity.applyVenomCoating(fx.venomCoating);
+      if (fx.consumeVenom) playerEntity.consumeVenomCoating();
+      if (fx.poison) playerEntity.applyPoison(fx.poison === true ? {} : fx.poison);
+      if (fx.acid) playerEntity.applyAcid(fx.acid);
+      if (fx.acidSlow) playerEntity.applyAcidSlow(fx.acidSlow);
+      if (fx.statusId) playerEntity.applyStatus(fx.statusId, fx.statusPayload || {});
+      if (Array.isArray(fx.impulse) && fx.impulse.length === 3) {
+        dragonSys.applyExternalImpulse(fx.impulse[0], fx.impulse[1], fx.impulse[2]);
+      }
+    }
+
+    if (!playerEntity.alive) {
+      triggerLocalPlayerRespawnSequence();
+    }
+  }
+
+  function buildLocalNetworkSnapshot(playerName) {
+    const st = playerEntity.statuses || {};
+    return {
+      nm: playerName || 'Ejderha',
+      x: Math.round(dragonRoot.position.x * 10) / 10,
+      y: Math.round(dragonRoot.position.y * 10) / 10,
+      z: Math.round(dragonRoot.position.z * 10) / 10,
+      yw: Math.round(dragonSys.flight.yaw * 1000) / 1000,
+      p: Math.round(dragonSys.flight.pitch * 1000) / 1000,
+      rl: Math.round(dragonSys.flight.roll * 1000) / 1000,
+      spd: Math.round((dragonSys.flight.speed || 0) * 10) / 10,
+      hb: Math.round((dragonSys.flight.hoverBlend || 0) * 100) / 100,
+      grd: dragonSys.flight.isGrounded ? 1 : 0,
+      sl: dragonSys.flight.isSliding ? 1 : 0,
+      lck: dragonSys.flight.controlLocked ? 1 : 0,
+      mX: Math.round((dragonSys.rig.model.rotation.x || 0) * 100) / 100,
+      mY: Math.round((dragonSys.rig.model.rotation.y || 0) * 100) / 100,
+      dId: activeDragonDef ? activeDragonDef.id : 'fire',
+      hp: Math.ceil(playerEntity.hp),
+      mhp: playerEntity.maxHp,
+      al: playerEntity.alive && localRespawnTimer <= 0,
+      fl: {
+        b: st.isBurning ? 1 : 0,
+        c: (st.conductiveTimer || 0) > 0 ? 1 : 0,
+        v: (st.venomCoatingTimer || 0) > 0 ? 1 : 0,
+        p: st.poisonStacks || 0
+      },
+      st: playerEntity.getActiveStatusBadges(),
+      mt: playerEntity.getActiveMeters()
+    };
+  }
+
+  // Tüm yerel dünya patlamalarını (Ateş topu, Yıldırım, Kar Fırtınası, Gaz, Rüzgar Topu) arkadaşlara otomatik yayınla!
+  onEvent(WORLD_EVENTS.IMPACT, (ev) => {
+    if (!mpHooks.onEmitVfx || !ev || !ev.pos) return;
+    mpHooks.onEmitVfx({
+      elem: ev.element || (activeDragonDef ? activeDragonDef.id : 'fire'),
+      kind: 'burst',
+      ox: Math.round(ev.pos.x * 10) / 10,
+      oy: Math.round(ev.pos.y * 10) / 10,
+      oz: Math.round(ev.pos.z * 10) / 10,
+      p: Math.min(2.6, Math.max(0.7, (ev.radius || 8) / 8.0))
+    });
+  });
+
+  function emitLocalAbilityVfx(triggerKind) {
+    if (!mpHooks.onEmitVfx || !activeDragonDef) return;
+    const elem = activeDragonDef.id;
+    const mouth = getMouthWorldPosition(new THREE.Vector3());
+    const dir = getDragonAimDirection(new THREE.Vector3());
+    const base = {
+      elem,
+      ox: Math.round(mouth.x * 10) / 10,
+      oy: Math.round(mouth.y * 10) / 10,
+      oz: Math.round(mouth.z * 10) / 10,
+      dx: Math.round(dir.x * 1000) / 1000,
+      dy: Math.round(dir.y * 1000) / 1000,
+      dz: Math.round(dir.z * 1000) / 1000
+    };
+
+    if (triggerKind === 'continuous') {
+      if (elem === 'fire' && activeAbility === 2 && localFireHeld) {
+        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.5 });
+      } else if (elem === 'frost' && activeAbility === 2 && localFireHeld) {
+        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.5 });
+      } else if (elem === 'lightning' && activeAbility === 2 && localFireHeld) {
+        mpHooks.onEmitVfx({ ...base, kind: 'beam', len: 135, rad: 1.6, p: 1.2 });
+      } else if (elem === 'venom' && activeAbility === 1 && (localFireHeld || localRmbHeld)) {
+        mpHooks.onEmitVfx({ ...base, kind: 'breath', p: 1.35, col: localRmbHeld ? 0x65a30d : 0x22c55e });
+      }
+      return;
+    }
+
+    if (triggerKind === 'release') {
+      if (elem === 'fire') {
+        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.35, spd: 115 });
+        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.5, spd: 86, grav: 26 });
+        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.6, spd: 210 });
+      } else if (elem === 'frost') {
+        if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 2.2 });
+        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 2.2, spd: 72, life: 2.4 });
+      } else if (elem === 'lightning') {
+        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.25, spd: 225 });
+        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 1.6 });
+      } else if (elem === 'venom') {
+        if (activeAbility === 2) mpHooks.onEmitVfx({ ...base, kind: 'burst', p: 1.8 });
+        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'bolt', p: 1.0, spd: 75, grav: 22, col: 0x39ff14 });
+        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.4, spd: 95, grav: 16, col: 0x4d7c0f });
+      } else if (elem === 'wind') {
+        if (activeAbility === 1) mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 1.15, spd: 195 });
+        else if (activeAbility === 2) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.9, spd: 85, life: 1.8 });
+        else if (activeAbility === 3) mpHooks.onEmitVfx({ ...base, kind: 'slash', p: 1.8 });
+        else if (activeAbility === 4) mpHooks.onEmitVfx({ ...base, kind: 'orb', p: 1.7, spd: 160 });
+      }
+      return;
+    }
+
+    if (triggerKind === 'press') {
+      if (elem === 'frost' && activeAbility === 1) {
+        mpHooks.onEmitVfx({ ...base, kind: 'slash', p: 1.35 });
+      } else if (elem === 'lightning' && activeAbility === 4) {
+        mpHooks.onEmitVfx({ ...base, kind: 'arrow', p: 2.0, spd: 230 });
+      }
+    }
+  }
+
+  // --- ORTAK HEDEF SORGULAMA VE HASAR UYGULAMA API'Sİ (TÜM 5 EJDERHA + PvP OYUNCULAR İÇİN) ---
   function queryEntityHitSphere(x, y, z, projRadius = 1.4) {
+    for (const r of remoteTargets.values()) {
+      if (!r.alive) continue;
+      const dx = x - r.pos.x;
+      const dy = y - r.pos.y;
+      const dz = z - r.pos.z;
+      const hitR = r.radius + projRadius;
+      if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
+        return r;
+      }
+    }
     if (!testTargetsActive) return null;
     for (let i = 0; i < windTestTargets.length; i++) {
       const t = windTestTargets[i];
@@ -400,17 +880,15 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function queryEntityHitRay(origin, dir, maxDist = 150.0, beamRadius = 1.6) {
-    if (!testTargetsActive) return null;
     let best = null;
     let bestDist = maxDist;
-    for (let i = 0; i < windTestTargets.length; i++) {
-      const t = windTestTargets[i];
-      if (!t.entity.alive) continue;
+    const testCandidate = (t) => {
+      if (!t.entity || !t.entity.alive) return;
       const ox = t.pos.x - origin.x;
       const oy = t.pos.y - origin.y;
       const oz = t.pos.z - origin.z;
       const proj = ox * dir.x + oy * dir.y + oz * dir.z;
-      if (proj < 0 || proj > bestDist) continue;
+      if (proj < 0 || proj > bestDist) return;
       const px = origin.x + dir.x * proj;
       const py = origin.y + dir.y * proj;
       const pz = origin.z + dir.z * proj;
@@ -419,12 +897,23 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         bestDist = proj;
         best = { target: t, dist: proj, point: new THREE.Vector3(px, py, pz) };
       }
+    };
+    remoteTargets.forEach((r) => testCandidate(r));
+    if (testTargetsActive) {
+      for (let i = 0; i < windTestTargets.length; i++) testCandidate(windTestTargets[i]);
     }
     return best;
   }
 
   function queryEntitiesInRadius(center, radius) {
     const out = [];
+    remoteTargets.forEach((r) => {
+      if (!r.alive) return;
+      const dist = r.pos.distanceTo(center);
+      if (dist <= radius + r.radius) {
+        out.push({ target: r, dist });
+      }
+    });
     if (!testTargetsActive) return out;
     for (let i = 0; i < windTestTargets.length; i++) {
       const t = windTestTargets[i];
@@ -463,8 +952,21 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   const tmpWVec = new THREE.Vector3();
   const tmpPerpVec = new THREE.Vector3();
 
-  // Radyal basınç dalgası (Hava Okları 1x / 2x / 4x itme)
+  // Radyal basınç dalgası (Hava Okları 1x / 2x / 4x itme + PvP oyuncular!)
   function applyWindRadialForce(origin, radius, maxImpulse) {
+    remoteTargets.forEach((r) => {
+      if (!r.alive) return;
+      tmpPushVec.subVectors(r.pos, origin);
+      const dist = tmpPushVec.length();
+      const effRange = radius + r.radius;
+      if (dist <= effRange) {
+        if (dist < 0.001) tmpPushVec.set(0, 1, 0);
+        else tmpPushVec.divideScalar(dist);
+        const falloff = 1.0 - THREE.MathUtils.clamp(dist / effRange, 0, 1) * 0.65;
+        r.externalVelocity.addScaledVector(tmpPushVec, maxImpulse * falloff);
+        r.avatar.triggerHitFlash();
+      }
+    });
     if (testTargetsActive) {
       for (let i = 0; i < windTestTargets.length; i++) {
         const t = windTestTargets[i];
@@ -491,40 +993,45 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     });
   }
 
-  // İlerleyen silindirik dalga çarpışma testi, tek-vuruşlu itme ve dalga alan hasarı
+  // İlerleyen silindirik dalga çarpışma testi, tek-vuruşlu itme ve dalga alan hasarı (+ PvP oyuncular!)
   function applyWindCylinderForce(origin, dir, frontDist, length, cylRadius, baseImpulse, hitTargetsSet, maxRange, waveDamage = 0) {
     const backDist = frontDist - length;
 
+    const testCylTarget = (t) => {
+      if (!t.entity || !t.entity.alive) return;
+      if (hitTargetsSet && hitTargetsSet.has(t.id)) return;
+
+      tmpWVec.subVectors(t.pos, origin);
+      const dParallel = tmpWVec.dot(dir);
+      if (dParallel < backDist || dParallel > frontDist) return;
+
+      tmpPerpVec.copy(tmpWVec).addScaledVector(dir, -dParallel);
+      const dPerp = tmpPerpVec.length();
+      if (dPerp <= cylRadius + t.radius) {
+        const kDist = getCylinderDistanceFactor(dParallel, maxRange);
+        if (kDist > 0.001) {
+          t.externalVelocity.addScaledVector(dir, baseImpulse * kDist);
+          if (!t.isRemotePlayer && t.externalVelocity.length() > MAX_TARGET_EXT_SPEED) {
+            t.externalVelocity.setLength(MAX_TARGET_EXT_SPEED);
+          }
+          if (t.isRemotePlayer) t.avatar.triggerHitFlash();
+          else t.flashTimer = 0.55;
+          if (waveDamage > 0) {
+            dealEntityDamage(t, {
+              amount: waveDamage * (0.45 + 0.55 * kDist),
+              element: 'wind',
+              tag: 'DALGA!'
+            });
+          }
+        }
+        if (hitTargetsSet) hitTargetsSet.add(t.id);
+      }
+    };
+
+    remoteTargets.forEach((r) => testCylTarget(r));
     if (testTargetsActive) {
       for (let i = 0; i < windTestTargets.length; i++) {
-        const t = windTestTargets[i];
-        if (!t.entity.alive) continue;
-        if (hitTargetsSet && hitTargetsSet.has(t.id)) continue;
-
-        tmpWVec.subVectors(t.pos, origin);
-        const dParallel = tmpWVec.dot(dir);
-        if (dParallel < backDist || dParallel > frontDist) continue;
-
-        tmpPerpVec.copy(tmpWVec).addScaledVector(dir, -dParallel);
-        const dPerp = tmpPerpVec.length();
-        if (dPerp <= cylRadius + t.radius) {
-          const kDist = getCylinderDistanceFactor(dParallel, maxRange);
-          if (kDist > 0.001) {
-            t.externalVelocity.addScaledVector(dir, baseImpulse * kDist);
-            if (t.externalVelocity.length() > MAX_TARGET_EXT_SPEED) {
-              t.externalVelocity.setLength(MAX_TARGET_EXT_SPEED);
-            }
-            t.flashTimer = 0.55;
-            if (waveDamage > 0) {
-              dealEntityDamage(t, {
-                amount: waveDamage * (0.45 + 0.55 * kDist),
-                element: 'wind',
-                tag: 'DALGA!'
-              });
-            }
-          }
-          if (hitTargetsSet) hitTargetsSet.add(t.id);
-        }
+        testCylTarget(windTestTargets[i]);
       }
     }
 
@@ -964,14 +1471,18 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function handleFirePress() {
-    if (playerEntity.isControlLocked()) return;
+    if (playerEntity.isControlLocked() || localRespawnTimer > 0) return;
     initAudio();
+    localFireHeld = true;
+    emitLocalAbilityVfx('press');
     if (activeController && activeController.onFirePress) {
       activeController.onFirePress(activeAbility);
     }
   }
 
   function handleFireRelease() {
+    localFireHeld = false;
+    if (localRespawnTimer <= 0) emitLocalAbilityVfx('release');
     if (activeController && activeController.onFireRelease) {
       activeController.onFireRelease(activeAbility);
     }
@@ -985,14 +1496,16 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function handleRightClickPress() {
-    if (playerEntity.isControlLocked()) return;
+    if (playerEntity.isControlLocked() || localRespawnTimer > 0) return;
     initAudio();
+    localRmbHeld = true;
     if (activeController && activeController.onRightClickPress) {
       activeController.onRightClickPress(activeAbility);
     }
   }
 
   function handleRightClickRelease() {
+    localRmbHeld = false;
     if (playerEntity.isControlLocked()) return;
     if (activeController && activeController.onRightClickRelease) {
       activeController.onRightClickRelease(activeAbility);
@@ -1036,8 +1549,37 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     }
     wasPlayerControlLocked = playerLocked;
 
+    if (localRespawnTimer > 0) {
+      localRespawnTimer = Math.max(0, localRespawnTimer - safeDt);
+      if (mpHooks.onRespawnState) {
+        mpHooks.onRespawnState({ active: localRespawnTimer > 0, remaining: localRespawnTimer, killerName: lastAttackerName });
+      }
+      if (localRespawnTimer <= 0) {
+        playerEntity.resetFull();
+        dragonSys.resetPositionToMapSpawn();
+        dragonRoot.position.x += (Math.random() - 0.5) * 40;
+        dragonRoot.position.y += 28;
+        dragonRoot.position.z += (Math.random() - 0.5) * 40;
+        dragonRoot.visible = true;
+      }
+    } else if (!playerEntity.alive) {
+      triggerLocalPlayerRespawnSequence();
+    }
+
+    if (localFireHeld || localRmbHeld) {
+      continuousVfxTimer += safeDt;
+      if (continuousVfxTimer >= 0.14) {
+        continuousVfxTimer = 0.0;
+        emitLocalAbilityVfx('continuous');
+      }
+    } else {
+      continuousVfxTimer = 0.12;
+    }
+
     updatePlayerHpHud();
     updateWindTestTargets(safeDt, elapsed, camera);
+    updateRemotePlayers(safeDt, elapsed, camera);
+    remoteVfx.update(safeDt);
 
     // Yüzen hasar sayılarını güncelle
     for (let i = damagePopups.length - 1; i >= 0; i--) {
@@ -1155,6 +1697,19 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     handleRightClickPress,
     handleRightClickRelease,
     cancelActiveAttacksOnPause,
-    updateCombat
+    updateCombat,
+    // Çok Oyunculu (Multiplayer) Köprü API'si
+    setMultiplayerHooks(hooks) {
+      Object.assign(mpHooks, hooks || {});
+    },
+    registerRemotePlayer,
+    removeRemotePlayer,
+    updateRemotePlayerProfile,
+    updateRemotePlayerSnapshot,
+    clearRemotePlayers,
+    applyIncomingRemoteHit,
+    spawnRemoteVfx: (payload) => remoteVfx.spawnRemoteVfx(payload),
+    buildLocalNetworkSnapshot,
+    isLocalRespawning: () => localRespawnTimer > 0
   };
 }

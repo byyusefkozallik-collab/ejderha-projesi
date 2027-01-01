@@ -2277,3 +2277,250 @@ export function createDragonSystem(scene, mapManager, decals) {
     updateDragon
   };
 }
+
+/**
+ * Çok Oyunculu (Multiplayer) için uzak arkadaşların gerçek 3D ejderha gövdesi:
+ * Sıfır dinamik PointLight, tam pul/zırh/kanat zarı SSS, 5 element morph desteği ve akıcı 60 FPS interpolasyon!
+ */
+export function createRemoteDragonAvatar(scene) {
+  const metalMaps = getDragonMetalSurfaceMaps();
+  const hornMaps = getDragonHornSurfaceMaps();
+
+  const scaleMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.48,
+    metalness: 0.24,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    envMapIntensity: 1.25
+  });
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.46,
+    metalness: 0.26,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    envMapIntensity: 1.25
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0xd4af37,
+    normalMap: metalMaps.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: metalMaps.roughnessMap,
+    roughness: 0.72,
+    metalness: 0.86,
+    envMapIntensity: 1.45
+  });
+  const chestPlateMat = metalMat.clone();
+  const chestCoreMat = new THREE.MeshStandardMaterial({
+    color: 0xffaa00,
+    emissive: new THREE.Color(0xff5500),
+    emissiveIntensity: 0.55,
+    roughness: 0.16,
+    metalness: 0.35
+  });
+  const gapMat = new THREE.MeshStandardMaterial({
+    color: 0x3a1408,
+    emissive: new THREE.Color(0x000000),
+    emissiveIntensity: 0.0,
+    roughness: 0.5
+  });
+  const hornMat = new THREE.MeshStandardMaterial({
+    color: 0x261714,
+    normalMap: hornMaps.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: hornMaps.roughnessMap,
+    roughness: 0.95,
+    metalness: 0.24,
+    envMapIntensity: 1.15
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffb300 });
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0xbfefff,
+    emissive: new THREE.Color(0x38bdf8),
+    emissiveIntensity: 0.35,
+    roughness: 0.14,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.88
+  });
+
+  const { mat: wingMat, uniforms: wingUniforms } = createWingMembraneMaterial(
+    envState.sunDir,
+    { wingBase: 0x6d1219, wingSubsurface: 0xff6b22, wingGlowBoost: 0.0, wingVeinIntensity: 0.0 }
+  );
+
+  const root = new THREE.Group();
+  root.rotation.order = 'YXZ';
+  const rig = buildDragonRig({
+    scaleMat,
+    coreMat,
+    metalMat,
+    chestPlateMat,
+    chestCoreMat,
+    gapMat,
+    hornMat,
+    eyeMat,
+    crystalMat,
+    wingMat
+  });
+  const morphKits = attachElementalMorphKits(rig);
+  root.add(rig.model);
+  scene.add(root);
+
+  let currentDragonId = '';
+  let currentTheme = null;
+  let wingPhase = Math.random() * Math.PI * 2;
+  let hitFlashTimer = 0.0;
+
+  function applyTheme(dragonId, theme) {
+    if (!theme || dragonId === currentDragonId) return;
+    currentDragonId = dragonId;
+    currentTheme = theme;
+
+    const scaleTex = createDragonScaleTextures(dragonId, theme.scalePalette);
+    [scaleMat, coreMat].forEach((m) => {
+      m.map = scaleTex.diffuse;
+      m.normalMap = scaleTex.normal;
+      m.roughnessMap = scaleTex.roughness;
+      m.metalness = theme.metalness !== undefined ? theme.metalness : 0.26;
+      m.roughness = theme.roughness !== undefined ? theme.roughness : 0.5;
+      m.needsUpdate = true;
+    });
+    morphKits.setElement(dragonId);
+
+    metalMat.color.setHex(theme.metalColor);
+    chestPlateMat.color.setHex(theme.metalColor);
+    hornMat.color.setHex(theme.hornColor);
+    eyeMat.color.setHex(theme.eyeColor);
+    gapMat.color.setHex(theme.gapBaseColor);
+
+    rig.chestCore.visible = !!theme.hasChestCore || !!theme.bipedalWarrior;
+    if (rig.warriorArmorGroup) rig.warriorArmorGroup.visible = !!theme.bipedalWarrior;
+    const armScale = theme.bipedalWarrior ? 1.32 : 1.0;
+    const legScale = theme.bipedalWarrior ? 1.36 : 1.0;
+    rig.frontLeftLeg.scale.set(armScale * 0.96, armScale, armScale * 0.96);
+    rig.frontRightLeg.scale.set(armScale * 0.96, armScale, armScale * 0.96);
+    rig.backLeftLeg.scale.set(legScale * 0.98, legScale, legScale * 0.98);
+    rig.backRightLeg.scale.set(legScale * 0.98, legScale, legScale * 0.98);
+    if (theme.chestCoreColor !== undefined) {
+      chestCoreMat.color.setHex(theme.chestCoreColor);
+      chestCoreMat.emissive.setHex(theme.chestCoreColor);
+    }
+    rig.wingCrystalGroups.forEach((g) => {
+      g.visible = !!theme.hasWingCrystals;
+    });
+    if (theme.wingCrystalColor !== undefined) {
+      crystalMat.color.setHex(theme.wingCrystalColor);
+      crystalMat.emissive.setHex(theme.wingCrystalEmissive || theme.wingCrystalColor);
+    }
+    if (theme.silhouetteScale) {
+      rig.model.scale.set(theme.silhouetteScale.x, theme.silhouetteScale.y, theme.silhouetteScale.z);
+    } else {
+      rig.model.scale.set(1, 1, 1);
+    }
+    if (theme.wingScale) {
+      rig.leftWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+      rig.rightWingPivot.scale.set(theme.wingScale.x, theme.wingScale.y, theme.wingScale.z);
+    } else {
+      rig.leftWingPivot.scale.set(1, 1, 1);
+      rig.rightWingPivot.scale.set(1, 1, 1);
+    }
+    if (theme.tailScale) {
+      rig.tailRoot.scale.set(theme.tailScale.x, theme.tailScale.y, theme.tailScale.z);
+    } else {
+      rig.tailRoot.scale.set(1, 1, 1);
+    }
+    wingUniforms.uBaseColor.value.setHex(theme.wingBase);
+    wingUniforms.uSubsurfaceColor.value.setHex(theme.wingSubsurface);
+    wingUniforms.uGlowBoost.value = theme.wingGlowBoost || 0.0;
+    wingUniforms.uVeinIntensity.value = theme.wingVeinIntensity || 0.0;
+    wingUniforms.uOpacity.value = theme.wingOpacity !== undefined ? theme.wingOpacity : 0.88;
+  }
+
+  function triggerHitFlash() {
+    hitFlashTimer = 0.24;
+  }
+
+  function animate(dt, elapsed, animState) {
+    const safeDt = Math.min(dt, 0.05);
+    const isGrounded = Boolean(animState.grounded);
+    const isSliding = Boolean(animState.sliding);
+    const hoverBlend = THREE.MathUtils.clamp(animState.hoverBlend || 0, 0, 1);
+    const speed = animState.speed || 0;
+    const isBipedal = Boolean(currentTheme && currentTheme.bipedalWarrior);
+
+    rig.model.rotation.order = 'YXZ';
+    rig.model.rotation.x = animState.modelX !== undefined
+      ? animState.modelX
+      : -hoverBlend * (isBipedal ? 0.88 : 0.76);
+    rig.model.rotation.y = animState.modelY !== undefined ? animState.modelY : 0;
+
+    const flapFreq = isGrounded ? 0.5 : (hoverBlend > 0.3 ? 5.2 : (speed > 55 ? 4.2 : 2.3));
+    wingPhase += safeDt * flapFreq;
+    const wingAmp = isGrounded ? 0.05 : (hoverBlend > 0.3 ? 0.65 : (speed > 55 ? 0.56 : 0.34));
+    const flapAngle = Math.sin(wingPhase) * wingAmp;
+
+    if (isGrounded && !isSliding) {
+      rig.leftWingPivot.rotation.set(-0.22, -0.34, 0.34 + flapAngle);
+      rig.rightWingPivot.rotation.set(-0.22, 0.34, -0.34 - flapAngle);
+      rig.leftOuterPivot.rotation.set(0, -0.65, -0.45);
+      rig.rightOuterPivot.rotation.set(0, 0.65, 0.45);
+    } else {
+      const hoverPitch = hoverBlend * 0.32;
+      rig.leftWingPivot.rotation.set(hoverPitch, -0.1, flapAngle);
+      rig.rightWingPivot.rotation.set(hoverPitch, 0.1, -flapAngle);
+      rig.leftOuterPivot.rotation.set(0, 0, Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
+      rig.rightOuterPivot.rotation.set(0, 0, -Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
+    }
+
+    const legPitch = isGrounded ? Math.sin(elapsed * Math.max(1.5, Math.abs(speed)) * 0.7) * 0.3 : THREE.MathUtils.lerp(0.62, -0.36, hoverBlend);
+    rig.frontLeftLeg.rotation.x = legPitch;
+    rig.frontRightLeg.rotation.x = isGrounded ? -legPitch : legPitch;
+    rig.backLeftLeg.rotation.x = isGrounded ? -legPitch : legPitch;
+    rig.backRightLeg.rotation.x = legPitch;
+
+    for (let i = 0; i < rig.tailJoints.length; i++) {
+      rig.tailJoints[i].rotation.y = Math.sin(elapsed * 2.8 - i * 0.55) * (0.06 + i * 0.014);
+      rig.tailJoints[i].rotation.x = hoverBlend * 0.045;
+    }
+
+    wingUniforms.uTime.value = elapsed;
+    wingUniforms.uSunDir.value.copy(envState.sunDir);
+    wingUniforms.uLightLevel.value = THREE.MathUtils.clamp((envState.sunIntensity || 0.2) * 0.85 + 0.16, 0.16, 1.0);
+
+    if (hitFlashTimer > 0) {
+      hitFlashTimer = Math.max(0, hitFlashTimer - safeDt);
+      const fl = hitFlashTimer / 0.24;
+      scaleMat.emissive.setHex(0xffffff);
+      scaleMat.emissiveIntensity = fl * 0.65;
+      coreMat.emissive.setHex(0xffffff);
+      coreMat.emissiveIntensity = fl * 0.65;
+    } else if (animState.locked) {
+      scaleMat.emissive.setHex(0xfacc15);
+      scaleMat.emissiveIntensity = 0.55 + Math.sin(elapsed * 28.0) * 0.25;
+      coreMat.emissive.setHex(0xfacc15);
+      coreMat.emissiveIntensity = 0.55 + Math.sin(elapsed * 28.0) * 0.25;
+    } else {
+      scaleMat.emissiveIntensity = 0.0;
+      coreMat.emissiveIntensity = 0.0;
+    }
+  }
+
+  function dispose() {
+    scene.remove(root);
+    root.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+    });
+    [scaleMat, coreMat, metalMat, chestPlateMat, chestCoreMat, gapMat, hornMat, eyeMat, crystalMat, wingMat].forEach((m) =>
+      m.dispose()
+    );
+  }
+
+  return {
+    root,
+    rig,
+    applyTheme,
+    triggerHitFlash,
+    animate,
+    dispose
+  };
+}

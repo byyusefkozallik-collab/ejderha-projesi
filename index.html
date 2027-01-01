@@ -29,6 +29,7 @@
         <span id="hud-weather">Güneşli</span>
         <span class="hud-sep">•</span>
         <span id="hud-mute">🔊 Ses</span>
+        <button id="btn-hud-multiplayer" class="hud-mini-btn hud-mp-btn" type="button" title="Çok Oyunculu / Davet Linki">🌐 Çok Oyunculu</button>
         <button id="btn-world-menu" class="hud-mini-btn" type="button" title="Dünya Ayarları">Dünya Ayarları ▾</button>
         <button id="btn-pause" class="hud-mini-btn" type="button" title="Duraklat (ESC)">ESC</button>
       </div>
@@ -70,6 +71,18 @@
 
   <!-- Yüzen Hedef Can Barları ve Hasar Sayıları Katmanı -->
   <div id="combat-overlay" aria-hidden="true"></div>
+
+  <!-- Çok Oyunculu Bildirim / Killfeed Akışı -->
+  <div id="mp-toast-feed" aria-live="polite"></div>
+
+  <!-- Ölüm & Yeniden Doğma Geri Sayım Katmanı -->
+  <div id="respawn-overlay" aria-hidden="true">
+    <div class="respawn-box">
+      <div class="respawn-title">ALT EDİLDİN!</div>
+      <div id="respawn-sub" class="respawn-sub">Rakip tarafından düşürüldün</div>
+      <div id="respawn-timer" class="respawn-timer">4 sn içinde yeniden doğuyorsun...</div>
+    </div>
+  </div>
 
   <!-- Oyuncu Can (HP) Barı -->
   <div id="player-hp-wrap" aria-label="Oyuncu Can Barı">
@@ -147,6 +160,7 @@
             </div>
             <div class="pause-menu-stack">
               <button id="btn-resume" class="menu-btn menu-btn-primary" type="button">Devam Et</button>
+              <button id="btn-open-multiplayer" class="menu-btn menu-btn-mp" type="button">🌐 Çok Oyunculu / Davet Linki</button>
               <button id="btn-open-dragons" class="menu-btn" type="button">Ejderha Değiştir</button>
               <button id="btn-open-maps" class="pause-btn" type="button">Haritalar</button>
               <button id="btn-open-settings" class="menu-btn" type="button">Ayarlar</button>
@@ -227,6 +241,71 @@
             <span class="setting-kicker">Grafik Kalitesi (DPR ≤ 1.5)</span>
             <strong id="val-graphics-quality">Yüksek</strong>
           </button>
+        </div>
+      </div>
+
+      <!-- 4) ÇOK OYUNCULU / DAVET LİNKİ LOBİSİ -->
+      <div id="pause-view-multiplayer" class="pause-view">
+        <div class="subview-header">
+          <button id="btn-back-from-mp" class="back-btn" type="button">← Geri</button>
+          <div class="subview-title">
+            <h2>Çok Oyunculu (WebRTC P2P)</h2>
+            <p>Oda kurup davet linkini arkadaşlarına gönder — tıklayan anında senin haritana katılır</p>
+          </div>
+          <div class="subview-spacer"></div>
+        </div>
+
+        <div class="mp-name-bar">
+          <label for="mp-player-name">Oyuncu Adın</label>
+          <input id="mp-player-name" type="text" maxlength="18" placeholder="Örn: EjderhaAvcısı" autocomplete="off" />
+          <div id="mp-status-pill" class="mp-status-pill">Çevrimdışı (Tek Oyunculu)</div>
+        </div>
+
+        <div id="mp-invite-banner" class="mp-invite-banner" style="display: none;">
+          <div>
+            <strong id="mp-invite-banner-title">Davet Linki Algılandı!</strong>
+            <span>Arkadaşının odasına tek tıkla katılabilirsin.</span>
+          </div>
+          <button id="btn-mp-accept-invite" class="menu-btn menu-btn-primary" type="button">⚡ Odaya Hemen Katıl</button>
+        </div>
+
+        <div class="mp-cards-grid">
+          <div class="mp-card">
+            <h3>👑 Oda Kur (Sunucu Ol)</h3>
+            <p>Kendi odanı aç, davet linkini kopyala ve arkadaşlarına gönder. Harita ve hava durumu senden herkese eşitlenir.</p>
+            <button id="btn-mp-host" class="menu-btn menu-btn-primary" type="button">🚀 Oda Kur &amp; Davet Linki Al</button>
+
+            <div id="mp-host-share-box" class="mp-share-box" style="display: none;">
+              <div class="mp-code-row">
+                <span>Oda Kodu:</span>
+                <strong id="mp-room-code-display">------</strong>
+              </div>
+              <div class="mp-link-row">
+                <input id="mp-invite-link-input" type="text" readonly />
+                <button id="btn-mp-copy-link" class="mp-copy-btn" type="button">🔗 Kopyala</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mp-card">
+            <h3>⚡ Odaya Katıl</h3>
+            <p>Arkadaşının gönderdiği davet linkini veya 6 haneli oda kodunu buraya yapıştır.</p>
+            <div class="mp-join-row">
+              <input id="mp-join-input" type="text" placeholder="Oda kodu veya davet linki..." autocomplete="off" />
+              <button id="btn-mp-join" class="menu-btn" type="button">Katıl</button>
+            </div>
+            <button id="btn-mp-leave" class="menu-btn mp-leave-btn" type="button" style="display: none;">Odadan Ayrıl / Kapat</button>
+          </div>
+        </div>
+
+        <div class="mp-roster-box">
+          <div class="mp-roster-head">
+            <span>Odadaki Oyuncular (En Fazla 6)</span>
+            <span id="mp-roster-count">0</span>
+          </div>
+          <div id="mp-roster-list" class="mp-roster-list">
+            <div class="mp-roster-empty">Henüz bir odaya bağlı değilsin.</div>
+          </div>
         </div>
       </div>
     </div>

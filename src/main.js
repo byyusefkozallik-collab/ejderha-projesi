@@ -13,6 +13,7 @@ import {
 } from './core/graphicsConfig.js';
 import { createPerfMonitor } from './core/perfMonitor.js';
 import { createPostAndAtmosphereSystem } from './core/postAndAtmosphere.js';
+import { createMultiplayerClient, getInviteRoomFromUrl } from './net/multiplayer.js';
 
 // --- KAMERA, NİŞAN VE FPS KİLİDİ İNCE AYAR BLOĞU ---
 const CAMERA_TUNING = {
@@ -89,18 +90,42 @@ const viewMainEl = document.getElementById('pause-view-main');
 const viewDragonsEl = document.getElementById('pause-view-dragons');
 const viewMapsEl = document.getElementById('pause-view-maps');
 const viewSettingsEl = document.getElementById('pause-view-settings');
+const viewMpEl = document.getElementById('pause-view-multiplayer');
 const showcaseGridEl = document.getElementById('dragon-showcase-grid');
 const mapGridEl = document.getElementById('map-selection-grid');
 const mapTransitionEl = document.getElementById('map-transition-overlay');
 
+const btnHudMpEl = document.getElementById('btn-hud-multiplayer');
 const btnPauseEl = document.getElementById('btn-pause');
 const btnResumeEl = document.getElementById('btn-resume');
+const btnOpenMpEl = document.getElementById('btn-open-multiplayer');
 const btnOpenDragonsEl = document.getElementById('btn-open-dragons');
 const btnOpenMapsEl = document.getElementById('btn-open-maps');
 const btnOpenSettingsEl = document.getElementById('btn-open-settings');
 const btnBackFromDragonsEl = document.getElementById('btn-back-from-dragons');
 const btnBackFromMapsEl = document.getElementById('btn-back-from-maps');
 const btnBackFromSettingsEl = document.getElementById('btn-back-from-settings');
+const btnBackFromMpEl = document.getElementById('btn-back-from-mp');
+
+const mpNameInputEl = document.getElementById('mp-player-name');
+const mpStatusPillEl = document.getElementById('mp-status-pill');
+const mpInviteBannerEl = document.getElementById('mp-invite-banner');
+const mpInviteBannerTitleEl = document.getElementById('mp-invite-banner-title');
+const btnMpAcceptInviteEl = document.getElementById('btn-mp-accept-invite');
+const btnMpHostEl = document.getElementById('btn-mp-host');
+const mpHostShareBoxEl = document.getElementById('mp-host-share-box');
+const mpRoomCodeDisplayEl = document.getElementById('mp-room-code-display');
+const mpInviteLinkInputEl = document.getElementById('mp-invite-link-input');
+const btnMpCopyLinkEl = document.getElementById('btn-mp-copy-link');
+const mpJoinInputEl = document.getElementById('mp-join-input');
+const btnMpJoinEl = document.getElementById('btn-mp-join');
+const btnMpLeaveEl = document.getElementById('btn-mp-leave');
+const mpRosterCountEl = document.getElementById('mp-roster-count');
+const mpRosterListEl = document.getElementById('mp-roster-list');
+const mpToastFeedEl = document.getElementById('mp-toast-feed');
+const respawnOverlayEl = document.getElementById('respawn-overlay');
+const respawnSubEl = document.getElementById('respawn-sub');
+const respawnTimerEl = document.getElementById('respawn-timer');
 
 const btnCrosshairEl = document.getElementById('btn-crosshair');
 const btnAimModeEl = document.getElementById('btn-aim-mode');
@@ -178,6 +203,7 @@ function setPauseView(viewName) {
   if (viewDragonsEl) viewDragonsEl.classList.toggle('active', viewName === 'dragons');
   if (viewMapsEl) viewMapsEl.classList.toggle('active', viewName === 'maps');
   if (viewSettingsEl) viewSettingsEl.classList.toggle('active', viewName === 'settings');
+  if (viewMpEl) viewMpEl.classList.toggle('active', viewName === 'multiplayer');
 
   if (viewName === 'dragons') {
     dragonSys.renderStaticDragonShowcase(dragonRegistry.getAll());
@@ -281,6 +307,9 @@ function buildDragonShowcaseCards() {
     card.addEventListener('click', () => {
       initAudio();
       combat.selectDragon(def.id);
+      if (typeof mp !== 'undefined') {
+        mp.updateLocalProfile(null, def.id);
+      }
       setPaused(false, true);
     });
 
@@ -295,10 +324,10 @@ function syncMapCardsSelection() {
   });
 }
 
-function switchMapWithTransition(targetMapId) {
+function switchMapWithTransition(targetMapId, fromNetworkSync = false) {
   if (isMapTransitioning) return;
   if (targetMapId === mapManager.getActiveMapId()) {
-    setPaused(false, true);
+    if (!fromNetworkSync) setPaused(false, true);
     return;
   }
 
@@ -325,7 +354,15 @@ function switchMapWithTransition(targetMapId) {
       envSys.update(0.016, elapsed, dragonRoot.position);
     }
 
-    setPaused(false, true);
+    if (!fromNetworkSync && typeof mp !== 'undefined' && mp.isHost()) {
+      mp.broadcastWorldState({
+        mapId: mapManager.getActiveMapId(),
+        timeIdx: envState.timeIdx,
+        weatherIdx: envState.weatherIdx
+      });
+    }
+
+    if (!fromNetworkSync) setPaused(false, true);
 
     setTimeout(() => {
       if (mapTransitionEl) mapTransitionEl.classList.remove('active');
@@ -367,6 +404,251 @@ buildMapSelectionCards();
 combat.selectDragon(dragonRegistry.getDefaultId() || 'fire');
 if (combat.syncForActiveMap) combat.syncForActiveMap();
 syncEnvAndSettingsUi();
+
+// --- 5B. ÇOK OYUNCULU (WEBRTC P2P + DAVET LİNKİ + PvP) ENTEGRASYONU ---
+const MP_NAME_STORAGE_KEY = 'ejderha_mp_name_v1';
+const DRAGON_ICONS = { fire: '🔥', frost: '❄️', lightning: '⚡', venom: '☠️', wind: '🌪️' };
+
+function getSavedPlayerName() {
+  try {
+    const saved = window.localStorage.getItem(MP_NAME_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim().slice(0, 18);
+  } catch {}
+  return `Ejderha-${Math.floor(100 + Math.random() * 899)}`;
+}
+
+if (mpNameInputEl) {
+  mpNameInputEl.value = getSavedPlayerName();
+  mpNameInputEl.addEventListener('change', () => {
+    const v = mpNameInputEl.value.trim().slice(0, 18) || getSavedPlayerName();
+    mpNameInputEl.value = v;
+    try {
+      window.localStorage.setItem(MP_NAME_STORAGE_KEY, v);
+    } catch {}
+    mp.updateLocalProfile(v, combat.getActiveDragonId());
+  });
+}
+
+function showMpToast(text, isKill = false) {
+  if (!mpToastFeedEl || !text) return;
+  const el = document.createElement('div');
+  el.className = `mp-toast${isKill ? ' is-kill' : ''}`;
+  el.textContent = text;
+  mpToastFeedEl.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(14px)';
+    setTimeout(() => el.remove(), 380);
+  }, 4200);
+}
+
+function renderMpUi(st) {
+  if (mpStatusPillEl) {
+    mpStatusPillEl.textContent = st.statusText;
+    mpStatusPillEl.classList.toggle('online', st.connected && !st.isError);
+    mpStatusPillEl.classList.toggle('error', Boolean(st.isError));
+  }
+  if (btnHudMpEl) {
+    if (st.connected && st.roomCode) {
+      btnHudMpEl.textContent = `🟢 Oda: ${st.roomCode} (${st.players.length})`;
+      btnHudMpEl.classList.add('is-online');
+    } else {
+      btnHudMpEl.textContent = '🌐 Çok Oyunculu';
+      btnHudMpEl.classList.remove('is-online');
+    }
+  }
+  const isHost = st.role === 'host';
+  if (mpHostShareBoxEl) mpHostShareBoxEl.style.display = isHost && st.roomCode ? 'flex' : 'none';
+  if (mpRoomCodeDisplayEl && st.roomCode) mpRoomCodeDisplayEl.textContent = st.roomCode;
+  if (mpInviteLinkInputEl && st.roomCode) mpInviteLinkInputEl.value = mp.getInviteUrl();
+  if (btnMpLeaveEl) btnMpLeaveEl.style.display = st.role !== 'offline' ? 'block' : 'none';
+  if (mpInviteBannerEl && st.connected) mpInviteBannerEl.style.display = 'none';
+
+  if (mpRosterCountEl) mpRosterCountEl.textContent = `${st.players.length}`;
+  if (mpRosterListEl) {
+    if (!st.players || st.players.length === 0) {
+      mpRosterListEl.innerHTML = '<div class="mp-roster-empty">Henüz bir odaya bağlı değilsin.</div>';
+    } else {
+      mpRosterListEl.innerHTML = st.players
+        .map((p) => {
+          const icon = DRAGON_ICONS[p.dragonId] || '🐉';
+          const crown = p.isHost ? '👑 ' : '';
+          const selfTag = p.isLocal ? ' (Sen)' : '';
+          return `<span class="mp-roster-chip${p.isLocal ? ' is-self' : ''}">${crown}${icon} ${p.name}${selfTag}</span>`;
+        })
+        .join('');
+    }
+  }
+}
+
+const mp = createMultiplayerClient({
+  onStatusChange: (st) => {
+    renderMpUi(st);
+  },
+  onPeerJoin: (peer, silent) => {
+    combat.registerRemotePlayer(peer);
+    if (!silent) showMpToast(`🟢 ${peer.name} odaya katıldı!`);
+  },
+  onPeerLeave: (peerId, meta, silent) => {
+    combat.removeRemotePlayer(peerId);
+    if (!silent && meta && meta.name) showMpToast(`🔴 ${meta.name} odadan ayrıldı.`);
+  },
+  onPeerProfile: (msg) => {
+    combat.updateRemotePlayerProfile(msg.id, msg.name, msg.dragonId);
+  },
+  onWorldSync: (world) => {
+    if (!world) return;
+    if (world.mapId && world.mapId !== mapManager.getActiveMapId()) {
+      showMpToast(`🗺️ Harita eşitlendi: ${world.mapId === 'mountain' ? 'Dikey Dağ' : 'İstanbul Boğazı'}`);
+      switchMapWithTransition(world.mapId, true);
+    }
+    if (typeof world.timeIdx === 'number' && typeof world.weatherIdx === 'number') {
+      envState.timeIdx = world.timeIdx;
+      envState.weatherIdx = world.weatherIdx;
+      envSys.applySettings();
+      syncEnvAndSettingsUi();
+    }
+  },
+  onRemoteState: (peerId, st) => {
+    combat.updateRemotePlayerSnapshot(peerId, st);
+  },
+  onRemoteVfx: (peerId, vfx) => {
+    combat.spawnRemoteVfx(vfx);
+  },
+  onIncomingHit: (hitMsg) => {
+    combat.applyIncomingRemoteHit(hitMsg);
+  },
+  onKillFeed: (ev) => {
+    if (!ev) return;
+    const icon = DRAGON_ICONS[ev.element] || '⚔️';
+    showMpToast(`${icon} ${ev.killerName} → ${ev.victimName} alt edildi!`, true);
+  }
+});
+
+mp.setWorldStateGetter(() => ({
+  mapId: mapManager.getActiveMapId(),
+  timeIdx: envState.timeIdx,
+  weatherIdx: envState.weatherIdx
+}));
+
+combat.setMultiplayerHooks({
+  onSendHit: (hitPayload) => mp.sendHit(hitPayload),
+  onEmitVfx: (vfxPayload) => mp.sendVfx(vfxPayload),
+  onLocalDeath: ({ killerName, element }) => {
+    mp.sendKillEvent(killerName || 'Rakip', mp.getLocalName(), element || 'neutral');
+  },
+  onRespawnState: ({ active, remaining, killerName }) => {
+    if (!respawnOverlayEl) return;
+    respawnOverlayEl.classList.toggle('active', Boolean(active));
+    if (respawnSubEl && killerName) respawnSubEl.textContent = `${killerName} tarafından alt edildin`;
+    if (respawnTimerEl && active) {
+      respawnTimerEl.textContent = `${Math.ceil(remaining)} sn içinde yeniden doğuyorsun...`;
+    }
+  }
+});
+
+function broadcastHostEnvIfHost() {
+  if (mp.isHost()) {
+    mp.broadcastWorldState({
+      mapId: mapManager.getActiveMapId(),
+      timeIdx: envState.timeIdx,
+      weatherIdx: envState.weatherIdx
+    });
+  }
+}
+
+function getCurrentPlayerNameInput() {
+  const raw = mpNameInputEl ? mpNameInputEl.value.trim() : '';
+  const name = raw.slice(0, 18) || getSavedPlayerName();
+  if (mpNameInputEl) mpNameInputEl.value = name;
+  try {
+    window.localStorage.setItem(MP_NAME_STORAGE_KEY, name);
+  } catch {}
+  return name;
+}
+
+if (btnHudMpEl) {
+  btnHudMpEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setPaused(true);
+    setPauseView('multiplayer');
+    btnHudMpEl.blur();
+  });
+}
+if (btnOpenMpEl) btnOpenMpEl.addEventListener('click', () => setPauseView('multiplayer'));
+if (btnBackFromMpEl) btnBackFromMpEl.addEventListener('click', () => setPauseView('main'));
+
+if (btnMpHostEl) {
+  btnMpHostEl.addEventListener('click', () => {
+    initAudio();
+    const name = getCurrentPlayerNameInput();
+    const code = mp.hostRoom(name, combat.getActiveDragonId());
+    showMpToast(`👑 Oda kuruldu: ${code}`);
+  });
+}
+
+if (btnMpCopyLinkEl) {
+  btnMpCopyLinkEl.addEventListener('click', async () => {
+    const url = mp.getInviteUrl();
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      if (mpInviteLinkInputEl) {
+        mpInviteLinkInputEl.select();
+        document.execCommand('copy');
+      }
+    }
+    btnMpCopyLinkEl.textContent = '✅ Kopyalandı!';
+    showMpToast('🔗 Davet linki panoya kopyalandı!');
+    setTimeout(() => {
+      btnMpCopyLinkEl.textContent = '🔗 Kopyala';
+    }, 1800);
+  });
+}
+
+function handleJoinRoomAction(codeOrUrl) {
+  initAudio();
+  const name = getCurrentPlayerNameInput();
+  const ok = mp.joinRoom(codeOrUrl, name, combat.getActiveDragonId());
+  if (ok) {
+    setPaused(false, true);
+  }
+}
+
+if (btnMpJoinEl) {
+  btnMpJoinEl.addEventListener('click', () => {
+    handleJoinRoomAction(mpJoinInputEl ? mpJoinInputEl.value : '');
+  });
+}
+if (mpJoinInputEl) {
+  mpJoinInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handleJoinRoomAction(mpJoinInputEl.value);
+  });
+}
+if (btnMpLeaveEl) {
+  btnMpLeaveEl.addEventListener('click', () => {
+    mp.disconnect();
+    combat.clearRemotePlayers();
+    try {
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch {}
+    showMpToast('Odadan ayrıldın (Tek oyunculu mod).');
+  });
+}
+
+// URL'de ?room=KOD davet linki varsa anında davet karşılamasını aç!
+const urlInviteCode = getInviteRoomFromUrl();
+if (urlInviteCode) {
+  if (mpJoinInputEl) mpJoinInputEl.value = urlInviteCode;
+  if (mpInviteBannerEl) mpInviteBannerEl.style.display = 'flex';
+  if (mpInviteBannerTitleEl) mpInviteBannerTitleEl.textContent = `${urlInviteCode} Odasına Davet Edildin!`;
+  if (btnMpAcceptInviteEl) {
+    btnMpAcceptInviteEl.addEventListener('click', () => handleJoinRoomAction(urlInviteCode));
+  }
+  setPaused(true);
+  setPauseView('multiplayer');
+}
 
 // --- 6. KLAVYE VE MENÜ BUTON KONTROLLERİ ---
 const keys = {};
@@ -433,8 +715,12 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 window.addEventListener('keydown', (e) => {
+  const activeTag = document.activeElement && document.activeElement.tagName;
+  const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+
   if (e.code === 'Escape') {
     if (e.repeat) return;
+    if (isTyping && document.activeElement) document.activeElement.blur();
     if (isPaused) {
       if (currentPauseView !== 'main') {
         setPauseView('main');
@@ -447,7 +733,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (isPaused) return;
+  if (isPaused || isTyping) return;
 
   // F11 dışındaki tüm oyun ve Ctrl/Alt kombinasyonlarının Opera kısayolu açmasını engelle
   if (e.code !== 'F11') {
@@ -515,11 +801,13 @@ window.addEventListener('keydown', (e) => {
     if (!mapManager.usesCustomAtmosphere()) {
       envSys.cycleTimeMode();
       syncEnvAndSettingsUi();
+      broadcastHostEnvIfHost();
     }
   } else if (e.code === 'KeyH') {
     if (!mapManager.usesCustomAtmosphere()) {
       envSys.cycleWeatherMode();
       syncEnvAndSettingsUi();
+      broadcastHostEnvIfHost();
     }
   } else if (e.code === 'KeyM') {
     audio.muted = !audio.muted;
@@ -555,6 +843,7 @@ if (btnWorldTimeEl) {
     if (!mapManager.usesCustomAtmosphere()) {
       envSys.cycleTimeMode();
       syncEnvAndSettingsUi();
+      broadcastHostEnvIfHost();
     }
     btnWorldTimeEl.blur();
   });
@@ -565,6 +854,7 @@ if (btnWorldWeatherEl) {
     if (!mapManager.usesCustomAtmosphere()) {
       envSys.cycleWeatherMode();
       syncEnvAndSettingsUi();
+      broadcastHostEnvIfHost();
     }
     btnWorldWeatherEl.blur();
   });
@@ -978,12 +1268,16 @@ let elapsed = 0;
 let hudTickTimer = 0;
 let pauseNeedsRender = false;
 
+const EMPTY_KEYS = {};
+
 function animate() {
   requestAnimationFrame(animate);
 
   const rawDt = Math.min(clock.getDelta(), 0.05);
-  if (isPaused) {
-    // Duraklatma menüsündeyken her kare 3D sahneyi yeniden çizme -> ESC açılışı anlık, sıfır GPU/donma yükü!
+  const mpOnline = mp.isConnected();
+
+  if (isPaused && !mpOnline) {
+    // Tek oyunculu duraklatma menüsündeyken her kare 3D sahneyi yeniden çizme -> ESC açılışı anlık, sıfır GPU yükü!
     if (pauseNeedsRender) {
       postAtmo.render();
       pauseNeedsRender = false;
@@ -993,10 +1287,17 @@ function animate() {
 
   const dt = rawDt;
   elapsed += dt;
+  const activeKeys = isPaused || combat.isLocalRespawning() ? EMPTY_KEYS : keys;
 
-  dragonSys.updateDragon(dt, elapsed, keys);
+  if (!combat.isLocalRespawning()) {
+    dragonSys.updateDragon(dt, elapsed, activeKeys);
+  }
   updateCamera(dt, elapsed);
-  combat.updateCombat(dt, elapsed, keys, camera);
+  combat.updateCombat(dt, elapsed, activeKeys, camera);
+
+  if (mpOnline) {
+    mp.sendPlayerState(dt, combat.buildLocalNetworkSnapshot(mp.getLocalName()));
+  }
 
   // Özel atmosferli haritalarda (Dikey Dağ) Boğaz hava/gökyüzü güncellemesini atla
   if (!mapManager.usesCustomAtmosphere()) {
