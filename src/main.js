@@ -612,6 +612,9 @@ function handleJoinRoomAction(codeOrUrl) {
   const name = getCurrentPlayerNameInput();
   const ok = mp.joinRoom(codeOrUrl, name, combat.getActiveDragonId());
   if (ok) {
+    // Odaya katılan oyuncu kurucunun tam içine doğmasın diye hafifçe yana kaydır
+    dragonRoot.position.x += (Math.random() > 0.5 ? 1 : -1) * (18 + Math.random() * 14);
+    dragonRoot.position.y += 6 + Math.random() * 6;
     setPaused(false, true);
   }
 }

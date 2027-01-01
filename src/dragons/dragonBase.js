@@ -2462,14 +2462,14 @@ export function createRemoteDragonAvatar(scene) {
     if (isGrounded && !isSliding) {
       rig.leftWingPivot.rotation.set(-0.22, -0.34, 0.34 + flapAngle);
       rig.rightWingPivot.rotation.set(-0.22, 0.34, -0.34 - flapAngle);
-      rig.leftOuterPivot.rotation.set(0, -0.65, -0.45);
-      rig.rightOuterPivot.rotation.set(0, 0.65, 0.45);
+      rig.leftWingOuter.rotation.set(0, -0.65, -0.45);
+      rig.rightWingOuter.rotation.set(0, 0.65, 0.45);
     } else {
       const hoverPitch = hoverBlend * 0.32;
       rig.leftWingPivot.rotation.set(hoverPitch, -0.1, flapAngle);
       rig.rightWingPivot.rotation.set(hoverPitch, 0.1, -flapAngle);
-      rig.leftOuterPivot.rotation.set(0, 0, Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
-      rig.rightOuterPivot.rotation.set(0, 0, -Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
+      rig.leftWingOuter.rotation.set(0, 0, Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
+      rig.rightWingOuter.rotation.set(0, 0, -Math.sin(wingPhase - 0.65) * wingAmp * 0.78);
     }
 
     const legPitch = isGrounded ? Math.sin(elapsed * Math.max(1.5, Math.abs(speed)) * 0.7) * 0.3 : THREE.MathUtils.lerp(0.62, -0.36, hoverBlend);
@@ -2478,9 +2478,9 @@ export function createRemoteDragonAvatar(scene) {
     rig.backLeftLeg.rotation.x = isGrounded ? -legPitch : legPitch;
     rig.backRightLeg.rotation.x = legPitch;
 
-    for (let i = 0; i < rig.tailJoints.length; i++) {
-      rig.tailJoints[i].rotation.y = Math.sin(elapsed * 2.8 - i * 0.55) * (0.06 + i * 0.014);
-      rig.tailJoints[i].rotation.x = hoverBlend * 0.045;
+    for (let i = 0; i < rig.tailSegments.length; i++) {
+      rig.tailSegments[i].rotation.y = Math.sin(elapsed * 2.8 - i * 0.55) * (0.06 + i * 0.014);
+      rig.tailSegments[i].rotation.x = hoverBlend * 0.045;
     }
 
     wingUniforms.uTime.value = elapsed;
