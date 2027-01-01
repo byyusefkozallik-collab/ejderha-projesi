@@ -1343,8 +1343,15 @@ export const fireDragonDef = {
       state.isBreathing = false;
       state.isChargingMeteor = false;
       state.meteorChargeTime = 0;
+      state.meteorTier = 0;
+      state.volcanoActive = false;
+      state.volcanoRemaining = 0;
       state.isChargingRing = false;
       state.ringChargeTime = 0;
+      state.fireArrowHoldTimer = 0;
+      heldFireArrow.grp.visible = false;
+      hideBowChargeEffects();
+      visualState.fireBowPull = 0.0;
       visualState.remoteWeapon = null;
       flameMarkTracker.active = false;
       stopFireAudio();

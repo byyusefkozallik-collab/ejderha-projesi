@@ -939,6 +939,7 @@ export function createDragonSystem(scene, mapManager, decals) {
     cameraFx: {
       fovBoost: 0.0,
       shakeIntensity: 0.0,
+      hitShake: 0.0,
       distBoost: 0.0
     }
   };
@@ -975,6 +976,7 @@ export function createDragonSystem(scene, mapManager, decals) {
     visualState.remoteWeapon = null;
     visualState.cameraFx.fovBoost = 0.0;
     visualState.cameraFx.shakeIntensity = 0.0;
+    visualState.cameraFx.hitShake = 0.0;
     flight.speedOverride = null;
     flight.flare.active = false;
   }

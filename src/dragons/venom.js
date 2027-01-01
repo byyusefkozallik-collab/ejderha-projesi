@@ -1147,7 +1147,17 @@ export const venomDragonDef = {
       state.cocoonChargeTime = 0;
       state.isChargingAcid = false;
       state.acidChargeTime = 0;
-      if (state.s3Phase === 'CHARGING') state.s3Phase = 'IDLE';
+      state.s3Phase = 'IDLE';
+      state.smokeCharge = 0;
+      state.armTimer = 0;
+      state.releaseQueued = false;
+      smokeShroudGroup.visible = false;
+      visualState.smokeFormActive = false;
+      visualState.speedMultiplier = 1.0;
+      if (visualState.bodyGlowColor === 0x4ade80 || visualState.bodyGlowColor === 0x16a34a) {
+        visualState.bodyGlowColor = null;
+        visualState.bodyGlowIntensity = 0.0;
+      }
       stopVenomAudio();
     }
 

@@ -1203,10 +1203,17 @@ if (!mapManager.usesCustomAtmosphere()) {
     camLookTarget.lerp(tmpFinalLookTarget, 1.0 - Math.exp(-dt * (followSpeed + 3.5)));
   }
 
-  // Dalış hızlanması kamera titremesi (ana takip vektörünü bozmadan üst katman olarak uygulanır)
+  // Dalış hızlanması & darbe kamera titremesi (hitShake her ejderhada otomatik 0'a sönümlenir — takılı kalmaz!)
   camera.position.copy(smoothCamPos);
-  const shakeAmt = visualState && visualState.cameraFx ? visualState.cameraFx.shakeIntensity || 0.0 : 0.0;
-  if (shakeAmt > 0.005) {
+  let shakeAmt = 0.0;
+  if (visualState && visualState.cameraFx) {
+    if (visualState.cameraFx.hitShake > 0) {
+      visualState.cameraFx.hitShake *= Math.exp(-dt * 9.5);
+      if (visualState.cameraFx.hitShake < 0.003) visualState.cameraFx.hitShake = 0.0;
+    }
+    shakeAmt = (visualState.cameraFx.shakeIntensity || 0.0) + (visualState.cameraFx.hitShake || 0.0);
+  }
+  if (shakeAmt > 0.004) {
     camera.position.x += Math.sin(elapsed * 47.0) * shakeAmt;
     camera.position.y += Math.cos(elapsed * 53.0) * shakeAmt * 0.85;
     camera.position.z += Math.sin(elapsed * 41.0 + 1.3) * shakeAmt * 0.7;

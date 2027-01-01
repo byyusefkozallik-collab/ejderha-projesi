@@ -1645,6 +1645,7 @@ export const windDragonDef = {
       state.s1Holding = false;
       state.holdTimer = 0;
       state.mergeProgress = 0;
+      state.rightClickHeld = false;
       state.s4Charging = false;
       state.s4ChargeTime = 0;
       mouthOrbGroup.visible = false;
@@ -2441,6 +2442,8 @@ export const windDragonDef = {
         }
       } else if (visualState.cameraFx.distBoost > 0.05) {
         visualState.cameraFx.distBoost = THREE.MathUtils.lerp(visualState.cameraFx.distBoost, 0.0, safeDt * 6.0);
+      } else {
+        visualState.cameraFx.distBoost = 0.0;
       }
 
       // Aktif Dikey Kesme Dalgaları Güncellemesi

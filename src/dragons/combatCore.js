@@ -725,6 +725,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     if (localRespawnTimer > 0) return;
     localRespawnTimer = 4.0;
     cancelActiveAttacksOnPause();
+    dragonSys.resetVisualState();
     spawnSurfaceParticles(dragonRoot.position, 26, 0xff6b00, 1.6, 18.0);
     dragonRoot.visible = false;
     if (mpHooks.onLocalDeath) {
@@ -749,7 +750,9 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       });
       if (res.finalDamage > 0) {
         spawnDamagePopup(dragonRoot.position, res.finalDamage, res.mult, hitMsg.element || 'neutral', hitMsg.tag || '', Boolean(hitMsg.isDot));
-        dragonSys.visualState.cameraFx.shakeIntensity = Math.max(dragonSys.visualState.cameraFx.shakeIntensity || 0, 0.35);
+        if (!hitMsg.isDot) {
+          dragonSys.visualState.cameraFx.hitShake = Math.max(dragonSys.visualState.cameraFx.hitShake || 0, 0.24);
+        }
       }
     }
 
@@ -1486,7 +1489,6 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
   }
 
   function handleRightClickRelease() {
-    if (playerEntity.isControlLocked()) return;
     if (activeController && activeController.onRightClickRelease) {
       activeController.onRightClickRelease(activeAbility);
     }
@@ -1536,6 +1538,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       }
       if (localRespawnTimer <= 0) {
         playerEntity.resetFull();
+        dragonSys.resetVisualState();
         dragonSys.resetPositionToMapSpawn();
         dragonRoot.position.x += (Math.random() - 0.5) * 40;
         dragonRoot.position.y += 28;

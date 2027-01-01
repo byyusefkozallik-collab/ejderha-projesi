@@ -746,6 +746,10 @@ export const lightningDragonDef = {
       visualState.spearHoldAmount = 0.0;
       visualState.spearSpreadAmount = 0.0;
       visualState.spearReadyPose = 0.0;
+      if (visualState.bodyGlowColor === 0x38f2ff || visualState.bodyGlowColor === 0xfef08a) {
+        visualState.bodyGlowColor = null;
+        visualState.bodyGlowIntensity = 0.0;
+      }
     }
 
     function startGiantLightningSpear() {
@@ -1310,10 +1314,12 @@ export const lightningDragonDef = {
       state.chargeTime = 0;
       state.lastTierBeep = 0;
       state.burstRemaining = 0;
+      state.beamRemaining = 0;
       endLightningDash();
       resetGiantSpearState();
       visualState.remoteWeapon = null;
       beamMarkTracker.active = false;
+      hideBeamVisuals();
       stopLightningAudio();
     }
 
@@ -1731,9 +1737,13 @@ export const lightningDragonDef = {
         }
         if (visualState.cameraFx.fovBoost > 0.05) {
           visualState.cameraFx.fovBoost = THREE.MathUtils.lerp(visualState.cameraFx.fovBoost, 0.0, dt * 6.0);
+        } else {
+          visualState.cameraFx.fovBoost = 0.0;
         }
-        if (visualState.cameraFx.shakeIntensity > 0.002) {
+        if (visualState.cameraFx.shakeIntensity > 0.004) {
           visualState.cameraFx.shakeIntensity = THREE.MathUtils.lerp(visualState.cameraFx.shakeIntensity, 0.0, dt * 8.0);
+        } else {
+          visualState.cameraFx.shakeIntensity = 0.0;
         }
       }
 
