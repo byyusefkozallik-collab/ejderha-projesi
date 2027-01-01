@@ -1060,9 +1060,24 @@ export function createDragonSystem(scene, mapManager, decals) {
     mouthLight.color.setHex(theme.mouthLightColor);
   }
 
-  // Ortak dış itme kuvveti uygulayıcısı (v_dış üst sınırla korunur)
-  function applyExternalImpulse(impulseVec) {
-    flight.externalVelocity.add(impulseVec);
+  // Ortak dış itme kuvveti uygulayıcısı (Vector3 veya (x, y, z) kabul eder, NaN korumalı, v_dış üst sınırla korunur)
+  function applyExternalImpulse(impulseOrX, y, z) {
+    let ix = 0;
+    let iy = 0;
+    let iz = 0;
+    if (impulseOrX && typeof impulseOrX === 'object') {
+      ix = Number(impulseOrX.x);
+      iy = Number(impulseOrX.y);
+      iz = Number(impulseOrX.z);
+    } else if (typeof impulseOrX === 'number') {
+      ix = impulseOrX;
+      iy = Number(y);
+      iz = Number(z);
+    }
+    if (!Number.isFinite(ix) || !Number.isFinite(iy) || !Number.isFinite(iz)) return;
+    flight.externalVelocity.x += ix;
+    flight.externalVelocity.y += iy;
+    flight.externalVelocity.z += iz;
     if (flight.externalVelocity.length() > MAX_EXTERNAL_SPEED) {
       flight.externalVelocity.setLength(MAX_EXTERNAL_SPEED);
     }
@@ -1415,6 +1430,22 @@ export function createDragonSystem(scene, mapManager, decals) {
     if (flight.takeoffGrace > 0) flight.takeoffGrace = Math.max(0, flight.takeoffGrace - safeDt);
     if (visualState.wingBurstBounce > 0) {
       visualState.wingBurstBounce = Math.max(0, visualState.wingBurstBounce - safeDt * 2.5);
+    }
+
+    // NaN / Infinity koruması (ağ itmeleri veya çarpışmalarda siyah ekran oluşmasını kesin engeller)
+    if (
+      !Number.isFinite(flight.externalVelocity.x) ||
+      !Number.isFinite(flight.externalVelocity.y) ||
+      !Number.isFinite(flight.externalVelocity.z)
+    ) {
+      flight.externalVelocity.set(0, 0, 0);
+    }
+    if (
+      !Number.isFinite(dragonRoot.position.x) ||
+      !Number.isFinite(dragonRoot.position.y) ||
+      !Number.isFinite(dragonRoot.position.z)
+    ) {
+      resetPositionToMapSpawn();
     }
 
     // Dış hız vektörü üstel sönümleme: v_dış <- v_dış * e^(-k * dt)

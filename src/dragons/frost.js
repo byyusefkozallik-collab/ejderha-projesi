@@ -1102,7 +1102,12 @@ export const frostDragonDef = {
           if (target.externalVelocity) {
             const tPos = target.mesh ? target.mesh.position : target.position;
             if (tPos) {
-              const push = tPos.clone().sub(blastOrigin).normalize();
+              const push = tPos.clone().sub(blastOrigin);
+              if (push.lengthSq() > 0.0001) {
+                push.normalize();
+              } else {
+                push.copy(aimDir);
+              }
               target.externalVelocity.addScaledVector(push, 18.0);
             }
           }

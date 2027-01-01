@@ -1193,7 +1193,7 @@ if (!mapManager.usesCustomAtmosphere()) {
     aimCamBlend
   );
 
-  if (!camInitialized) {
+  if (!camInitialized || !Number.isFinite(smoothCamPos.x) || !Number.isFinite(smoothCamPos.y) || !Number.isFinite(smoothCamPos.z)) {
     smoothCamPos.copy(tmpFinalCamPos);
     camLookTarget.copy(tmpFinalLookTarget);
     camInitialized = true;

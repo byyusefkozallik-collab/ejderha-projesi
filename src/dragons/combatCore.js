@@ -445,14 +445,16 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       },
       applyDamage(payload) {
         if (!remoteObj.alive) return { finalDamage: 0, mult: 1.0, killed: false };
-        const raw = Math.max(0, Math.round(payload && payload.amount ? payload.amount : 0));
+        const baseAmt = payload && Number.isFinite(payload.amount) ? payload.amount : 0;
+        const extraMult = payload && Number.isFinite(payload.extraMult) ? Math.max(0.05, payload.extraMult) : 1.0;
+        const raw = Math.max(0, Math.round(baseAmt * extraMult));
         if (raw <= 0) return { finalDamage: 0, mult: 1.0, killed: false };
         const elem = (payload && payload.element) || 'neutral';
         const tag = (payload && payload.tag) || '';
         remoteObj.avatar.triggerHitFlash();
-        spawnDamagePopup(remoteObj.pos, raw, 1.0, elem, tag, Boolean(payload && payload.isDot));
+        spawnDamagePopup(remoteObj.pos, raw, extraMult, elem, tag, Boolean(payload && payload.isDot));
         pushHit({ amount: raw, element: elem, tag, isDot: Boolean(payload && payload.isDot) });
-        return { finalDamage: raw, mult: 1.0, killed: false };
+        return { finalDamage: raw, mult: extraMult, killed: false };
       },
       addBurnMeter(payload) {
         const amt = typeof payload === 'number' ? payload : (payload && payload.amount) || 0;
@@ -498,7 +500,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         return s;
       },
       applyCorrosion(dur) {
-        pushHit({ fx: { acid: dur || 4.0 } });
+        pushHit({ fx: { corrosion: dur || 4.0 } });
       },
       applyAcid(dur) {
         pushHit({ fx: { acid: dur || 4.0 } });
@@ -594,15 +596,18 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     if (st.dId && st.dId !== r.dragonId) {
       updateRemotePlayerProfile(peerId, st.nm, st.dId);
     }
-    r.targetPos.set(st.x || 0, st.y || 30, st.z || 0);
+    const sx = Number.isFinite(st.x) ? st.x : 0;
+    const sy = Number.isFinite(st.y) ? st.y : 30;
+    const sz = Number.isFinite(st.z) ? st.z : 0;
+    r.targetPos.set(sx, sy, sz);
     if (!r.hasSnapshot) {
       r.pos.copy(r.targetPos);
-      r.avatar.root.rotation.set(-(st.p || 0), st.yw || 0, st.rl || 0);
+      r.avatar.root.rotation.set(-(Number.isFinite(st.p) ? st.p : 0), Number.isFinite(st.yw) ? st.yw : 0, Number.isFinite(st.rl) ? st.rl : 0);
       r.hasSnapshot = true;
     }
-    r.targetYaw = st.yw || 0;
-    r.targetPitch = st.p || 0;
-    r.targetRoll = st.rl || 0;
+    r.targetYaw = Number.isFinite(st.yw) ? st.yw : 0;
+    r.targetPitch = Number.isFinite(st.p) ? st.p : 0;
+    r.targetRoll = Number.isFinite(st.rl) ? st.rl : 0;
     r.animState.speed = st.spd || 0;
     r.animState.hoverBlend = st.hb || 0;
     r.animState.grounded = Boolean(st.grd);
@@ -657,14 +662,27 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     remoteTargets.forEach((r) => {
       try {
         // Rüzgar/Buz itme birikimini tek pakette karşı oyuncuya ilet ve sıfırla
-        if (r.externalVelocity && r.externalVelocity.lengthSq() > 0.002) {
-          if (mpHooks.onSendHit) {
-            const ev = r.externalVelocity;
-            const len = ev.length();
-            if (len > MAX_TARGET_EXT_SPEED) ev.setLength(MAX_TARGET_EXT_SPEED);
-            mpHooks.onSendHit({ targetId: r.id, fx: { impulse: [ev.x, ev.y, ev.z] } });
+        if (r.externalVelocity) {
+          const ev = r.externalVelocity;
+          if (!Number.isFinite(ev.x) || !Number.isFinite(ev.y) || !Number.isFinite(ev.z)) {
+            ev.set(0, 0, 0);
+          } else if (ev.lengthSq() > 0.002) {
+            if (mpHooks.onSendHit) {
+              const len = ev.length();
+              if (len > MAX_TARGET_EXT_SPEED) ev.setLength(MAX_TARGET_EXT_SPEED);
+              mpHooks.onSendHit({
+                targetId: r.id,
+                fx: {
+                  impulse: [
+                    Math.round(ev.x * 100) / 100,
+                    Math.round(ev.y * 100) / 100,
+                    Math.round(ev.z * 100) / 100
+                  ]
+                }
+              });
+            }
+            ev.set(0, 0, 0);
           }
-          r.externalVelocity.set(0, 0, 0);
         }
 
         if (!r.alive) {
@@ -746,11 +764,17 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       if (fx.venomCoating) playerEntity.applyVenomCoating(fx.venomCoating);
       if (fx.consumeVenom) playerEntity.consumeVenomCoating();
       if (fx.poison) playerEntity.applyPoison(fx.poison === true ? {} : fx.poison);
+      if (fx.corrosion) playerEntity.applyCorrosion(fx.corrosion);
       if (fx.acid) playerEntity.applyAcid(fx.acid);
       if (fx.acidSlow) playerEntity.applyAcidSlow(fx.acidSlow);
       if (fx.statusId) playerEntity.applyStatus(fx.statusId, fx.statusPayload || {});
       if (Array.isArray(fx.impulse) && fx.impulse.length === 3) {
-        dragonSys.applyExternalImpulse(fx.impulse[0], fx.impulse[1], fx.impulse[2]);
+        const ix = Number(fx.impulse[0]);
+        const iy = Number(fx.impulse[1]);
+        const iz = Number(fx.impulse[2]);
+        if (Number.isFinite(ix) && Number.isFinite(iy) && Number.isFinite(iz)) {
+          dragonSys.applyExternalImpulse(new THREE.Vector3(ix, iy, iz));
+        }
       }
     }
 
