@@ -416,6 +416,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     const proxyStatuses = {
       isBurning: false,
       conductiveTimer: 0,
+      venomCoatedTimer: 0,
       venomCoatingTimer: 0,
       poisonStacks: 0,
       acidTimer: 0,
@@ -475,13 +476,15 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         pushHit({ fx: { venomCoating: dur || 5.0 } });
       },
       consumeVenomCoating() {
+        proxyStatuses.venomCoatedTimer = 0;
         proxyStatuses.venomCoatingTimer = 0;
         pushHit({ fx: { consumeVenom: true } });
       },
       canDetonateVenom() {
-        return proxyStatuses.venomCoatingTimer > 0;
+        return proxyStatuses.venomCoatedTimer > 0 || proxyStatuses.venomCoatingTimer > 0;
       },
       markVenomDetonated() {
+        proxyStatuses.venomCoatedTimer = 0;
         proxyStatuses.venomCoatingTimer = 0;
       },
       applyPoison(payload) {
@@ -553,23 +556,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       syncedBadges: [],
       syncedMeters: [],
       plate,
-      externalVelocity: {
-        addScaledVector(vec, mag) {
-          if (!mpHooks.onSendHit || !vec || !mag) return;
-          mpHooks.onSendHit({
-            targetId: peer.id,
-            fx: { impulse: [vec.x * mag, vec.y * mag, vec.z * mag] }
-          });
-        },
-        add(vec) {
-          if (!mpHooks.onSendHit || !vec) return;
-          mpHooks.onSendHit({ targetId: peer.id, fx: { impulse: [vec.x, vec.y, vec.z] } });
-        },
-        length() {
-          return 0;
-        },
-        setLength() {}
-      },
+      externalVelocity: new THREE.Vector3(),
       entity: null
     };
     remoteObj.entity = createRemotePlayerProxyEntity(remoteObj);
@@ -635,6 +622,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     if (st.fl) {
       r.entity.statuses.isBurning = Boolean(st.fl.b);
       r.entity.statuses.conductiveTimer = st.fl.c ? 2.0 : 0.0;
+      r.entity.statuses.venomCoatedTimer = st.fl.v ? 2.0 : 0.0;
       r.entity.statuses.venomCoatingTimer = st.fl.v ? 2.0 : 0.0;
       r.entity.statuses.poisonStacks = st.fl.p || 0;
     }
@@ -657,35 +645,50 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     const lerpPos = 1.0 - Math.exp(-dt * 14.0);
     const lerpRot = 1.0 - Math.exp(-dt * 16.0);
     remoteTargets.forEach((r) => {
-      if (!r.alive) {
-        r.avatar.root.visible = false;
-        if (r.plate) r.plate.root.style.display = 'none';
-        return;
-      }
-      r.avatar.root.visible = true;
-      r.pos.lerp(r.targetPos, lerpPos);
-      r.avatar.root.rotation.y = shortestAngleLerp(r.avatar.root.rotation.y, r.targetYaw, lerpRot);
-      r.avatar.root.rotation.x = THREE.MathUtils.lerp(r.avatar.root.rotation.x, -r.targetPitch, lerpRot);
-      r.avatar.root.rotation.z = THREE.MathUtils.lerp(r.avatar.root.rotation.z, r.targetRoll, lerpRot);
-      r.avatar.animate(dt, elapsed, r.animState);
-
-      if (r.plate && camera) {
-        tmpProj.set(r.pos.x, r.pos.y + 5.2, r.pos.z).project(camera);
-        const distCam = camera.position.distanceTo(r.pos);
-        if (tmpProj.z < 1.0 && distCam < 950) {
-          const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
-          r.plate.root.style.display = 'block';
-          r.plate.root.style.left = `${sx}px`;
-          r.plate.root.style.top = `${sy}px`;
-          const ratio = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
-          r.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
-          r.plate.nums.textContent = `${Math.ceil(r.hp)}/${r.maxHp}`;
-          if (r.plate.meters) r.plate.meters.innerHTML = renderStatusMetersHtml(r.syncedMeters);
-          r.plate.statuses.innerHTML = renderStatusBadgesHtml(r.syncedBadges);
-        } else {
-          r.plate.root.style.display = 'none';
+      try {
+        // Rüzgar/Buz itme birikimini tek pakette karşı oyuncuya ilet ve sıfırla
+        if (r.externalVelocity && r.externalVelocity.lengthSq() > 0.002) {
+          if (mpHooks.onSendHit) {
+            const ev = r.externalVelocity;
+            const len = ev.length();
+            if (len > MAX_TARGET_EXT_SPEED) ev.setLength(MAX_TARGET_EXT_SPEED);
+            mpHooks.onSendHit({ targetId: r.id, fx: { impulse: [ev.x, ev.y, ev.z] } });
+          }
+          r.externalVelocity.set(0, 0, 0);
         }
+
+        if (!r.alive) {
+          r.avatar.root.visible = false;
+          if (r.plate) r.plate.root.style.display = 'none';
+          return;
+        }
+        r.avatar.root.visible = true;
+        r.pos.lerp(r.targetPos, lerpPos);
+        r.avatar.root.rotation.y = shortestAngleLerp(r.avatar.root.rotation.y, r.targetYaw, lerpRot);
+        r.avatar.root.rotation.x = THREE.MathUtils.lerp(r.avatar.root.rotation.x, -r.targetPitch, lerpRot);
+        r.avatar.root.rotation.z = THREE.MathUtils.lerp(r.avatar.root.rotation.z, r.targetRoll, lerpRot);
+        r.avatar.animate(dt, elapsed, r.animState);
+
+        if (r.plate && camera) {
+          tmpProj.set(r.pos.x, r.pos.y + 5.2, r.pos.z).project(camera);
+          const distCam = camera.position.distanceTo(r.pos);
+          if (tmpProj.z < 1.0 && distCam < 950) {
+            const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+            const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+            r.plate.root.style.display = 'block';
+            r.plate.root.style.left = `${sx}px`;
+            r.plate.root.style.top = `${sy}px`;
+            const ratio = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
+            r.plate.fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+            r.plate.nums.textContent = `${Math.ceil(r.hp)}/${r.maxHp}`;
+            if (r.plate.meters) r.plate.meters.innerHTML = renderStatusMetersHtml(r.syncedMeters);
+            r.plate.statuses.innerHTML = renderStatusBadgesHtml(r.syncedBadges);
+          } else {
+            r.plate.root.style.display = 'none';
+          }
+        }
+      } catch (err) {
+        console.error('[MP] updateRemotePlayers error:', err);
       }
     });
   }
@@ -770,7 +773,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       fl: {
         b: st.isBurning ? 1 : 0,
         c: (st.conductiveTimer || 0) > 0 ? 1 : 0,
-        v: (st.venomCoatingTimer || 0) > 0 ? 1 : 0,
+        v: (st.venomCoatedTimer || st.venomCoatingTimer || 0) > 0 ? 1 : 0,
         p: st.poisonStacks || 0
       },
       st: playerEntity.getActiveStatusBadges(),
