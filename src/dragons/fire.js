@@ -335,13 +335,13 @@ export const fireDragonDef = {
     scene.add(bowAuraGrp);
 
     // 3) Ok Havada Giderken Arkasında Bıraktığı Belirgin Alev-Yanma İzi Havuzu (InstancedMesh, 0 GC!)
-    const ARROW_TRAIL_POOL = 96;
+    const ARROW_TRAIL_POOL = 220;
     const arrowTrailInst = new THREE.InstancedMesh(
-      new THREE.IcosahedronGeometry(0.65, 1),
+      new THREE.IcosahedronGeometry(0.68, 1),
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.88,
         blending: THREE.NormalBlending,
         depthWrite: false
       }),
@@ -353,6 +353,8 @@ export const fireDragonDef = {
 
     const arrowTrailDummy = new THREE.Object3D();
     const arrowTrailCol = new THREE.Color();
+    const arrowTrailColMid = new THREE.Color(0xf97316);
+    const arrowTrailColEnd = new THREE.Color(0x991b1b);
     const arrowTrailPool = [];
     for (let i = 0; i < ARROW_TRAIL_POOL; i++) {
       arrowTrailDummy.scale.set(0, 0, 0);
@@ -380,6 +382,227 @@ export const fireDragonDef = {
       p.maxLife = life;
       p.startScale = startScale;
       p.endScale = endScale;
+    }
+
+    // 4) ALEV OKU ÇARPMA PATLAMASI (1 + 5): 0.14sn İçe Çekim -> Özel GLSL Burgu Alev Sütunu + Çift Şok Halkası + Saçılan Alev Çizgileri
+    // (Tamamen NormalBlending: gözü alan beyaz blur/güneş patlaması YOK, isli koyu kenarlı canlı sarı-turuncu-kızıl anime alevi!)
+    const fugaExplosions = [];
+    const fugaPillarOuterGeo = new THREE.CylinderGeometry(1.22, 0.78, 1.0, 24, 14, true);
+    fugaPillarOuterGeo.translate(0, 0.5, 0);
+    const fugaPillarInnerGeo = new THREE.CylinderGeometry(0.68, 0.42, 1.0, 18, 10, true);
+    fugaPillarInnerGeo.translate(0, 0.5, 0);
+    const fugaBaseDomeGeo = new THREE.SphereGeometry(1.0, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58);
+    const fugaImplodeCoreGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    const fugaShardGeo = new THREE.ConeGeometry(0.36, 4.4, 5);
+    fugaShardGeo.rotateX(Math.PI / 2);
+    const fugaRingGeo = new THREE.TorusGeometry(1.0, 0.18, 8, 36);
+    fugaRingGeo.rotateX(Math.PI / 2);
+
+    function createFugaPillarMaterial(isInner = false) {
+      return new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.NormalBlending,
+        uniforms: {
+          uTime: { value: 0.0 },
+          uProgress: { value: 0.0 },
+          uOpacity: { value: 0.0 },
+          uIsInner: { value: isInner ? 1.0 : 0.0 }
+        },
+        vertexShader: `
+          uniform float uTime;
+          uniform float uProgress;
+          varying vec2 vUv;
+          varying float vHeight;
+          void main() {
+            vUv = uv;
+            vHeight = uv.y;
+            vec3 pos = position;
+            float ang = atan(pos.z, pos.x);
+            // Burgu şeklinde dönen ve nefes alan organik alev kıvrımları
+            float wave = sin(uv.y * 11.0 - uTime * 11.0 + ang * 3.0) * 0.14
+                       + cos(uv.y * 19.0 - uTime * 16.0 - ang * 2.0) * 0.07;
+            // Tabanda ve tepede hafifçe dışa açılan dramatik sütun silüeti
+            float flare = 1.0 + pow(1.0 - uv.y, 2.2) * 0.42 + pow(uv.y, 2.6) * 0.35;
+            pos.x = pos.x * (flare + wave);
+            pos.z = pos.z * (flare + wave);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uProgress;
+          uniform float uOpacity;
+          uniform float uIsInner;
+          varying vec2 vUv;
+          varying float vHeight;
+
+          float hash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.5);
+            return fract(p.x * p.y);
+          }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          float fbm(vec2 p) {
+            float v = 0.0;
+            v += 0.55 * vnoise(p);
+            v += 0.30 * vnoise(p * 2.13 + vec2(4.2, -2.1));
+            v += 0.15 * vnoise(p * 4.31 + vec2(-1.7, 5.4));
+            return v;
+          }
+
+          void main() {
+            // Yukarı hızla akan burgu alev dokusu
+            vec2 flowUv = vec2(vUv.x * 5.0 + vHeight * 1.15, vHeight * 3.4 - uTime * (4.4 + uIsInner * 1.8));
+            float n = fbm(flowUv);
+            float n2 = fbm(flowUv * 1.9 + vec2(-uTime * 1.2, -uTime * 3.2));
+            float fireVal = n * 0.65 + n2 * 0.35;
+
+            // Alt/üst yumuşak kenar + zamanla anime tarzı keskin erozyon dağılması
+            float edgeFade = smoothstep(0.0, 0.08, vHeight) * (1.0 - smoothstep(0.76, 1.0, vHeight));
+            float erodeThresh = smoothstep(0.32, 1.0, uProgress) * 0.88;
+            float mask = smoothstep(erodeThresh, erodeThresh + 0.22, fireVal * edgeFade + (1.0 - uProgress) * 0.25);
+            if (mask < 0.02) discard;
+
+            // Göz almayan, yüksek kontrastlı bantlı anime alev paleti (Sarı -> Turuncu -> Kızıl -> İsli Duman)
+            vec3 colSmoke = vec3(0.18, 0.07, 0.05);
+            vec3 colRed   = vec3(0.84, 0.15, 0.08);
+            vec3 colOrg   = vec3(0.98, 0.45, 0.08);
+            vec3 colGold  = vec3(1.00, 0.78, 0.18);
+
+            float heat = clamp(fireVal * 1.25 - uProgress * 0.45 + uIsInner * 0.22, 0.0, 1.0);
+            vec3 col = mix(colSmoke, colRed, smoothstep(0.12, 0.34, heat));
+            col = mix(col, colOrg, smoothstep(0.34, 0.62, heat));
+            col = mix(col, colGold, smoothstep(0.66, 0.90, heat));
+
+            gl_FragColor = vec4(col, mask * uOpacity);
+          }
+        `
+      });
+    }
+
+    function spawnFugaPillarExplosion(origin, ratio = 1.0, surfaceType = 'ground', oid = null) {
+      const power = 0.78 + THREE.MathUtils.clamp(ratio, 0, 1) * 0.67; // 0.78 .. 1.45
+      const grp = new THREE.Group();
+      grp.position.copy(origin);
+      scene.add(grp);
+
+      const mats = [];
+      const makeBasicMat = (hex, opacity = 0.92, doubleSide = false) => {
+        const m = new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity,
+          blending: THREE.NormalBlending,
+          side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+          depthWrite: false
+        });
+        mats.push(m);
+        return m;
+      };
+
+      // AŞAMA 1 (0.00 - 0.14sn): Kısa İçe Çekim (Vakum Gerilimi)
+      const implodeRingMat = makeBasicMat(0xb91c1c, 0.88, true);
+      const implodeRing = new THREE.Mesh(fugaRingGeo, implodeRingMat);
+      implodeRing.position.y = 0.8;
+      implodeRing.scale.setScalar(11.0 * power);
+      grp.add(implodeRing);
+
+      const implodeCoreMat = makeBasicMat(0xf97316, 0.9);
+      const implodeCore = new THREE.Mesh(fugaImplodeCoreGeo, implodeCoreMat);
+      implodeCore.position.y = 1.6;
+      implodeCore.scale.setScalar(5.5 * power);
+      grp.add(implodeCore);
+
+      // AŞAMA 2 (0.14 - 2.25sn): Dev GLSL Burgu Alev Sütunu + Kaynayan Taban Kubbesi + Çift Şok Halkası + 28 Alev Çizgisi
+      const pillarOuterMat = createFugaPillarMaterial(false);
+      const pillarInnerMat = createFugaPillarMaterial(true);
+      const baseDomeMat = createFugaPillarMaterial(false);
+      mats.push(pillarOuterMat, pillarInnerMat, baseDomeMat);
+
+      const pillarOuter = new THREE.Mesh(fugaPillarOuterGeo, pillarOuterMat);
+      const pillarInner = new THREE.Mesh(fugaPillarInnerGeo, pillarInnerMat);
+      const baseDome = new THREE.Mesh(fugaBaseDomeGeo, baseDomeMat);
+      pillarOuter.visible = false;
+      pillarInner.visible = false;
+      baseDome.visible = false;
+      grp.add(pillarOuter, pillarInner, baseDome);
+
+      // Çift katmanlı keskin yer şok halkaları (1. hızlı turuncu, 2. gecikmeli koyu kızıl)
+      const ring1Mat = makeBasicMat(0xf97316, 0.88, true);
+      const ring2Mat = makeBasicMat(0xdc2626, 0.82, true);
+      const shockRing1 = new THREE.Mesh(fugaRingGeo, ring1Mat);
+      const shockRing2 = new THREE.Mesh(fugaRingGeo, ring2Mat);
+      shockRing1.position.y = 0.7;
+      shockRing2.position.y = 1.1;
+      shockRing1.visible = false;
+      shockRing2.visible = false;
+      grp.add(shockRing1, shockRing2);
+
+      // 28 Keskin Anime Alev Çizgisi / Hız Şeridi (Yatay şok çizgileri + yukarı fışkıran ateş şeritleri)
+      const shardGoldMat = makeBasicMat(0xfbbf24, 0.94);
+      const shardOrangeMat = makeBasicMat(0xf97316, 0.92);
+      const shardRedMat = makeBasicMat(0xdc2626, 0.9);
+      const shards = [];
+      const shardCount = 28;
+      for (let i = 0; i < shardCount; i++) {
+        const isGroundLine = i < 14;
+        const ang = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.28;
+        const mat = i % 3 === 0 ? shardGoldMat : i % 3 === 1 ? shardOrangeMat : shardRedMat;
+        const mesh = new THREE.Mesh(fugaShardGeo, mat);
+        mesh.visible = false;
+        const hSpd = (isGroundLine ? 34.0 + Math.random() * 26.0 : 14.0 + Math.random() * 18.0) * power;
+        const vSpd = (isGroundLine ? 3.5 + Math.random() * 6.0 : 28.0 + Math.random() * 28.0) * power;
+        const sc = (0.7 + Math.random() * 0.9) * power;
+        grp.add(mesh);
+        shards.push({
+          mesh,
+          ang,
+          isGroundLine,
+          vel: new THREE.Vector3(Math.cos(ang) * hSpd, vSpd, Math.sin(ang) * hSpd),
+          baseScale: sc
+        });
+      }
+
+      fugaExplosions.push({
+        grp,
+        mats,
+        implodeRing,
+        implodeRingMat,
+        implodeCore,
+        implodeCoreMat,
+        pillarOuter,
+        pillarInner,
+        baseDome,
+        pillarOuterMat,
+        pillarInnerMat,
+        baseDomeMat,
+        shockRing1,
+        shockRing2,
+        ring1Mat,
+        ring2Mat,
+        shards,
+        shardMats: [shardGoldMat, shardOrangeMat, shardRedMat],
+        power,
+        maxHeight: 46.0 * power,
+        implodeDur: 0.14,
+        burstTriggered: false,
+        origin: origin.clone(),
+        surfaceType,
+        oid,
+        age: 0,
+        maxAge: 2.25
+      });
     }
 
     function hideBowChargeEffects() {
@@ -2148,8 +2371,8 @@ export const fireDragonDef = {
                 directTarget.entity.addBurnMeter(100);
               }
             }
-            spawnFireballExplosion(fa.pos, 1.1 + fa.ratio * 1.2, 'target', false, fa.oid);
-            playFireballExplosion(1.1 + fa.ratio * 0.8);
+            spawnFugaPillarExplosion(fa.pos, fa.ratio, 'target', fa.oid);
+            playFireballExplosion(1.35 + fa.ratio * 0.9);
             arrowHit = true;
             break;
           }
@@ -2157,8 +2380,8 @@ export const fireDragonDef = {
           const hit = mapManager.checkAttackSurfaceHit(fa.pos.x, fa.pos.y, fa.pos.z, 0.9);
           if (hit.hit) {
             const impPos = new THREE.Vector3(fa.pos.x, hit.y, fa.pos.z);
-            spawnFireballExplosion(impPos, 1.2 + fa.ratio * 1.4, hit.type, false, fa.oid);
-            playFireballExplosion(1.2 + fa.ratio * 0.9);
+            spawnFugaPillarExplosion(impPos, fa.ratio, hit.type, fa.oid);
+            playFireballExplosion(1.45 + fa.ratio * 0.95);
             if (queryEntitiesInRadius && dealEntityDamage) {
               const blastR = (fireCfg.fireArrowBlastRadius || 13.0) * (0.75 + fa.ratio * 0.45);
               const blastDmg = THREE.MathUtils.lerp(65, 165, fa.ratio);
@@ -2185,24 +2408,148 @@ export const fireDragonDef = {
         fa.meshObj.uniforms.uTime.value = elapsed;
         fa.meshObj.grp.position.copy(fa.pos);
         fa.meshObj.grp.lookAt(fa.pos.x + fa.vel.x, fa.pos.y + fa.vel.y, fa.pos.z + fa.vel.z);
-        // 3) Ok havada giderken arkasında belirgin sarı -> turuncu -> kırmızı alev-yanma izi bırakır!
-        if (fa.trailTimer > 0.01) {
-          fa.trailTimer = 0;
-          const sc = 0.65 + fa.ratio * 0.95;
+        // 3) Ok havada giderken arkasında bol, kesintisiz sarı -> turuncu -> kırmızı alev-yanma izi bırakır!
+        const sc = 0.85 + fa.ratio * 1.1;
+        const backDir = fa.vel.clone().normalize().multiplyScalar(-1);
+        for (let k = 0; k < 3; k++) {
+          const backOff = 0.9 + k * 1.45;
+          const jitter = 0.42 + fa.ratio * 0.35;
           spawnArrowFlameTrail(
-            fa.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6)),
-            new THREE.Vector3((Math.random() - 0.5) * 4.5, 2.2 + Math.random() * 3.5, (Math.random() - 0.5) * 4.5),
-            sc * 0.85,
-            sc * 2.5,
-            0.55 + fa.ratio * 0.25
+            new THREE.Vector3(
+              fa.pos.x + backDir.x * backOff + (Math.random() - 0.5) * jitter,
+              fa.pos.y + backDir.y * backOff + (Math.random() - 0.5) * jitter,
+              fa.pos.z + backDir.z * backOff + (Math.random() - 0.5) * jitter
+            ),
+            new THREE.Vector3(
+              backDir.x * (6.0 + Math.random() * 6.0) + (Math.random() - 0.5) * 5.0,
+              2.6 + Math.random() * 4.2,
+              backDir.z * (6.0 + Math.random() * 6.0) + (Math.random() - 0.5) * 5.0
+            ),
+            sc * (0.75 + Math.random() * 0.35),
+            sc * (2.3 + Math.random() * 0.9),
+            0.48 + fa.ratio * 0.28
           );
-          if (Math.random() < 0.45) {
-            spawnSurfaceParticles(fa.pos, 2, fa.ratio > 0.6 ? 0xfacc15 : 0xf97316, 0.75 + fa.ratio * 0.6, 8.0);
-          }
+        }
+        if (fa.trailTimer > 0.025) {
+          fa.trailTimer = 0;
+          spawnSurfaceParticles(fa.pos, 3, fa.ratio > 0.5 ? 0xfbbf24 : 0xf97316, 0.9 + fa.ratio * 0.7, 10.0);
         }
       }
 
-      // Alev Oku Yanma İzi & %50+ Aura Alevleri Güncellemesi (Sarı -> Turuncu -> Kırmızı geçişli!)
+      // 7) Alev Oku 1+5 Patlamaları (0.14sn İçe Çekim -> Dev GLSL Burgu Alev Sütunu + Çift Şok Halkası + 28 Alev Çizgisi)
+      for (let i = fugaExplosions.length - 1; i >= 0; i--) {
+        const fx = fugaExplosions[i];
+        fx.age += dt;
+
+        if (fx.age < fx.implodeDur) {
+          // AŞAMA 1: İçe doğru vakum çekimi (kısa gerilim anı!)
+          const ip = THREE.MathUtils.clamp(fx.age / fx.implodeDur, 0, 1);
+          const shrink = 1.0 - ip * 0.88;
+          fx.implodeRing.scale.setScalar(11.0 * fx.power * shrink);
+          fx.implodeRingMat.opacity = 0.85 * (0.4 + ip * 0.6);
+          fx.implodeCore.scale.setScalar(5.5 * fx.power * shrink);
+          fx.implodeCore.rotation.y += dt * 12.0;
+          continue;
+        }
+
+        // AŞAMA 2: Patlama anı tetiği (tek seferlik kor + buhar + şok başlangıcı)
+        if (!fx.burstTriggered) {
+          fx.burstTriggered = true;
+          fx.implodeRing.visible = false;
+          fx.implodeCore.visible = false;
+          fx.pillarOuter.visible = true;
+          fx.pillarInner.visible = true;
+          fx.baseDome.visible = true;
+          fx.shockRing1.visible = true;
+          fx.shockRing2.visible = true;
+          for (let s = 0; s < fx.shards.length; s++) {
+            const sh = fx.shards[s];
+            sh.mesh.visible = true;
+            sh.mesh.position.set(
+              Math.cos(sh.ang) * 1.5 * fx.power,
+              sh.isGroundLine ? 1.0 : (3.0 + Math.random() * 8.0) * fx.power,
+              Math.sin(sh.ang) * 1.5 * fx.power
+            );
+          }
+          spawnSurfaceParticles(fx.origin, 34, 0xf97316, 2.1 * fx.power, 20.0);
+          spawnSurfaceParticles(fx.origin, 20, 0xfbbf24, 1.6 * fx.power, 14.0);
+          if (fx.surfaceType === 'water') {
+            spawnWaterSteam(fx.origin, 2.6 * fx.power, 16, 0xe2e8f0, true);
+          }
+          if (emitWorldImpact) {
+            emitWorldImpact({ pos: fx.origin, element: 'fire', radius: 20.0 * fx.power, oid: fx.oid });
+          }
+        }
+
+        const burstAge = fx.age - fx.implodeDur;
+        const burstDur = fx.maxAge - fx.implodeDur;
+        const u = THREE.MathUtils.clamp(burstAge / burstDur, 0, 1);
+
+        // Hızla göğe fırlayan GLSL burgu alev sütunu
+        const riseT = 1.0 - Math.pow(1.0 - THREE.MathUtils.clamp(u / 0.22, 0, 1), 3.2);
+        const curH = Math.max(1.0, fx.maxHeight * riseT);
+        const pillarW = (5.4 + riseT * 3.2) * fx.power * (1.0 - THREE.MathUtils.smoothstep(u, 0.55, 1.0) * 0.45);
+        const pillarAlpha = u < 0.6 ? 0.96 : (1.0 - THREE.MathUtils.smoothstep(u, 0.6, 1.0)) * 0.96;
+
+        fx.pillarOuter.scale.set(pillarW, curH, pillarW);
+        fx.pillarOuter.rotation.y += dt * 1.6;
+        fx.pillarInner.scale.set(pillarW * 0.62, curH * 0.94, pillarW * 0.62);
+        fx.pillarInner.rotation.y -= dt * 2.8;
+
+        // Kaynayan taban alev kubbesi
+        const domeW = (7.5 + riseT * 7.5 + u * 4.0) * fx.power;
+        const domeH = (4.8 + riseT * 4.5) * fx.power * (1.0 - u * 0.3);
+        fx.baseDome.scale.set(domeW, domeH, domeW);
+        fx.baseDome.rotation.y -= dt * 1.1;
+
+        fx.pillarOuterMat.uniforms.uTime.value = elapsed;
+        fx.pillarOuterMat.uniforms.uProgress.value = u;
+        fx.pillarOuterMat.uniforms.uOpacity.value = pillarAlpha;
+
+        fx.pillarInnerMat.uniforms.uTime.value = elapsed * 1.35;
+        fx.pillarInnerMat.uniforms.uProgress.value = u;
+        fx.pillarInnerMat.uniforms.uOpacity.value = pillarAlpha * 0.92;
+
+        fx.baseDomeMat.uniforms.uTime.value = elapsed * 1.15;
+        fx.baseDomeMat.uniforms.uProgress.value = u;
+        fx.baseDomeMat.uniforms.uOpacity.value = pillarAlpha;
+
+        // Çift katmanlı keskin şok halkaları
+        const r1 = 1.5 + Math.pow(u, 0.58) * 32.0 * fx.power;
+        fx.shockRing1.scale.set(r1, r1, 1.2 + u * 2.0);
+        fx.ring1Mat.opacity = Math.max(0, (1.0 - u * 1.45) * 0.88);
+
+        const u2 = THREE.MathUtils.clamp((u - 0.08) / 0.92, 0, 1);
+        const r2 = 1.2 + Math.pow(u2, 0.62) * 24.0 * fx.power;
+        fx.shockRing2.scale.set(r2, r2, 1.4 + u2 * 2.4);
+        fx.ring2Mat.opacity = u < 0.08 ? 0 : Math.max(0, (1.0 - u2 * 1.35) * 0.82);
+
+        // 28 Keskin anime alev çizgisi
+        const shardFade = Math.max(0, 1.0 - THREE.MathUtils.smoothstep(u, 0.35, 0.95));
+        for (let s = 0; s < fx.shards.length; s++) {
+          const sh = fx.shards[s];
+          sh.vel.y -= (sh.isGroundLine ? 12.0 : 28.0) * dt;
+          sh.mesh.position.addScaledVector(sh.vel, dt);
+          sh.mesh.lookAt(
+            fx.grp.position.x + sh.mesh.position.x + sh.vel.x,
+            fx.grp.position.y + sh.mesh.position.y + sh.vel.y,
+            fx.grp.position.z + sh.mesh.position.z + sh.vel.z
+          );
+          const scShard = sh.baseScale * Math.max(0.01, shardFade);
+          sh.mesh.scale.set(scShard, scShard, scShard * (sh.isGroundLine ? 2.4 : 1.9));
+        }
+        for (let sm = 0; sm < fx.shardMats.length; sm++) {
+          fx.shardMats[sm].opacity = shardFade * 0.94;
+        }
+
+        if (u >= 1.0) {
+          scene.remove(fx.grp);
+          for (let m = 0; m < fx.mats.length; m++) fx.mats[m].dispose();
+          fugaExplosions.splice(i, 1);
+        }
+      }
+
+      // Alev Oku Yanma İzi & %50+ Aura Alevleri Güncellemesi (Sarı -> Turuncu -> Kırmızı geçişli, 0-GC!)
       let arrowTrailDirty = false;
       for (let i = 0; i < ARROW_TRAIL_POOL; i++) {
         const p = arrowTrailPool[i];
@@ -2226,9 +2573,9 @@ export const fireDragonDef = {
           arrowTrailInst.setMatrixAt(i, arrowTrailDummy.matrix);
           // Sarı (yeni) -> Turuncu (orta) -> Koyu Kırmızı (sönerken)
           if (prog < 0.38) {
-            arrowTrailCol.setHex(0xfacc15).lerp(new THREE.Color(0xf97316), prog / 0.38);
+            arrowTrailCol.setHex(0xfbbf24).lerp(arrowTrailColMid, prog / 0.38);
           } else {
-            arrowTrailCol.setHex(0xf97316).lerp(new THREE.Color(0x991b1b), (prog - 0.38) / 0.62);
+            arrowTrailCol.setHex(0xf97316).lerp(arrowTrailColEnd, (prog - 0.38) / 0.62);
           }
           arrowTrailInst.setColorAt(i, arrowTrailCol);
         }
