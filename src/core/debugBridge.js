@@ -19,6 +19,7 @@ export function attachAdminDebugBridge({
   scene,
   camera,
   dragonSys,
+  playerActor = null,
   combat,
   mapManager,
   mp,
@@ -122,8 +123,16 @@ export function attachAdminDebugBridge({
         bodyGlowColor: visualState.bodyGlowColor || null,
         bodyGlowIntensity: Math.round((visualState.bodyGlowIntensity || 0) * 100) / 100,
         smokeFormActive: Boolean(visualState.smokeFormActive),
-        remoteWeapon: visualState.remoteWeapon || null
+        remoteWeapon: visualState.remoteWeapon || null,
+        animLayers: dragonSys.getAnimLayerNames ? dragonSys.getAnimLayerNames() : []
       },
+      actor: playerActor
+        ? {
+            id: playerActor.id,
+            kind: playerActor.kind,
+            inputKind: playerActor.getInputSource() ? playerActor.getInputSource().kind : 'none'
+          }
+        : null,
       render: {
         fps: lastFps,
         dpr: renderer ? renderer.getPixelRatio() : 1,
@@ -227,6 +236,63 @@ export function attachAdminDebugBridge({
 
   window.__DRAGON_DEBUG__ = api;
 
+  // Yalnızca ?debug=1 URL parametresi varken hafif DOM Admin Köprüsü kur (normal oyunda 0 DOM)
+  const wantDomPanel = typeof document !== 'undefined' && (window.location.search || '').includes('debug=1');
+  let statePreEl = null;
+  let resultPreEl = null;
+  let domSyncAccum = 0;
+
+  function runSafeCommand(rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const results = [];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const cmd = item && typeof item.cmd === 'string' ? item.cmd : '';
+        const args = Array.isArray(item && item.args) ? item.args : [];
+        if (cmd && typeof api[cmd] === 'function') {
+          results.push({ cmd, ok: true, value: api[cmd](...args) });
+        } else {
+          results.push({ cmd, ok: false, error: 'unknown_command' });
+        }
+      }
+      return { ok: true, results, state: getState() };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  }
+
+  if (wantDomPanel && document.body) {
+    const panel = document.createElement('div');
+    panel.id = 'dragon-debug-panel';
+    panel.style.cssText =
+      'position:fixed;right:10px;bottom:10px;z-index:99999;width:320px;max-height:260px;' +
+      'background:rgba(7,12,24,0.88);color:#e2e8f0;border:1px solid rgba(56,189,248,0.45);' +
+      'border-radius:10px;padding:8px;font:11px/1.35 monospace;display:flex;flex-direction:column;gap:6px;';
+    panel.innerHTML =
+      '<div style="display:flex;gap:4px;align-items:center;">' +
+      '<input id="dragon-debug-cmd" type="text" placeholder=\'{"cmd":"setMap","args":["mountain"]}\' ' +
+      'style="flex:1;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:4px 6px;font:11px monospace;" />' +
+      '<button id="dragon-debug-run" type="button" ' +
+      'style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;font:11px monospace;">Run</button>' +
+      '</div>' +
+      '<pre id="dragon-debug-result" style="margin:0;max-height:64px;overflow:auto;color:#7dd3fc;white-space:pre-wrap;word-break:break-all;"></pre>' +
+      '<pre id="dragon-debug-state" style="margin:0;max-height:130px;overflow:auto;color:#cbd5e1;white-space:pre-wrap;word-break:break-all;"></pre>';
+    document.body.appendChild(panel);
+    const cmdInputEl = panel.querySelector('#dragon-debug-cmd');
+    const runBtnEl = panel.querySelector('#dragon-debug-run');
+    resultPreEl = panel.querySelector('#dragon-debug-result');
+    statePreEl = panel.querySelector('#dragon-debug-state');
+    statePreEl.textContent = JSON.stringify(getState());
+
+    runBtnEl.addEventListener('click', () => {
+      const out = runSafeCommand(cmdInputEl.value || '{}');
+      if (resultPreEl) resultPreEl.textContent = JSON.stringify(out);
+      if (statePreEl) statePreEl.textContent = JSON.stringify(getState());
+    });
+  }
+
   return {
     enabled: true,
     update(dt) {
@@ -237,6 +303,13 @@ export function attachAdminDebugBridge({
         lastFps = Math.round(fpsFrames / fpsAccum);
         fpsAccum = 0;
         fpsFrames = 0;
+      }
+      if (statePreEl) {
+        domSyncAccum += dt;
+        if (domSyncAccum >= 0.25) {
+          domSyncAccum = 0;
+          statePreEl.textContent = JSON.stringify(getState());
+        }
       }
     }
   };

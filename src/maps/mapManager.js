@@ -1,5 +1,5 @@
 import { createBosphorusMap } from './bosphorus.js';
-import { createMountainMap, MOUNTAIN_CONFIG } from './mountain.js';
+import { createMountainMap, MOUNTAIN_CONFIG } from './mountain/index.js';
 import { emitEvent, WORLD_EVENTS } from '../core/events.js';
 import { patchSceneAerialPerspective } from '../core/postAndAtmosphere.js';
 

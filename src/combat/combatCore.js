@@ -3,7 +3,7 @@ import { initAudio, silenceAllAudio } from '../core/audio.js';
 import { emitEvent, emitWorldImpact, WORLD_EVENTS } from '../core/events.js';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { createCombatEntity, STATUS_REGISTRY, registerStatusEffect } from '../core/combatStatus.js';
-import { createDragonScaleTextures } from '../dragons/dragonBase.js';
+import { createDragonScaleTextures } from '../actors/dragonRig.js';
 import { createCombatFxPools } from './fxPools.js';
 import { createCombatHud } from './combatHud.js';
 import { createTargetingSystem } from './targeting.js';

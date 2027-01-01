@@ -3,7 +3,10 @@ import { createEnvironmentSystem, envState } from './core/environment.js';
 import { audio, initAudio, silenceAllAudio } from './core/audio.js';
 import { createDecalSystem } from './core/decals.js';
 import { createMapManager } from './maps/mapManager.js';
-import { createDragonSystem, AIM_LIMITS } from './dragons/dragonBase.js';
+import { createDragonSystem } from './actors/dragonSystem.js';
+import { AIM_LIMITS } from './actors/dragonAim.js';
+import { createHumanInputSource, createEmptyInputSource } from './actors/inputSources.js';
+import { wrapLocalPlayerAsActor } from './actors/dragonActor.js';
 import { createDragonRegistry } from './dragons/registry.js';
 import { createCombatCore } from './combat/combatCore.js';
 import {
@@ -663,6 +666,15 @@ if (urlInviteCode) {
 
 // --- 6. KLAVYE VE MENÜ BUTON KONTROLLERİ ---
 const keys = {};
+const humanInputSource = createHumanInputSource(keys);
+const emptyInputSource = createEmptyInputSource();
+dragonSys.setInputSource(humanInputSource);
+const playerActor = wrapLocalPlayerAsActor({
+  id: 'player',
+  dragonSys,
+  combat,
+  inputSource: humanInputSource
+});
 let isKeyFDown = false;
 let isLeftFireDown = false;
 
@@ -1309,9 +1321,12 @@ function animate() {
   const dt = rawDt;
   elapsed += dt;
   const activeKeys = isPaused || combat.isLocalRespawning() ? EMPTY_KEYS : keys;
+  const activeFlightInput = isPaused || combat.isLocalRespawning()
+    ? emptyInputSource.sample()
+    : playerActor.getInputSource().sample(dt, elapsed);
 
   if (!combat.isLocalRespawning()) {
-    dragonSys.updateDragon(dt, elapsed, activeKeys);
+    dragonSys.updateDragon(dt, elapsed, activeFlightInput);
   }
   updateCamera(dt, elapsed);
   combat.updateCombat(dt, elapsed, activeKeys, camera);
@@ -1401,6 +1416,7 @@ const debugBridge = attachAdminDebugBridge({
   scene,
   camera,
   dragonSys,
+  playerActor,
   combat,
   mapManager,
   mp,

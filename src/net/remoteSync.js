@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { onEvent, WORLD_EVENTS } from '../core/events.js';
-import { createRemoteDragonAvatar } from '../dragons/dragonBase.js';
+import { createRemoteDragonAvatar } from '../actors/remoteAvatar.js';
 import { createRemoteVfxSystem } from './remoteVfx.js';
 import { MAX_TARGET_EXT_SPEED } from '../combat/targeting.js';
 

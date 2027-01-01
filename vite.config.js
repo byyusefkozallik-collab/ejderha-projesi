@@ -19,7 +19,7 @@ export default defineConfig({
           if (id.includes('node_modules/three')) {
             return 'three-core';
           }
-          if (id.includes('/src/maps/mountain.js') || id.includes('\\src\\maps\\mountain.js')) {
+          if (id.includes('/src/maps/mountain') || id.includes('\\src\\maps\\mountain')) {
             return 'map-mountain';
           }
           if (id.includes('/src/maps/bosphorus.js') || id.includes('\\src\\maps\\bosphorus.js')) {

@@ -9,11 +9,10 @@ function readSrc(relPath) {
 }
 
 describe('Proaktif Statik Sağlık & Performans Korumaları (Regresyon Kalkanı)', () => {
-  it('dragonBase.js applyTheme içinde PBR shader yeniden derleten needsUpdate = true olmamalı', () => {
-    const code = readSrc('dragons/dragonBase.js');
-    // scaleMat / dragonScaleMat bloğunda m.needsUpdate = true yasak (15-20 sn ejderha değiştirme donması!)
-    const applyThemeMatches = code.match(/\[(?:dragonScaleMat|scaleMat),\s*(?:dragonCoreMat|coreMat)\]\.forEach\([\s\S]*?\}\);/g) || [];
-    expect(applyThemeMatches.length).toBeGreaterThanOrEqual(2);
+  it('dragonRig.js applyRigTheme içinde PBR shader yeniden derleten needsUpdate = true olmamalı', () => {
+    const code = readSrc('actors/dragonRig.js');
+    const applyThemeMatches = code.match(/\[mats\.scaleMat,\s*mats\.coreMat\]\.forEach\([\s\S]*?\}\);/g) || [];
+    expect(applyThemeMatches.length).toBeGreaterThanOrEqual(1);
     for (const block of applyThemeMatches) {
       expect(block).not.toContain('needsUpdate = true');
     }
@@ -56,9 +55,32 @@ describe('Proaktif Statik Sağlık & Performans Korumaları (Regresyon Kalkanı)
     expect(fireCode).toContain('THREE.NormalBlending');
   });
 
-  it('dragonBase.js konum ve externalVelocity için NaN siyah ekran koruması barındırmalı', () => {
-    const code = readSrc('dragons/dragonBase.js');
+  it('dragonFlight.js konum ve externalVelocity için NaN siyah ekran koruması barındırmalı', () => {
+    const code = readSrc('actors/dragonFlight.js');
     expect(code).toContain('!Number.isFinite(flight.externalVelocity.x)');
     expect(code).toContain('!Number.isFinite(dragonRoot.position.x)');
+  });
+
+  it('remoteAvatar.js dinamik PointLight oluşturmamalı ve Alev Oku NormalBlending kuralını korumalı', () => {
+    const code = readSrc('actors/remoteAvatar.js');
+    expect(code).not.toContain('new THREE.PointLight');
+    expect(code).toContain('THREE.NormalBlending');
+  });
+
+  it('actors/dragonSystem.js ince orkestratör sınırında kalmalı (< 200 satır)', () => {
+    const lines = readSrc('actors/dragonSystem.js').split('\n').length;
+    expect(lines).toBeLessThan(200);
+  });
+
+  it('dragonFlight.js ve dragonAnim.js ham DOM klavye tuşlarına (KeyW/ShiftLeft) bağımlı olmamalı', () => {
+    const flightCode = readSrc('actors/dragonFlight.js');
+    const animCode = readSrc('actors/dragonAnim.js');
+    expect(flightCode).not.toMatch(/keys\.(?:KeyW|KeyA|KeyS|KeyD|ShiftLeft|ControlLeft)/);
+    expect(animCode).not.toMatch(/keys\.(?:KeyW|KeyA|KeyS|KeyD|ShiftLeft|ControlLeft)/);
+  });
+
+  it('maps/mountain/index.js ince orkestratör sınırında kalmalı (< 180 satır)', () => {
+    const lines = readSrc('maps/mountain/index.js').split('\n').length;
+    expect(lines).toBeLessThan(180);
   });
 });
