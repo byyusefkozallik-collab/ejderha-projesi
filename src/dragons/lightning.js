@@ -130,11 +130,81 @@ export const lightningDragonDef = {
     const lightningSpears = [];
     const giantSpears = [];
     const lightningStrikes = [];
+    // Sabit Yıldırım Işık & Paylaşımlı Geometri Havuzu (sıfır çalışma zamanı PointLight / sıfır GPU sızıntısı!)
+    const sharedStrikeRingGeo = new THREE.RingGeometry(1.4, 3.1, 26);
+    const sharedSpearShaftGeo = new THREE.CylinderGeometry(0.18, 0.08, 9.4, 8);
+    const sharedSpearTipGeo = new THREE.ConeGeometry(0.46, 2.7, 6);
+    const sharedSpearTailGeo = new THREE.ConeGeometry(0.26, 2.1, 6);
+    const sharedSpearSheathGeo = new THREE.CylinderGeometry(0.42, 0.16, 11.4, 8);
+    const sharedSpearCoreMat = new THREE.MeshBasicMaterial({ color: 0xeefcff });
+    const STRIKE_LIGHT_POOL = 2;
+    const strikeLightPool = [];
+    for (let i = 0; i < STRIKE_LIGHT_POOL; i++) {
+      const l = new THREE.PointLight(0xc084fc, 0, 120, 1.4);
+      scene.add(l);
+      strikeLightPool.push({ light: l, life: 0 });
+    }
+    let strikeLightWriteIdx = 0;
+    function triggerPooledStrikeLight(origin) {
+      const slot = strikeLightPool[strikeLightWriteIdx];
+      strikeLightWriteIdx = (strikeLightWriteIdx + 1) % STRIKE_LIGHT_POOL;
+      slot.light.position.set(origin.x, origin.y + 8, origin.z);
+      slot.light.intensity = 68;
+      slot.life = 1.0;
+    }
     const spearDischarges = []; // Yetenek 4: Gökten değil, mızrağın kendi enerjisini etrafa saçtığı patlamalar!
     const midAirBolts = [];     // Uçuş sırasında mızraktan etrafa savrulan dengesiz elektrik dalları!
     const volleyHitTrackers = new Map(); // Yalnızca aynı 3x (300%) atışından gelen 3 isabeti takip eder!
 
-    // --- 120m Mor Yıldırım Işını Grubu ---
+    // --- PAYLAŞIMLI YILDIRIM ZAMAN UNIFORMU & PLAZMA SHADER'LARI ---
+    const lightningSharedTime = { value: 0.0 };
+
+    function createElectricStreamMaterial(colorA, colorB, opacity, speed, twist) {
+      const uniforms = {
+        uTime: lightningSharedTime,
+        uColorA: { value: new THREE.Color(colorA) },
+        uColorB: { value: new THREE.Color(colorB) },
+        uOpacity: { value: opacity },
+        uSpeed: { value: speed },
+        uTwist: { value: twist }
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform vec3 uColorA;
+          uniform vec3 uColorB;
+          uniform float uOpacity;
+          uniform float uSpeed;
+          uniform float uTwist;
+          varying vec2 vUv;
+          void main() {
+            float endFade = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
+            float arcA = 0.5 + 0.5 * sin(vUv.x * 18.85 + vUv.y * uTwist - uTime * uSpeed);
+            float arcB = 0.5 + 0.5 * cos(vUv.x * 31.4 - vUv.y * (uTwist * 1.4) + uTime * (uSpeed * 1.3));
+            float crackle = pow(arcA * 0.58 + arcB * 0.42, 1.4);
+            vec3 col = mix(uColorA, uColorB, smoothstep(0.32, 0.88, crackle));
+            gl_FragColor = vec4(col, endFade * (0.34 + 0.66 * crackle) * uOpacity);
+          }
+        `
+      });
+      // Mevcut .color.setHex(...) çağrılarıyla tam uyum için doğrudan uColorA referansı
+      mat.color = uniforms.uColorA.value;
+      return { mat, uniforms };
+    }
+
+    // --- 120m Mor Yıldırım Işını Grubu (Yüksek Voltaj Sarmal Plazma Shader'lı) ---
     const lightningBeamGroup = new THREE.Group();
     lightningBeamGroup.visible = false;
     scene.add(lightningBeamGroup);
@@ -146,39 +216,23 @@ export const lightningDragonDef = {
       new THREE.MeshBasicMaterial({
         color: 0xf8edff,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       })
     );
     lightningBeamGroup.add(beamCoreMesh);
 
-    const beamGlowGeo = new THREE.CylinderGeometry(0.68, 1.25, 1, 10);
+    const beamGlowGeo = new THREE.CylinderGeometry(0.72, 1.32, 1, 12, 1, true);
     beamGlowGeo.translate(0, 0.5, 0);
-    const beamGlowMesh = new THREE.Mesh(
-      beamGlowGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xa855f7,
-        transparent: true,
-        opacity: 0.56,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      })
-    );
+    const beamGlowMat = createElectricStreamMaterial(0xa855f7, 0x38f2ff, 0.66, 26.0, 22.0).mat;
+    const beamGlowMesh = new THREE.Mesh(beamGlowGeo, beamGlowMat);
     lightningBeamGroup.add(beamGlowMesh);
 
-    const beamOuterGeo = new THREE.CylinderGeometry(1.15, 2.25, 1, 8);
+    const beamOuterGeo = new THREE.CylinderGeometry(1.22, 2.35, 1, 10, 1, true);
     beamOuterGeo.translate(0, 0.5, 0);
-    const beamOuterMesh = new THREE.Mesh(
-      beamOuterGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x6366f1,
-        transparent: true,
-        opacity: 0.24,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      })
-    );
+    const beamOuterMat = createElectricStreamMaterial(0x6366f1, 0xe879f9, 0.36, -18.0, -16.0).mat;
+    const beamOuterMesh = new THREE.Mesh(beamOuterGeo, beamOuterMat);
     lightningBeamGroup.add(beamOuterMesh);
 
     const BEAM_ARC_SEGMENTS = 30;
@@ -262,17 +316,12 @@ export const lightningDragonDef = {
       bodyArcs.push({ line, geo, pts });
     }
 
-    // Çıkış anı ses duvarı / elektrik şok konisi & halkası (önceden hazır, 0 GC)
+    // Çıkış anı ses duvarı / elektrik şok konisi & halkası (Mach Plazma Shader'lı, önceden hazır, 0 GC)
     const dashBurstGroup = new THREE.Group();
     dashBurstGroup.visible = false;
-    const dashSonicMat = new THREE.MeshBasicMaterial({
-      color: 0x38f2ff,
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
+    const dashSonicObj = createElectricStreamMaterial(0x38f2ff, 0xe879f9, 0.0, 28.0, 18.0);
+    const dashSonicMat = dashSonicObj.mat;
+    const dashSonicUniforms = dashSonicObj.uniforms;
     const dashSonicConeGeo = new THREE.ConeGeometry(4.2, 11.5, 22, 1, true);
     dashSonicConeGeo.rotateX(Math.PI / 2);
     const dashSonicCone = new THREE.Mesh(dashSonicConeGeo, dashSonicMat);
@@ -438,25 +487,13 @@ export const lightningDragonDef = {
       tail.position.z = -8.2;
       grp.add(tail);
 
-      const sheathMat = new THREE.MeshBasicMaterial({
-        color: 0x38f2ff,
-        transparent: true,
-        opacity: 0.62,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const sheath = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.34, 17.5, 10), sheathMat);
+      const sheathMat = createElectricStreamMaterial(0x38f2ff, 0xffffff, 0.72, 24.0, 16.0).mat;
+      const sheath = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.34, 17.5, 12, 1, true), sheathMat);
       sheath.rotation.x = Math.PI / 2;
       grp.add(sheath);
 
-      const auraMat = new THREE.MeshBasicMaterial({
-        color: 0xc084fc,
-        transparent: true,
-        opacity: 0.36,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const aura = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 0.62, 18.8, 8), auraMat);
+      const auraMat = createElectricStreamMaterial(0xc084fc, 0x38f2ff, 0.46, -19.0, -14.0).mat;
+      const aura = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 0.62, 18.8, 10, 1, true), auraMat);
       aura.rotation.x = Math.PI / 2;
       grp.add(aura);
 
@@ -872,7 +909,8 @@ export const lightningDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const colMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.35, strikeHeight, 8), colMat);
+      const colGeo = new THREE.CylinderGeometry(0.55, 1.35, strikeHeight, 8);
+      const colMesh = new THREE.Mesh(colGeo, colMat);
       colMesh.position.set(origin.x, origin.y + strikeHeight * 0.5, origin.z);
       strikeGroup.add(colMesh);
 
@@ -883,11 +921,13 @@ export const lightningDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const haloMesh = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 3.2, strikeHeight, 8), haloMat);
+      const haloGeo = new THREE.CylinderGeometry(1.6, 3.2, strikeHeight, 8);
+      const haloMesh = new THREE.Mesh(haloGeo, haloMat);
       haloMesh.position.set(origin.x, origin.y + strikeHeight * 0.5, origin.z);
       strikeGroup.add(haloMesh);
 
       const boltMats = [];
+      const disposableGeos = [colGeo, haloGeo];
       for (let b = 0; b < 3; b++) {
         const segs = 18;
         const pts = [];
@@ -909,8 +949,10 @@ export const lightningDragonDef = {
           blending: THREE.AdditiveBlending,
           depthWrite: false
         });
+        const bGeo = new THREE.BufferGeometry().setFromPoints(pts);
         boltMats.push(bMat);
-        strikeGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), bMat));
+        disposableGeos.push(bGeo);
+        strikeGroup.add(new THREE.Line(bGeo, bMat));
       }
 
       const ringMat = new THREE.MeshBasicMaterial({
@@ -921,14 +963,12 @@ export const lightningDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(1.4, 3.1, 26), ringMat);
+      const ringMesh = new THREE.Mesh(sharedStrikeRingGeo, ringMat);
       ringMesh.rotation.x = -Math.PI / 2;
       ringMesh.position.set(origin.x, origin.y + 0.5, origin.z);
       strikeGroup.add(ringMesh);
 
-      const strikeLight = new THREE.PointLight(0xc084fc, 68, 120, 1.4);
-      strikeLight.position.set(origin.x, origin.y + 8, origin.z);
-      strikeGroup.add(strikeLight);
+      triggerPooledStrikeLight(origin);
 
       scene.add(strikeGroup);
       lightningStrikes.push({
@@ -938,7 +978,7 @@ export const lightningDragonDef = {
         boltMats,
         ringMesh,
         ringMat,
-        light: strikeLight,
+        disposableGeos,
         life: 1.0
       });
 
@@ -969,17 +1009,16 @@ export const lightningDragonDef = {
       const spearGroup = new THREE.Group();
       spearGroup.position.copy(spawnPos).addScaledVector(aimDir, 4.5);
 
-      const coreMat = new THREE.MeshBasicMaterial({ color: 0xeefcff });
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.08, 9.4, 8), coreMat);
+      const shaft = new THREE.Mesh(sharedSpearShaftGeo, sharedSpearCoreMat);
       shaft.rotation.x = Math.PI / 2;
       spearGroup.add(shaft);
 
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.46, 2.7, 6), coreMat);
+      const tip = new THREE.Mesh(sharedSpearTipGeo, sharedSpearCoreMat);
       tip.rotation.x = Math.PI / 2;
       tip.position.z = 5.6;
       spearGroup.add(tip);
 
-      const tailCone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 2.1, 6), coreMat);
+      const tailCone = new THREE.Mesh(sharedSpearTailGeo, sharedSpearCoreMat);
       tailCone.rotation.x = -Math.PI / 2;
       tailCone.position.z = -5.4;
       spearGroup.add(tailCone);
@@ -991,11 +1030,13 @@ export const lightningDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const sheath = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.16, 11.4, 8), sheathMat);
+      const sheath = new THREE.Mesh(sharedSpearSheathGeo, sheathMat);
       sheath.rotation.x = Math.PI / 2;
       spearGroup.add(sheath);
 
       const rings = [];
+      const disposableGeos = [];
+      const disposableMats = [sheathMat];
       [-2.4, 0.8, 3.4].forEach((zOff, rIdx) => {
         const segs = 14;
         const pts = [];
@@ -1005,23 +1046,21 @@ export const lightningDragonDef = {
           const r = baseR + (i % 2 === 0 ? 0.36 : -0.24);
           pts.push(new THREE.Vector3(Math.cos(ang) * r, Math.sin(ang) * r, i % 2 === 0 ? 0.22 : -0.22));
         }
-        const ringLine = new THREE.LineLoop(
-          new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({
-            color: rIdx % 2 === 0 ? 0x38f2ff : 0xd8b4fe,
-            transparent: true,
-            opacity: 0.95,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-          })
-        );
+        const rGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const rMat = new THREE.LineBasicMaterial({
+          color: rIdx % 2 === 0 ? 0x38f2ff : 0xd8b4fe,
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        disposableGeos.push(rGeo);
+        disposableMats.push(rMat);
+        const ringLine = new THREE.LineLoop(rGeo, rMat);
         ringLine.position.z = zOff;
         spearGroup.add(ringLine);
         rings.push(ringLine);
       });
-
-      const spearLight = new THREE.PointLight(0xa855f7, 26, 58, 1.5);
-      spearGroup.add(spearLight);
 
       spearGroup.lookAt(spearGroup.position.clone().add(aimDir));
       scene.add(spearGroup);
@@ -1029,6 +1068,8 @@ export const lightningDragonDef = {
       lightningSpears.push({
         group: spearGroup,
         rings,
+        disposableGeos,
+        disposableMats,
         pos: spearGroup.position.clone(),
         vel,
         volleyId,
@@ -1199,6 +1240,7 @@ export const lightningDragonDef = {
     const tmpBeamUp = new THREE.Vector3(0, 1, 0);
 
     function update(dt, elapsed, keys, activeAbility) {
+      lightningSharedTime.value = elapsed;
       getMouthWorldPosition(tmpMouthPos);
       getDragonAimDirection(tmpAimDir);
 
@@ -1511,7 +1553,7 @@ export const lightningDragonDef = {
         const ease = 1.0 - Math.pow(1.0 - p, 3);
         dashBurstGroup.visible = true;
         dashBurstGroup.scale.set(1.0 + ease * 3.8, 1.0 + ease * 3.8, 1.0 + ease * 2.2);
-        dashSonicMat.opacity = (1.0 - p) * 0.72;
+        dashSonicUniforms.uOpacity.value = (1.0 - p) * 0.85;
         dashShockRingMat.opacity = (1.0 - p) * 0.92;
       } else {
         dashBurstGroup.visible = false;
@@ -1819,6 +1861,8 @@ export const lightningDragonDef = {
 
         if (hitTriggered || sp.age > 5.5) {
           scene.remove(sp.group);
+          if (sp.disposableGeos) sp.disposableGeos.forEach((g) => g.dispose());
+          if (sp.disposableMats) sp.disposableMats.forEach((m) => m.dispose());
           lightningSpears.splice(i, 1);
           continue;
         }
@@ -2030,12 +2074,24 @@ export const lightningDragonDef = {
       }
       if (beamSparkDirty) beamSparkInst.instanceMatrix.needsUpdate = true;
 
-      // 5) Gökyüzünden Düşen Şimşekler
+      // 5) Havuzlu Yıldırım Işıkları + Gökyüzünden Düşen Şimşekler (temiz dispose!)
+      for (let i = 0; i < STRIKE_LIGHT_POOL; i++) {
+        const slot = strikeLightPool[i];
+        if (slot.life > 0) {
+          slot.life = Math.max(0, slot.life - dt * 2.2);
+          slot.light.intensity = slot.life * 68;
+        }
+      }
       for (let i = lightningStrikes.length - 1; i >= 0; i--) {
         const ls = lightningStrikes[i];
         ls.life -= dt * 2.2;
         if (ls.life <= 0) {
           scene.remove(ls.group);
+          ls.colMat.dispose();
+          ls.haloMat.dispose();
+          ls.ringMat.dispose();
+          for (let b = 0; b < ls.boltMats.length; b++) ls.boltMats[b].dispose();
+          if (ls.disposableGeos) ls.disposableGeos.forEach((g) => g.dispose());
           lightningStrikes.splice(i, 1);
         } else {
           const f = ls.life;
@@ -2045,7 +2101,6 @@ export const lightningDragonDef = {
           const rGrow = 1.0 + (1.0 - f) * 4.2;
           ls.ringMesh.scale.set(rGrow, rGrow, 1);
           ls.ringMat.opacity = f * 0.9;
-          ls.light.intensity = f * 68;
         }
       }
 

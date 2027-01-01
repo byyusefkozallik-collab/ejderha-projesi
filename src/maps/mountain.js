@@ -127,6 +127,104 @@ const FALLEN_CHUNK = {
   height: 68.0
 };
 
+// Gökyüzü Sığınağı: Ortası (sol-merkez) göllü dev Avatar uçan adası + üstünde ince şelale akıtan 2 küçük besleyici ada
+const GRAND_LAKE_ISLAND = (() => {
+  const ang = 1.08; // Güney-Doğu: bulutların üstüne çıkınca hemen görünen görkemli konum
+  const topY = 640.0;
+  const dist = 615.0;
+  const cx = Math.cos(ang) * dist;
+  const cz = Math.sin(ang) * dist;
+  const rotY = -0.35;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+
+  function localToWorld(lx, ly, lz) {
+    return {
+      x: cx + lx * cosR + lz * sinR,
+      y: topY + ly,
+      z: cz - lx * sinR + lz * cosR
+    };
+  }
+
+  // Üstünde göle ince/zarif şelale akıtan 2 küçük besleyici uçan ada
+  const f1Local = { lx: -46.0, ly: 52.0, lz: -18.0, spoutLx: -33.0, spoutLz: -8.0, radius: 18.5, depth: 30.0 };
+  const f2Local = { lx: -6.0,  ly: 74.0, lz: -34.0, spoutLx: -11.0, spoutLz: -17.0, radius: 14.5, depth: 24.0 };
+  const feeders = [f1Local, f2Local].map((f, idx) => {
+    const pos = localToWorld(f.lx, f.ly, f.lz);
+    const spout = localToWorld(f.spoutLx, f.ly - 1.2, f.spoutLz);
+    return {
+      idx,
+      x: pos.x,
+      topY: pos.y,
+      z: pos.z,
+      radius: f.radius,
+      depth: f.depth,
+      spoutX: spout.x,
+      spoutY: spout.y,
+      spoutZ: spout.z,
+      rotY: rotY + idx * 1.4
+    };
+  });
+
+  return {
+    cx,
+    cz,
+    topY,
+    waterY: topY - 0.55,
+    rx: 86.0,
+    rz: 62.0,
+    depth: 98.0,
+    rotY,
+    cosR,
+    sinR,
+    lakeCx: -18.0,
+    lakeCz: 2.0,
+    lakeRx: 42.0,
+    lakeRz: 28.0,
+    feeders,
+    localToWorld
+  };
+})();
+
+function worldToGrandIslandLocal(x, z) {
+  const dx = x - GRAND_LAKE_ISLAND.cx;
+  const dz = z - GRAND_LAKE_ISLAND.cz;
+  // Three.js rotation.y = rotY tersi (-rotY)
+  return {
+    lx: dx * GRAND_LAKE_ISLAND.cosR - dz * GRAND_LAKE_ISLAND.sinR,
+    lz: dx * GRAND_LAKE_ISLAND.sinR + dz * GRAND_LAKE_ISLAND.cosR
+  };
+}
+
+// Grand Lake Island organik dış sınır oranı (<= 1.0 ise ada içinde)
+function evalGrandIslandOuterNorm(lx, lz) {
+  const ang = Math.atan2(lz, lx);
+  const contour = 1.0 + Math.sin(ang * 2.0 + 0.45) * 0.065 + Math.cos(ang * 3.0 - 0.85) * 0.045;
+  const nx = lx / (GRAND_LAKE_ISLAND.rx * contour);
+  const nz = lz / (GRAND_LAKE_ISLAND.rz * contour);
+  return Math.hypot(nx, nz);
+}
+
+// Grand Lake Island göl çukuru derinliği (kıyıda ayak bileği, ortada ejderha gövdesi derinliğinde — tamamen yürünebilir!)
+function evalGrandIslandLakeDepth(lx, lz) {
+  const dlx = lx - GRAND_LAKE_ISLAND.lakeCx;
+  const dlz = lz - GRAND_LAKE_ISLAND.lakeCz;
+  const ang = Math.atan2(dlz, dlx);
+  const shoreWave = 1.0 + Math.sin(ang * 2.0 - 0.5) * 0.075 + Math.cos(ang * 3.0 + 1.1) * 0.055;
+  const n = Math.hypot(dlx / (GRAND_LAKE_ISLAND.lakeRx * shoreWave), dlz / (GRAND_LAKE_ISLAND.lakeRz * shoreWave));
+  if (n >= 1.0) return 0.0;
+  return 2.65 * Math.pow(1.0 - n * n, 0.75);
+}
+
+// Grand Lake Island üst yüzey / yürünebilir göl tabanı yüksekliği (görsel mesh ve çarpışma birebir aynı fonksiyonu kullanır)
+function evalGrandIslandSurfaceY(lx, lz) {
+  const lakeD = evalGrandIslandLakeDepth(lx, lz);
+  if (lakeD > 0.001) {
+    return GRAND_LAKE_ISLAND.topY - 0.25 - lakeD;
+  }
+  return GRAND_LAKE_ISLAND.topY;
+}
+
 // Merkez ada: 3 basamaklı doğal sığ su platosu (1. geniş, 2. küçük + yan lob, 3. küçük-orta)
 const CAVE_PLATEAU_TIERS = [
   { cx: 0.0, cz: -4.0, floorY: 500.0, waterY: 500.45, rimH: 1.05, baseR: 46.0, seedA: 1.2, seedB: 2.1 },
@@ -378,11 +476,64 @@ function createLavaCrustTextures() {
   const emissive = new THREE.CanvasTexture(emiCanvas);
   diffuse.colorSpace = THREE.SRGBColorSpace;
   emissive.colorSpace = THREE.SRGBColorSpace;
-  [diffuse, emissive].forEach((t) => {
+
+  // Lavın soğumuş bazalt kabuğu yüksek/mat, erimiş parlak magma çatlakları çukur/parlak olacak şekilde Normal + Roughness haritası
+  const emiPixels = eCtx.getImageData(0, 0, size, size).data;
+  const hMap = new Float32Array(size * size);
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const o = i * 4;
+    // Emissive parlaklığı yüksek -> sıcak çukur magma (h düşük, roughness düşük); koyu -> sert bazalt kabuğu (h yüksek, roughness yüksek)
+    const heat = (emiPixels[o] * 0.55 + emiPixels[o + 1] * 0.45) / 255.0;
+    const crust = 1.0 - heat;
+    hMap[i] = crust * 0.85 + Math.sin(i * 0.07) * 0.02;
+    const rb = Math.min(255, Math.max(38, Math.round((0.18 + crust * 0.76) * 255)));
+    roughData[o] = rb;
+    roughData[o + 1] = rb;
+    roughData[o + 2] = rb;
+    roughData[o + 3] = 255;
+  }
+  const hIdx = (x, y) => (((y + size) % size) * size + ((x + size) % size));
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const hL = hMap[hIdx(x - 1, y)];
+      const hR = hMap[hIdx(x + 1, y)];
+      const hD = hMap[hIdx(x, y - 1)];
+      const hU = hMap[hIdx(x, y + 1)];
+      let nx = (hL - hR) * 3.4;
+      let ny = (hD - hU) * 3.4;
+      let nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= inv;
+      ny *= inv;
+      nz *= inv;
+      const o = (y * size + x) * 4;
+      normData[o] = Math.round((nx * 0.5 + 0.5) * 255);
+      normData[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      normData[o + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      normData[o + 3] = 255;
+    }
+  }
+  const normal = new THREE.DataTexture(normData, size, size, THREE.RGBAFormat);
+  normal.colorSpace = THREE.NoColorSpace;
+  normal.generateMipmaps = true;
+  normal.minFilter = THREE.LinearMipmapLinearFilter;
+  normal.magFilter = THREE.LinearFilter;
+  normal.needsUpdate = true;
+
+  const roughness = new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat);
+  roughness.colorSpace = THREE.NoColorSpace;
+  roughness.generateMipmaps = true;
+  roughness.minFilter = THREE.LinearMipmapLinearFilter;
+  roughness.magFilter = THREE.LinearFilter;
+  roughness.needsUpdate = true;
+
+  [diffuse, emissive, normal, roughness].forEach((t) => {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(20, 20);
   });
-  return { diffuse, emissive };
+  return { diffuse, emissive, normal, roughness };
 }
 
 // Görüş kesen sis kuşağı için yumuşak, parça bulutlu yatay halka dokusu
@@ -916,35 +1067,152 @@ function createSummitMonolithGeometry(spec, seed) {
   return geo;
 }
 
-// 5) Uçan Adalar & Satürn Halkası Yoğunluğunda Üst Kuşak Kaya Kuşağı (500m – 955m)
-function buildFloatingIslandSpecs() {
+// 5) Uçan Adalar (2. Sınır: Geniş Enine Yayılan Avatar Ada Takımları) & Satürn Halkası (500m – 955m)
+function buildFloatingIslandSpecs(giantLavaTowers = []) {
   const rand = mulberry32(42071);
 
-  // A) Konulabilir Uçan Adalar: 10 -> 24 adet (510m – 925m arası, Üst Mağara Batı girişini kapatmadan dağıtılır)
+  function hitsGiantTower(x, y, z, pad) {
+    for (let i = 0; i < giantLavaTowers.length; i++) {
+      const tw = giantLavaTowers[i];
+      const topY = tw.baseY + tw.height;
+      if (y > topY + 65.0) continue;
+      const sampleY = THREE.MathUtils.clamp(y, tw.baseY, topY);
+      const sl = evalGiantTowerSlice(tw, sampleY);
+      const dx = x - sl.cx;
+      const dz = z - sl.cz;
+      const lim = sl.radius * 1.55 + pad;
+      if (dx * dx + dz * dz < lim * lim) return true;
+    }
+    return false;
+  }
+
+  // A) Konulabilir Uçan Adalar: Geniş enine yayılan Avatar ada takımları (~52 yeşil + 6 üst Satürn = 58 ada)
   const landable = [];
-  let lAttempts = 0;
-  while (landable.length < 24 && lAttempts < 420) {
-    lAttempts++;
-    const altT = Math.pow(rand(), 0.82); // Yukarı çıktıkça daha sık
-    const y = 510.0 + altT * 415.0;
+
+  function canPlaceLandable(x, y, z, radius, padHoriz = 38.0, padVert = 54.0) {
+    const r = Math.hypot(x, z);
     const mR = approxMountainRadiusAtY(y);
-    const ang = rand() * Math.PI * 2;
-    const distOffset = 98.0 + rand() * 195.0;
-    const r = mR + distOffset;
-    const x = Math.cos(ang) * r;
-    const z = Math.sin(ang) * r;
-    const radius = 26.0 + rand() * 20.0;
-    const depth = radius * (0.85 + rand() * 0.35);
-
+    if (r < mR + radius + 58.0 || r > 1165.0) return false;
     // Üst Mağara Batı (-X) giriş koridorunu açık bırak
-    if (x < -240.0 && y > 755.0 && y < 870.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 105.0) continue;
-
-    let tooClose = false;
+    if (x < -235.0 && y > 750.0 && y < 875.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 110.0) return false;
+    // Göllü Büyük Sığınak Adası + üstündeki 2 şelale besleyici ada çevresini boş bırak
+    if (Math.hypot(x - GRAND_LAKE_ISLAND.cx, z - GRAND_LAKE_ISLAND.cz) < radius + 112.0 && Math.abs(y - GRAND_LAKE_ISLAND.topY) < 135.0) {
+      return false;
+    }
+    if (hitsGiantTower(x, y, z, radius + 28.0)) return false;
     for (let j = 0; j < landable.length; j++) {
       const o = landable[j];
       const horiz = Math.hypot(x - o.x, z - o.z);
       const vert = Math.abs(y - o.y);
-      if (horiz < radius + o.radius + 42.0 && vert < 62.0) {
+      if (horiz < radius + o.radius + padHoriz && vert < padVert) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // 1) 12 Doğal Avatar Ada Takımı (İç, Orta ve Dış geniş gökyüzü kuşağı — bulutun üstünde 2. sınır hissi!)
+  const clusterSpecs = [
+    // İç kuşak ada takımları (dağ çevresi)
+    { ang: 0.25,  distOff: 185, baseY: 575, count: 4 },
+    { ang: 1.55,  distOff: 210, baseY: 635, count: 4 },
+    { ang: 2.75,  distOff: 195, baseY: 560, count: 3 },
+    { ang: -1.85, distOff: 225, baseY: 660, count: 4 },
+    // Orta kuşak ada takımları (enine geniş yayılım)
+    { ang: -0.55, distOff: 430, baseY: 615, count: 4 },
+    { ang: 0.92,  distOff: 465, baseY: 675, count: 4 },
+    { ang: 2.15,  distOff: 440, baseY: 600, count: 4 },
+    { ang: -2.65, distOff: 455, baseY: 690, count: 4 },
+    // Dış kuşak ada takımları (geniş ufuk sınırı, r ≈ 920m–1140m)
+    { ang: -1.22, distOff: 660, baseY: 645, count: 4 },
+    { ang: 0.08,  distOff: 675, baseY: 705, count: 3 },
+    { ang: 1.62,  distOff: 640, baseY: 585, count: 3 },
+    { ang: 3.05,  distOff: 650, baseY: 650, count: 3 }
+  ];
+
+  clusterSpecs.forEach((cl) => {
+    const mR = approxMountainRadiusAtY(cl.baseY);
+    const centerR = Math.min(1045.0, mR + cl.distOff);
+    const cx = Math.cos(cl.ang) * centerR;
+    const cz = Math.sin(cl.ang) * centerR;
+
+    let placed = 0;
+    for (let attempt = 0; attempt < 48 && placed < cl.count; attempt++) {
+      const isLeader = placed === 0;
+      const spreadR = isLeader ? rand() * 35.0 : 88.0 + rand() * 148.0;
+      const sa = rand() * Math.PI * 2;
+      const x = cx + Math.cos(sa) * spreadR;
+      const z = cz + Math.sin(sa) * spreadR;
+      // Boyuna hafif kademeli yükseklik farkı — doğal ada takımı merdiveni
+      const yOff = isLeader ? (rand() - 0.5) * 18.0 : (rand() - 0.5) * 96.0;
+      const y = THREE.MathUtils.clamp(cl.baseY + yOff, 512.0, 815.0);
+      const radius = isLeader ? 32.0 + rand() * 15.0 : 21.0 + rand() * 15.0;
+      const depth = radius * (0.85 + rand() * 0.35);
+
+      if (!canPlaceLandable(x, y, z, radius, 34.0, 48.0)) continue;
+      landable.push({
+        x,
+        y,
+        z,
+        topY: y,
+        radius,
+        depth,
+        lush: true,
+        rotY: rand() * Math.PI * 2
+      });
+      placed++;
+    }
+  });
+
+  // 2) Geniş enine boşlukları dolduran ek bağlantı/köprü Sky Island'lar (52 yeşil adaya tamamla)
+  let fillAttempts = 0;
+  while (landable.length < 52 && fillAttempts < 420) {
+    fillAttempts++;
+    const y = 515.0 + rand() * 295.0;
+    const mR = approxMountainRadiusAtY(y);
+    const ang = rand() * Math.PI * 2;
+    const distOffset = 105.0 + Math.pow(rand(), 0.78) * 690.0;
+    const r = Math.min(1150.0, mR + distOffset);
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const radius = 23.0 + rand() * 19.0;
+    const depth = radius * (0.85 + rand() * 0.35);
+
+    if (!canPlaceLandable(x, y, z, radius, 38.0, 52.0)) continue;
+    landable.push({
+      x,
+      y,
+      z,
+      topY: y,
+      radius,
+      depth,
+      lush: true,
+      rotY: rand() * Math.PI * 2
+    });
+  }
+
+  // 3) Dağa yakın üst boşluğu (y = 670m – 815m, r = mR + 58m..145m) dolduran dağ-kenarı geçiş adaları (~7 adet)
+  let innerHighAttempts = 0;
+  const innerHighTarget = landable.length + 7;
+  while (landable.length < innerHighTarget && innerHighAttempts < 180) {
+    innerHighAttempts++;
+    const y = 675.0 + rand() * 138.0;
+    const mR = approxMountainRadiusAtY(y);
+    const ang = rand() * Math.PI * 2;
+    const radius = 17.5 + rand() * 10.5;
+    const r = mR + radius + 42.0 + rand() * 82.0;
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const depth = radius * (0.9 + rand() * 0.35);
+
+    if (x < -220.0 && y > 745.0 && y < 875.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 110.0) continue;
+    if (Math.hypot(x - GRAND_LAKE_ISLAND.cx, z - GRAND_LAKE_ISLAND.cz) < radius + 112.0 && Math.abs(y - GRAND_LAKE_ISLAND.topY) < 135.0) continue;
+    if (hitsGiantTower(x, y, z, radius + 26.0)) continue;
+
+    let tooClose = false;
+    for (let j = 0; j < landable.length; j++) {
+      const o = landable[j];
+      if (Math.hypot(x - o.x, z - o.z) < radius + o.radius + 32.0 && Math.abs(y - o.y) < 46.0) {
         tooClose = true;
         break;
       }
@@ -958,18 +1226,50 @@ function buildFloatingIslandSpecs() {
       topY: y,
       radius,
       depth,
-      lush: rand() > (y > 835.0 ? 0.65 : 0.38),
+      lush: y < 760.0 ? rand() > 0.35 : false,
+      rotY: rand() * Math.PI * 2
+    });
+  }
+
+  // 4) Üst Satürn Halkası kuşağında 6 adet çıplak uzay kayası platformu (y = 842m – 922m)
+  let satAttempts = 0;
+  const satTarget = landable.length + 6;
+  while (landable.length < satTarget && satAttempts < 160) {
+    satAttempts++;
+    const y = 842.0 + rand() * 80.0;
+    const mR = approxMountainRadiusAtY(y);
+    const ang = rand() * Math.PI * 2;
+    const r = mR + 105.0 + rand() * 215.0;
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const radius = 25.0 + rand() * 17.0;
+    const depth = radius * (0.85 + rand() * 0.3);
+
+    if (!canPlaceLandable(x, y, z, radius, 42.0, 55.0)) continue;
+    landable.push({
+      x,
+      y,
+      z,
+      topY: y,
+      radius,
+      depth,
+      lush: false,
       rotY: rand() * Math.PI * 2
     });
   }
 
   // B) Üzerine Konulamayan Uçan Kaya Parçaları:
-  // 1) Orta-üst katman (500m – 815m): ~140 adet, yükseldikçe artan yoğunluk
+  // 1) Orta-üst Avatar Sky Island kuşağı (500m – 815m): ~260 adet (ada takımlarının etrafına + geniş enine yayılım!)
+  // 1B) Dağ Yamacına Yakın Geçiş Kayaları (615m – 835m, r = mR + 16m..145m): ~150 adet kopmuş uçurum bloğu!
   // 2) Üst sınır Satürn Halkası kuşağı (815m – 955m): ~540 adet çok yoğun uçan kaya ve taş parçaları!
   const decorative = [];
 
   function isBlockedForDeco(x, y, z, pad) {
-    if (x < -240.0 && y > 760.0 && y < 865.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 92.0) return true;
+    if (x < -235.0 && y > 750.0 && y < 875.0 && Math.abs(z - UPPER_CAVE.mouthZ) < 100.0) return true;
+    if (Math.hypot(x - GRAND_LAKE_ISLAND.cx, z - GRAND_LAKE_ISLAND.cz) < 102.0 + pad && Math.abs(y - GRAND_LAKE_ISLAND.topY) < 118.0) {
+      return true;
+    }
+    if (hitsGiantTower(x, y, z, pad + 18.0)) return true;
     for (let j = 0; j < landable.length; j++) {
       const l = landable[j];
       if (Math.hypot(x - l.x, y - l.y, z - l.z) < l.radius + pad) return true;
@@ -977,30 +1277,76 @@ function buildFloatingIslandSpecs() {
     return false;
   }
 
-  // Katman 1: Orta-üst yükselen uçan kayalar (~140 adet)
-  for (let i = 0; i < 165 && decorative.length < 140; i++) {
-    const altBias = 1.0 - Math.pow(rand(), 1.9);
-    const y = 500.0 + altBias * 315.0;
-    const mR = approxMountainRadiusAtY(y);
-    const ang = rand() * Math.PI * 2;
-    const dist = mR + 62.0 + rand() * 290.0;
-    const x = Math.cos(ang) * dist;
-    const z = Math.sin(ang) * dist;
-    if (isBlockedForDeco(x, y, z, 20.0)) continue;
+  const lushParents = landable.filter((l) => l.lush);
 
-    const radius = 4.2 + rand() * 8.8;
+  // Katman 1: Geniş enine yayılan Avatar yosunlu uçan kaya adacıkları (~260 adet)
+  for (let i = 0; i < 360 && decorative.length < 260; i++) {
+    let x, y, z;
+    if (lushParents.length > 0 && rand() < 0.62) {
+      // Ada takımlarının etrafında doğal eşlikçi kaya parçaları
+      const parent = lushParents[Math.floor(rand() * lushParents.length)];
+      const pa = rand() * Math.PI * 2;
+      const pd = parent.radius + 24.0 + rand() * 145.0;
+      x = parent.x + Math.cos(pa) * pd;
+      z = parent.z + Math.sin(pa) * pd;
+      y = THREE.MathUtils.clamp(parent.topY + (rand() - 0.52) * 95.0, 502.0, 812.0);
+      const r = Math.hypot(x, z);
+      if (r < approxMountainRadiusAtY(y) + 52.0 || r > 1190.0) continue;
+    } else {
+      // Geniş ufuk boyunca enine serpilmiş uçan kayalar
+      const altBias = 1.0 - Math.pow(rand(), 1.6);
+      y = 502.0 + altBias * 310.0;
+      const mR = approxMountainRadiusAtY(y);
+      const ang = rand() * Math.PI * 2;
+      const dist = Math.min(1190.0, mR + 65.0 + Math.pow(rand(), 0.78) * 740.0);
+      x = Math.cos(ang) * dist;
+      z = Math.sin(ang) * dist;
+    }
+    if (isBlockedForDeco(x, y, z, 18.0)) continue;
+
+    const radius = 4.4 + rand() * 9.8;
     decorative.push({
       x,
       y,
       z,
       radius,
-      depth: radius * (0.85 + rand() * 0.9),
+      depth: radius * (0.88 + rand() * 0.92),
       sx: 0.78 + rand() * 0.45,
       sz: 0.78 + rand() * 0.45,
-      lush: y < 785.0 && radius > 6.5 && rand() > 0.58,
-      rotX: (rand() - 0.5) * 1.4,
+      lush: y < 808.0 && radius > 4.4 && rand() > 0.20,
+      rotX: (rand() - 0.5) * 1.1,
       rotY: rand() * Math.PI * 2,
-      rotZ: (rand() - 0.5) * 1.4
+      rotZ: (rand() - 0.5) * 1.1
+    });
+  }
+
+  // Katman 1B: Dağ yamacına yakın üst boşluğu dolduran kopmuş uçurum kayaları & yörünge geçiş taşları (615m – 838m)
+  const hugTarget = decorative.length + 150;
+  for (let i = 0; i < 230 && decorative.length < hugTarget; i++) {
+    const y = 615.0 + rand() * 223.0;
+    const mR = approxMountainRadiusAtY(y);
+    const ang = rand() * Math.PI * 2;
+    const dist = mR + 18.0 + Math.pow(rand(), 1.15) * 135.0;
+    const x = Math.cos(ang) * dist;
+    const z = Math.sin(ang) * dist;
+    if (isBlockedForDeco(x, y, z, 11.0)) continue;
+
+    const sizeRoll = rand();
+    const radius = sizeRoll < 0.45 ? 2.4 + rand() * 3.0 : sizeRoll < 0.85 ? 5.0 + rand() * 4.6 : 9.4 + rand() * 4.8;
+    const isUpperRock = y > 735.0;
+    decorative.push({
+      x,
+      y,
+      z,
+      radius,
+      depth: radius * (isUpperRock ? 0.55 + rand() * 0.65 : 0.78 + rand() * 0.75),
+      sx: isUpperRock ? 0.85 + rand() * 0.72 : 0.82 + rand() * 0.48,
+      sz: isUpperRock ? 0.82 + rand() * 0.68 : 0.82 + rand() * 0.48,
+      lush: !isUpperRock && radius > 5.4 && rand() > 0.48,
+      forceAsteroid: isUpperRock,
+      rotX: (rand() - 0.5) * (isUpperRock ? 2.4 : 0.9),
+      rotY: rand() * Math.PI * 2,
+      rotZ: (rand() - 0.5) * (isUpperRock ? 2.4 : 0.9)
     });
   }
 
@@ -1737,7 +2083,7 @@ export function createMountainMap(scene) {
   const smallAlcoves = buildSmallAlcoveSpecs();
   const caveCoverRocks = buildCaveCoverRockSpecs();
   const summitMonoliths = buildSummitMonolithSpecs();
-  const { landable: landableIslands, decorative: decorativeRocks } = buildFloatingIslandSpecs();
+  const { landable: landableIslands, decorative: decorativeRocks } = buildFloatingIslandSpecs(giantLavaTowers);
 
   const mountainHemiLight = new THREE.HemisphereLight(0xcfe4ff, 0x3b2422, 0.78);
   root.add(mountainHemiLight);
@@ -1751,7 +2097,9 @@ export function createMountainMap(scene) {
     uSunDir: { value: mountainSunDir.clone() },
     uSunColor: { value: new THREE.Color(0xffcfa0) },
     uTime: { value: 0.0 },
-    uCloudFade: { value: 0.85 }
+    uCloudFade: { value: 0.85 },
+    uSpaceBlend: { value: 0.0 },
+    uLavaGlow: { value: 0.85 }
   };
   const skyGeo = new THREE.SphereGeometry(3800, 36, 24);
   const skyMat = new THREE.ShaderMaterial({
@@ -1774,6 +2122,8 @@ export function createMountainMap(scene) {
       uniform vec3 uSunColor;
       uniform float uTime;
       uniform float uCloudFade;
+      uniform float uSpaceBlend;
+      uniform float uLavaGlow;
       varying vec3 vDir;
 
       float hash21(vec2 p) {
@@ -1793,11 +2143,16 @@ export function createMountainMap(scene) {
         );
       }
 
+      float fbm2(vec2 p) {
+        mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+        return 0.66 * noise2D(p) + 0.34 * noise2D(m * p * 2.04 + vec2(11.3, 7.9));
+      }
+
       float fbm(vec2 p) {
         float v = 0.0;
-        float a = 0.52;
+        float a = 0.54;
         mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
           v += a * noise2D(p);
           p = m * p * 2.03 + vec2(11.3, 7.9);
           a *= 0.5;
@@ -1807,20 +2162,79 @@ export function createMountainMap(scene) {
 
       void main() {
         vec3 dir = normalize(vDir);
+        vec3 sunD = normalize(uSunDir);
         float h = dir.y;
-        vec3 col = h >= 0.0
-          ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.58))
-          : mix(uHorizonColor, uBottomColor, pow(clamp(-h, 0.0, 1.0), 0.5));
+        vec3 midSky = mix(uHorizonColor, uZenithColor, 0.42);
+        vec3 col;
+        if (h >= 0.0) {
+          float tLow = smoothstep(0.0, 0.28, h);
+          float tHigh = smoothstep(0.20, 0.88, h);
+          col = mix(uHorizonColor, midSky, pow(tLow, 0.72));
+          col = mix(col, uZenithColor, pow(tHigh, 0.85));
+        } else {
+          col = mix(uHorizonColor, uBottomColor, pow(clamp(-h, 0.0, 1.0), 0.48));
+        }
 
-        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-        col += uSunColor * (pow(sunAmt, 10.0) * 0.22 + smoothstep(0.9985, 0.9996, sunAmt) * 1.15) * (0.35 + uCloudFade * 0.65);
+        // Alt volkanik bölgede ufuk altında kor kızılı atmosfer yansıması
+        if (uLavaGlow > 0.01) {
+          float emberBand = exp(-abs(h + 0.05) * 9.5) * uLavaGlow;
+          col += vec3(0.55, 0.16, 0.05) * emberBand * 0.55;
+        }
 
-        if (uCloudFade > 0.02 && h > 0.02) {
-          vec2 uv = dir.xz / (h + 0.18);
-          float n = fbm(uv * 1.25 + vec2(uTime * 0.012, uTime * 0.005));
-          float cm = smoothstep(0.48, 0.78, n) * smoothstep(0.02, 0.22, h) * uCloudFade;
-          vec3 cloudCol = mix(uHorizonColor * 0.82, vec3(0.98, 0.95, 0.92), 0.55) + uSunColor * pow(sunAmt, 5.0) * 0.35;
-          col = mix(col, cloudCol, cm * 0.72);
+        // Uzay geçişinde atmosfer kenarı (orbital blue limb) parıltısı + derin uzay Samanyolu bulutsusu
+        if (uSpaceBlend > 0.01) {
+          float limb = exp(-abs(h + 0.015) * 15.0) * uSpaceBlend;
+          float outerLimb = exp(-abs(h - 0.032) * 6.0) * uSpaceBlend;
+          float innerCyan = exp(-abs(h + 0.005) * 32.0) * uSpaceBlend;
+          col += vec3(0.20, 0.56, 1.0) * (limb * 0.68 + outerLimb * 0.20) + vec3(0.45, 0.86, 1.0) * innerCyan * 0.34;
+
+          if (h > 0.04) {
+            vec2 nebUV = dir.xz / (h + 0.35);
+            float mwBand = abs(dot(normalize(vec3(dir.x, dir.y * 0.65, dir.z)), normalize(vec3(-0.58, 0.34, 0.74))));
+            float nebN = fbm(nebUV * 1.35 + vec2(4.2, 8.7));
+            float nebMask = smoothstep(0.38, 0.0, mwBand) * smoothstep(0.34, 0.76, nebN) * smoothstep(0.05, 0.42, h);
+            vec3 nebCol = mix(vec3(0.10, 0.16, 0.36), vec3(0.24, 0.16, 0.40), smoothstep(0.45, 0.78, nebN));
+            col += nebCol * nebMask * uSpaceBlend * 0.78;
+          }
+        }
+
+        // Güneş halesi + net güneş diski
+        float sunAmt = max(dot(dir, sunD), 0.0);
+        float sunHorizon = pow(sunAmt, 3.0) * exp(-abs(h) * 5.2) * (1.0 - uSpaceBlend * 0.75);
+        col += uSunColor * (
+          sunHorizon * 0.28 +
+          pow(sunAmt, 10.0) * 0.24 +
+          pow(sunAmt, 96.0) * 0.35 +
+          smoothstep(0.9985, 0.9996, sunAmt) * 1.25
+        ) * (0.35 + uCloudFade * 0.65);
+
+        // İki katmanlı yönlü öz-gölgeli FBM bulutlar + yüksek sirüs
+        if (uCloudFade > 0.02 && h > 0.015) {
+          vec2 uv = dir.xz / (h + 0.19);
+          float hFade = smoothstep(0.015, 0.22, h) * smoothstep(0.98, 0.55, h);
+
+          // Yüksek ince sirüs bulutları (hızlı 2-oktav)
+          vec2 cirrusUV = uv * vec2(0.85, 1.65) + vec2(uTime * 0.006, -uTime * 0.003);
+          float cirrusN = fbm2(cirrusUV);
+          float cirrusMask = smoothstep(0.56, 0.84, cirrusN) * hFade * uCloudFade * 0.36;
+          vec3 cirrusCol = mix(uHorizonColor, vec3(1.0, 0.97, 0.94), 0.65) + uSunColor * pow(sunAmt, 4.0) * 0.22;
+          col = mix(col, cirrusCol, cirrusMask);
+
+          // Yönlü öz-gölgeli kümülüs bulutları
+          vec2 cUV = uv * 1.22 + vec2(uTime * 0.012, uTime * 0.005);
+          float n = fbm(cUV);
+          float cm = smoothstep(0.47, 0.77, n) * hFade * uCloudFade;
+          if (cm > 0.005) {
+            vec2 lightStep = normalize(sunD.xz + vec2(0.0001)) * 0.18;
+            float nShadow = fbm2(cUV + lightStep);
+            float lit = clamp((n - nShadow) * 2.1 + 0.56, 0.0, 1.0);
+            vec3 cloudDark = mix(uHorizonColor * 0.62, uZenithColor * 0.55, 0.35);
+            vec3 cloudBright = mix(uHorizonColor * 0.85, vec3(1.0, 0.97, 0.94), 0.62);
+            vec3 cloudCol = mix(cloudDark, cloudBright, lit);
+            float silverRim = pow(sunAmt, 6.0) * (1.0 - cm * 0.55) * 0.48;
+            cloudCol += uSunColor * (silverRim + pow(sunAmt, 2.5) * 0.14);
+            col = mix(col, cloudCol, cm * 0.76);
+          }
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -1834,29 +2248,76 @@ export function createMountainMap(scene) {
   disposableGeos.push(skyGeo);
   disposableMats.push(skyMat);
 
-  const starCount = 1800;
+  // Çok renkli, farklı büyüklüklü ve hafif titreşen derin uzay yıldız alanı (GLSL)
+  const starCount = 2400;
   const starPos = new Float32Array(starCount * 3);
+  const starSize = new Float32Array(starCount);
+  const starTint = new Float32Array(starCount);
+  const starPhase = new Float32Array(starCount);
+  const starRand = mulberry32(99173);
   for (let i = 0; i < starCount; i++) {
-    const u = Math.random();
-    const v = Math.random();
+    const u = starRand();
+    const v = starRand();
     const theta = u * Math.PI * 2;
-    const phi = Math.acos(1.0 - v * 0.92);
+    const phi = Math.acos(1.0 - v * 0.94);
     const rad = 3500;
     starPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
     starPos[i * 3 + 1] = rad * Math.cos(phi);
     starPos[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
+    const magRoll = starRand();
+    starSize[i] = magRoll > 0.94 ? 6.2 + starRand() * 3.4 : magRoll > 0.72 ? 3.4 + starRand() * 2.0 : 1.8 + starRand() * 1.4;
+    starTint[i] = starRand();
+    starPhase[i] = starRand() * Math.PI * 2;
   }
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  const starMat = new THREE.PointsMaterial({
-    color: 0xe6f2ff,
-    size: 4.5,
-    sizeAttenuation: false,
+  starGeo.setAttribute('aSize', new THREE.BufferAttribute(starSize, 1));
+  starGeo.setAttribute('aTint', new THREE.BufferAttribute(starTint, 1));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
+  const starUniforms = {
+    uOpacity: { value: 0.0 },
+    uTime: { value: 0.0 }
+  };
+  const starMat = new THREE.ShaderMaterial({
+    uniforms: starUniforms,
     transparent: true,
-    opacity: 0.0,
     fog: false,
     depthWrite: false,
-    blending: THREE.AdditiveBlending
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      uniform float uTime;
+      attribute float aSize;
+      attribute float aTint;
+      attribute float aPhase;
+      varying float vTint;
+      varying float vTwinkle;
+      void main() {
+        vTint = aTint;
+        vTwinkle = 0.68 + 0.32 * sin(uTime * (1.8 + aTint * 2.4) + aPhase * 9.0);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      varying float vTint;
+      varying float vTwinkle;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float core = exp(-d * d * 5.2);
+        float halo = pow(1.0 - d, 2.4) * 0.45;
+        vec3 col = vTint < 0.32
+          ? vec3(0.74, 0.88, 1.0)
+          : vTint < 0.72
+            ? vec3(0.96, 0.98, 1.0)
+            : vTint < 0.90
+              ? vec3(1.0, 0.91, 0.74)
+              : vec3(1.0, 0.78, 0.62);
+        gl_FragColor = vec4(col * (core + halo) * 1.15, (core + halo) * vTwinkle * uOpacity);
+      }
+    `
   });
   const starField = new THREE.Points(starGeo, starMat);
   starField.frustumCulled = false;
@@ -1886,14 +2347,14 @@ export function createMountainMap(scene) {
   const mColors = [];
   const mIndices = [];
 
-  const colLavaRock = new THREE.Color(0x281e20);
-  const colMistySlope = new THREE.Color(0x3a4350);
-  const colMidGranite = new THREE.Color(0x6d747e);
-  const colHighStone = new THREE.Color(0x888480);
-  const colArenaDirt = new THREE.Color(0x52473d);
-  const colArenaSand = new THREE.Color(0x7c6c58);
-  const colArenaDust = new THREE.Color(0x91836f);
-  const colArenaBasalt = new THREE.Color(0x3a3736);
+  const colLavaRock = new THREE.Color(0x161113);
+  const colMistySlope = new THREE.Color(0x1d2128);
+  const colMidGranite = new THREE.Color(0x2b2f37);
+  const colHighStone = new THREE.Color(0x3c3e44);
+  const colArenaDirt = new THREE.Color(0x453b33);
+  const colArenaSand = new THREE.Color(0x685a49);
+  const colArenaDust = new THREE.Color(0x7c6f5e);
+  const colArenaBasalt = new THREE.Color(0x2c2a2a);
   const tmpColor = new THREE.Color();
 
   for (let ri = 0; ri <= ringSegs; ri++) {
@@ -1966,11 +2427,19 @@ export function createMountainMap(scene) {
 
   const mountainMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.90,
-    metalness: 0.06,
-    flatShading: true
+    roughness: 0.94,
+    metalness: 0.04,
+    flatShading: false
   });
-  patchTriplanarRockDetail(mountainMat, { scale: 0.055, normalStrength: 0.42, roughVariance: 0.16 });
+  patchTriplanarRockDetail(mountainMat, {
+    rockStyle: 0,
+    scale: 0.042,
+    macroScale: 0.015,
+    normalStrength: 0.56,
+    roughVariance: 0.16,
+    colorStrength: 0.22,
+    lavaGlowHeight: 165.0
+  });
   root.add(new THREE.Mesh(mountainGeo, mountainMat));
   disposableGeos.push(mountainGeo);
   disposableMats.push(mountainMat);
@@ -1995,9 +2464,24 @@ export function createMountainMap(scene) {
     metalness: 0.08,
     flatShading: true
   });
-  patchTriplanarRockDetail(caveShellMat, { scale: 0.085, normalStrength: 0.48, roughVariance: 0.18 });
-  patchTriplanarRockDetail(caveStoneMat, { scale: 0.10, normalStrength: 0.44, roughVariance: 0.16 });
-  patchTriplanarRockDetail(caveDarkRockMat, { scale: 0.11, normalStrength: 0.46, roughVariance: 0.16 });
+  patchTriplanarRockDetail(caveShellMat, {
+    scale: 0.09,
+    macroScale: 0.028,
+    normalStrength: 0.82,
+    roughVariance: 0.22,
+    colorStrength: 0.18,
+    wetBandY: MAIN_CAVE.lakeY,
+    wetBandMaxR: MAIN_CAVE.hallRadius + 16.0
+  });
+  patchTriplanarRockDetail(caveStoneMat, { scale: 0.11, normalStrength: 0.72, roughVariance: 0.20, colorStrength: 0.16 });
+  patchTriplanarRockDetail(caveDarkRockMat, {
+    scale: 0.12,
+    normalStrength: 0.76,
+    roughVariance: 0.20,
+    colorStrength: 0.16,
+    wetBandY: MAIN_CAVE.lakeY,
+    wetBandMaxR: MAIN_CAVE.hallRadius + 16.0
+  });
   disposableMats.push(caveShellMat, caveStoneMat, caveDarkRockMat);
 
   const dummy = new THREE.Object3D();
@@ -2110,18 +2594,154 @@ export function createMountainMap(scene) {
   root.add(new THREE.Mesh(caveShoreGeo, caveShellMat));
   disposableGeos.push(caveShoreGeo);
 
-  // Çevre derin göl su yüzeyi (mağara içi — dış güneş/gökyüzü yansıması kapalı)
+  // Paylaşımlı Mağara Su & Şelale Shader Uniform'ları (SIFIR dış güneş yansıması!)
+  const caveWaterShared = {
+    uTime: { value: 0.0 },
+    uFogColor: { value: new THREE.Color(0x52687a) },
+    uFogDensity: { value: 0.00062 }
+  };
+
+  function createCaveWaterMaterial({
+    deepColor,
+    shallowColor,
+    causticColor,
+    opacity = 0.88,
+    rippleOrigin = new THREE.Vector2(72.0, 4.0),
+    rippleStrength = 0.0,
+    edgeRadius = 0.0,
+    doubleSide = false
+  }) {
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+      uniforms: {
+        uTime: caveWaterShared.uTime,
+        uFogColor: caveWaterShared.uFogColor,
+        uFogDensity: caveWaterShared.uFogDensity,
+        uDeepColor: { value: new THREE.Color(deepColor) },
+        uShallowColor: { value: new THREE.Color(shallowColor) },
+        uCausticColor: { value: new THREE.Color(causticColor) },
+        uOpacity: { value: opacity },
+        uRippleOrigin: { value: rippleOrigin.clone() },
+        uRippleStrength: { value: rippleStrength },
+        uEdgeRadius: { value: edgeRadius }
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        varying float vFogDepth;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vec4 mvPos = viewMatrix * wp;
+          vFogDepth = -mvPos.z;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform vec3 uDeepColor;
+        uniform vec3 uShallowColor;
+        uniform vec3 uCausticColor;
+        uniform float uOpacity;
+        uniform vec2 uRippleOrigin;
+        uniform float uRippleStrength;
+        uniform float uEdgeRadius;
+        varying vec3 vWorldPos;
+        varying float vFogDepth;
+
+        float h21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+
+        float n2(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x),
+            mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        float caveCaustic(vec2 p, float t) {
+          float c1 = 1.0 - abs(n2(p * 0.16 + vec2(t * 0.35, -t * 0.22)) * 2.0 - 1.0);
+          float c2 = 1.0 - abs(n2(p * 0.24 + vec2(-t * 0.28, t * 0.31) + 4.7) * 2.0 - 1.0);
+          return pow(c1 * c2, 1.85);
+        }
+
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float rFromCenter = length(p);
+
+          // Organik çift yönlü su dalgacıkları (normal perturbation)
+          float wA = n2(p * 0.12 + vec2(uTime * 0.42, uTime * 0.26));
+          float wB = n2(p * 0.23 + vec2(-uTime * 0.34, uTime * 0.38));
+          float wC = sin(p.x * 0.22 + uTime * 1.45) * cos(p.y * 0.19 - uTime * 1.15);
+
+          // Şelale düşüş noktasından yayılan eşmerkezli su halkaları
+          float splashFoam = 0.0;
+          vec2 ringGrad = vec2(0.0);
+          if (uRippleStrength > 0.01) {
+            vec2 dVec = p - uRippleOrigin;
+            float dSplash = length(dVec);
+            float ringWave = sin(dSplash * 0.58 - uTime * 4.4);
+            float ringDecay = exp(-dSplash * 0.024) * uRippleStrength;
+            ringGrad = (dVec / max(dSplash, 0.1)) * ringWave * ringDecay * 0.45;
+            float crest = smoothstep(0.55, 0.98, ringWave) * exp(-dSplash * 0.036) * uRippleStrength;
+            float coreFoam = exp(-dSplash * 0.095) * (0.68 + 0.32 * wB) * uRippleStrength;
+            splashFoam = clamp(coreFoam + crest * 0.42, 0.0, 0.95);
+          }
+
+          vec2 nXZ = vec2((wA - 0.5) * 0.22 + (wB - 0.5) * 0.16 + wC * 0.06, (wB - 0.5) * 0.22 - (wA - 0.5) * 0.16) + ringGrad;
+          vec3 N = normalize(vec3(nXZ.x, 1.0, nXZ.y));
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float NdotV = max(dot(N, V), 0.0);
+          float fresnel = 0.04 + 0.72 * pow(1.0 - NdotV, 3.6);
+
+          // Derinlik + sığ turkuaz harmanı + yeraltı kostik ışık dansı
+          float shallowMask = uEdgeRadius > 1.0
+            ? smoothstep(uEdgeRadius * 0.52, uEdgeRadius * 0.96, rFromCenter)
+            : (0.45 + 0.35 * wA);
+          vec3 baseCol = mix(uDeepColor, uShallowColor, clamp(shallowMask, 0.0, 1.0));
+          float caust = caveCaustic(p + nXZ * 3.5, uTime);
+          baseCol += uCausticColor * caust * (0.34 + 0.26 * shallowMask);
+
+          // Yalnızca mağara içi tavan & biyolüminesans yosun yansıması (DIŞ GÜNEŞ YANSIMASI KESİNLİKLE SIFIR!)
+          vec3 cavernRefl = mix(vec3(0.14, 0.34, 0.40), vec3(0.24, 0.52, 0.56), clamp(wA * 0.7 + 0.25, 0.0, 1.0));
+          vec3 col = mix(baseCol, cavernRefl, fresnel * 0.58);
+
+          // Yumuşak kıyı köpüğü + şelale düşüş köpüğü
+          float shoreFoam = uEdgeRadius > 1.0
+            ? smoothstep(uEdgeRadius - 12.0, uEdgeRadius - 1.0, rFromCenter) * smoothstep(0.32, 0.78, wB) * 0.45
+            : 0.0;
+          float totalFoam = clamp(splashFoam + shoreFoam, 0.0, 0.92);
+          col = mix(col, vec3(0.76, 0.92, 0.96), totalFoam);
+
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, clamp(uOpacity + totalFoam * 0.14, 0.0, 0.96));
+        }
+      `
+    });
+  }
+
+  // Çevre derin göl su yüzeyi (mağara içi — canlı dalga/kostik/şelale halkaları, SIFIR dış güneş yansıması)
   const lakeGeo = new THREE.CircleGeometry(MAIN_CAVE.hallRadius + 4.0, 72);
   lakeGeo.rotateX(-Math.PI / 2);
-  const lakeMat = new THREE.MeshStandardMaterial({
-    color: 0x0d2e38,
-    emissive: new THREE.Color(0x071d24),
-    emissiveIntensity: 0.35,
-    roughness: 0.42,
-    metalness: 0.06,
-    envMapIntensity: 0.08,
-    transparent: true,
-    opacity: 0.88
+  const lakeMat = createCaveWaterMaterial({
+    deepColor: 0x0b2c38,
+    shallowColor: 0x1a687c,
+    causticColor: 0x45c4d6,
+    opacity: 0.90,
+    rippleOrigin: new THREE.Vector2(72.0, 4.0),
+    rippleStrength: 1.0,
+    edgeRadius: MAIN_CAVE.hallRadius + 2.0
   });
   const lakeMesh = new THREE.Mesh(lakeGeo, lakeMat);
   lakeMesh.position.y = MAIN_CAVE.lakeY;
@@ -2130,15 +2750,14 @@ export function createMountainMap(scene) {
   disposableMats.push(lakeMat);
 
   // C) MERKEZ ADA: 3 BASAMAKLI DOĞAL SU PLATOSU + DOĞAL KATMANLI KAYA KULESİ + ŞELALELER
-  const plateauWaterMat = new THREE.MeshStandardMaterial({
-    color: 0x3b8ea5,
-    emissive: new THREE.Color(0x1b596e),
-    emissiveIntensity: 0.32,
-    roughness: 0.36,
-    metalness: 0.05,
-    envMapIntensity: 0.1,
-    transparent: true,
-    opacity: 0.68
+  const plateauWaterMat = createCaveWaterMaterial({
+    deepColor: 0x1d7088,
+    shallowColor: 0x43b5c8,
+    causticColor: 0x8ef2ff,
+    opacity: 0.78,
+    rippleOrigin: new THREE.Vector2(CAVE_SPIRE.cx, CAVE_SPIRE.cz),
+    rippleStrength: 0.65,
+    edgeRadius: 0.0
   });
   disposableMats.push(plateauWaterMat);
 
@@ -2157,16 +2776,56 @@ export function createMountainMap(scene) {
   root.add(new THREE.Mesh(spireGeo, caveShellMat));
   disposableGeos.push(spireGeo);
 
-  // Akan şelale şeritleri ve düştükleri noktalarda hafif su köpüğü halkaları
+  // Özel GLSL Akan Şelale Shader'ı (çift hızlı köpük akışı + yan sis tülü + canlı su parıltısı)
   const waterfallTex = createWaterfallTexture();
   disposableTexs.push(waterfallTex);
-  const waterfallMat = new THREE.MeshBasicMaterial({
-    map: waterfallTex,
-    color: 0xd8f3fa,
+  const waterfallMat = new THREE.ShaderMaterial({
     transparent: true,
-    opacity: 0.68,
+    depthWrite: false,
     side: THREE.DoubleSide,
-    depthWrite: false
+    uniforms: {
+      uTime: caveWaterShared.uTime,
+      uMap: { value: waterfallTex },
+      uFogColor: caveWaterShared.uFogColor,
+      uFogDensity: caveWaterShared.uFogDensity
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying float vFogDepth;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform sampler2D uMap;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying vec2 vUv;
+      varying float vFogDepth;
+
+      void main() {
+        // İki farklı hızda akan su katmanı -> gerçekçi köpüklü düşüş hissi
+        vec2 uvFast = vec2(vUv.x, vUv.y - uTime * 1.45);
+        vec2 uvSlow = vec2(fract(vUv.x * 1.35 + 0.18), vUv.y * 0.72 - uTime * 0.85);
+        vec4 s1 = texture2D(uMap, uvFast);
+        vec4 s2 = texture2D(uMap, uvSlow);
+
+        float edgeSoft = smoothstep(0.0, 0.18, vUv.x) * (1.0 - smoothstep(0.82, 1.0, vUv.x));
+        float streak = clamp(s1.a * 0.72 + s2.a * 0.55, 0.0, 1.0);
+        float foamCrest = smoothstep(0.55, 0.96, s1.r * 0.65 + s2.r * 0.55);
+
+        vec3 waterTint = mix(vec3(0.42, 0.82, 0.92), vec3(0.88, 0.97, 1.0), foamCrest);
+        float alpha = clamp(streak * edgeSoft * 0.78, 0.0, 0.86);
+
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        waterTint = mix(waterTint, uFogColor, clamp(fogFactor * 0.75, 0.0, 1.0));
+        gl_FragColor = vec4(waterTint, alpha);
+      }
+    `
   });
   disposableMats.push(waterfallMat);
 
@@ -2231,14 +2890,37 @@ export function createMountainMap(scene) {
     );
   });
 
-  // Şelale düşüş noktalarında köpük halkaları (InstancedMesh)
-  const foamGeo = new THREE.RingGeometry(0.42, 1.0, 14);
+  // Şelale düşüş noktalarında canlı kaynayan köpük halkaları (InstancedMesh + GLSL dalga)
+  const foamGeo = new THREE.RingGeometry(0.18, 1.0, 18);
   foamGeo.rotateX(-Math.PI / 2);
-  const foamMat = new THREE.MeshBasicMaterial({
-    color: 0xd8f3fa,
+  const foamMat = new THREE.ShaderMaterial({
     transparent: true,
-    opacity: 0.42,
-    depthWrite: false
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uTime: caveWaterShared.uTime },
+    vertexShader: `
+      varying vec2 vLocalXZ;
+      void main() {
+        vLocalXZ = position.xz;
+        vec4 wp = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          wp = instanceMatrix * wp;
+        #endif
+        gl_Position = projectionMatrix * modelViewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vLocalXZ;
+      void main() {
+        float r = length(vLocalXZ);
+        float ang = atan(vLocalXZ.y, vLocalXZ.x);
+        float ripple = 0.5 + 0.5 * sin(r * 14.0 - uTime * 5.2 + sin(ang * 4.0) * 0.9);
+        float mask = smoothstep(0.16, 0.34, r) * (1.0 - smoothstep(0.55, 1.0, r));
+        float alpha = mask * (0.28 + 0.44 * ripple);
+        gl_FragColor = vec4(vec3(0.84, 0.96, 1.0), alpha);
+      }
+    `
   });
   disposableGeos.push(foamGeo);
   disposableMats.push(foamMat);
@@ -2337,6 +3019,7 @@ export function createMountainMap(scene) {
     metalness: 0.08,
     flatShading: true
   });
+  patchTriplanarRockDetail(stalactiteMat, { scale: 0.14, normalStrength: 0.72, roughVariance: 0.20, colorStrength: 0.16 });
   disposableGeos.push(stalactiteGeo);
   disposableMats.push(stalactiteMat);
 
@@ -2843,6 +3526,14 @@ export function createMountainMap(scene) {
       flatShading: true,
       side: THREE.DoubleSide
     });
+    patchTriplanarRockDetail(uFloorMat, {
+      scale: 0.15,
+      normalStrength: 0.56,
+      roughVariance: 0.18,
+      colorStrength: 0.14,
+      wetBandY: uc.waterY,
+      wetBandMaxR: 340.0
+    });
     root.add(new THREE.Mesh(uFloorGeo, uFloorMat));
     disposableGeos.push(uFloorGeo);
     disposableMats.push(uFloorMat);
@@ -2884,17 +3575,16 @@ export function createMountainMap(scene) {
     uStalInst.instanceMatrix.needsUpdate = true;
     root.add(uStalInst);
 
-    // 5) Büyük & Küçük Organik Çukur Göllerin Suyu (kıyılara duvar-duvara oturan organik su yüzeyi + tünele taşan akıntılar)
-    const uPoolMat = new THREE.MeshStandardMaterial({
-      color: 0x16809e,
-      emissive: new THREE.Color(0x062c38),
-      emissiveIntensity: 0.45,
-      roughness: 0.38,
-      metalness: 0.06,
-      envMapIntensity: 0.1,
-      transparent: true,
+    // 5) Büyük & Küçük Organik Çukur Göllerin Suyu (canlı kostikli yeraltı göl shader'ı — SIFIR dış güneş yansıması)
+    const uPoolMat = createCaveWaterMaterial({
+      deepColor: 0x0e5e78,
+      shallowColor: 0x2ca2ba,
+      causticColor: 0x7ef0ff,
       opacity: 0.88,
-      side: THREE.DoubleSide
+      rippleOrigin: new THREE.Vector2(uc.shaftTopX, uc.shaftTopZ),
+      rippleStrength: 0.48,
+      edgeRadius: 0.0,
+      doubleSide: true
     });
     disposableMats.push(uPoolMat);
 
@@ -3137,22 +3827,182 @@ export function createMountainMap(scene) {
     root.add(new THREE.Mesh(wfInnerGeo, waterfallMat));
     disposableGeos.push(wfMainGeo, wfInnerGeo);
 
-    // Suyun Ana Mağara gölüne düştüğü noktada beyaz köpük dalgası
-    const splashGeo = new THREE.RingGeometry(2.5, 11.5, 24);
+    // Suyun Ana Mağara gölüne düştüğü noktada canlı köpük dalgası
+    const splashGeo = new THREE.RingGeometry(1.8, 15.5, 32);
     splashGeo.rotateX(-Math.PI / 2);
-    const splashMat = new THREE.MeshBasicMaterial({
-      color: 0xdff6ff,
+    const splashMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.45,
+      depthWrite: false,
       side: THREE.DoubleSide,
-      depthWrite: false
+      uniforms: { uTime: caveWaterShared.uTime },
+      vertexShader: `
+        varying vec2 vLocalXZ;
+        void main() {
+          vLocalXZ = position.xz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vLocalXZ;
+        void main() {
+          float r = length(vLocalXZ) / 15.5;
+          float ang = atan(vLocalXZ.y, vLocalXZ.x);
+          float w = 0.5 + 0.5 * sin(r * 16.0 - uTime * 5.8 + sin(ang * 5.0) * 1.1);
+          float fade = smoothstep(0.08, 0.25, r) * (1.0 - smoothstep(0.45, 1.0, r));
+          gl_FragColor = vec4(vec3(0.86, 0.97, 1.0), fade * (0.35 + 0.45 * w));
+        }
+      `
     });
     const splashMesh = new THREE.Mesh(splashGeo, splashMat);
-    splashMesh.position.set(lakeHitX, MAIN_CAVE.lakeY + 0.25, lakeHitZ);
+    splashMesh.position.set(lakeHitX, MAIN_CAVE.lakeY + 0.28, lakeHitZ);
     root.add(splashMesh);
     disposableGeos.push(splashGeo);
     disposableMats.push(splashMat);
   }
+
+  // J) MAĞARA ATMOSFERİ: ŞELALE SU BUHARI / SPREY BULUTLARI + BİYOLÜMİNESANS SPOR PARÇACIKLARI (GPU-Animasyonlu)
+  const caveSpraySpots = [
+    { x: 72.0, y: MAIN_CAVE.lakeY + 1.0, z: UPPER_CAVE.shaftBotZ, r: 16.0, h: 24.0, count: 95 },
+    { x: UPPER_CAVE.shaftTopX, y: UPPER_CAVE.waterY + 1.0, z: UPPER_CAVE.shaftTopZ, r: 18.0, h: 14.0, count: 45 },
+    ...foamSpots.map((fs) => ({ x: fs.x, y: fs.y + 0.5, z: fs.z, r: Math.max(4.5, fs.r * 0.9), h: 10.5, count: 15 }))
+  ];
+  const sprayTotal = caveSpraySpots.reduce((acc, s) => acc + s.count, 0);
+  const sprayPos = new Float32Array(sprayTotal * 3);
+  const spraySeed = new Float32Array(sprayTotal);
+  const spraySpan = new Float32Array(sprayTotal * 2); // [riseH, spreadR]
+  const sprayRand = mulberry32(81247);
+  let spPtr = 0;
+  caveSpraySpots.forEach((sp) => {
+    for (let i = 0; i < sp.count; i++) {
+      const a = sprayRand() * Math.PI * 2;
+      const rr = Math.pow(sprayRand(), 0.7) * sp.r * 0.65;
+      sprayPos[spPtr * 3] = sp.x + Math.cos(a) * rr;
+      sprayPos[spPtr * 3 + 1] = sp.y;
+      sprayPos[spPtr * 3 + 2] = sp.z + Math.sin(a) * rr;
+      spraySeed[spPtr] = sprayRand();
+      spraySpan[spPtr * 2] = sp.h * (0.7 + sprayRand() * 0.6);
+      spraySpan[spPtr * 2 + 1] = sp.r * (0.45 + sprayRand() * 0.75);
+      spPtr++;
+    }
+  });
+  const sprayGeo = new THREE.BufferGeometry();
+  sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+  sprayGeo.setAttribute('aSeed', new THREE.BufferAttribute(spraySeed, 1));
+  sprayGeo.setAttribute('aSpan', new THREE.BufferAttribute(spraySpan, 2));
+  const sprayMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uTime: caveWaterShared.uTime },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aSeed;
+      attribute vec2 aSpan;
+      varying float vAlpha;
+      void main() {
+        float life = fract(aSeed + uTime * (0.24 + fract(aSeed * 7.13) * 0.18));
+        float ang = aSeed * 62.83 + life * 1.4;
+        vec3 p = position;
+        p.y += pow(life, 0.82) * aSpan.x;
+        p.x += cos(ang) * life * aSpan.y;
+        p.z += sin(ang) * life * aSpan.y;
+
+        float fade = smoothstep(0.0, 0.22, life) * (1.0 - smoothstep(0.45, 1.0, life));
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float distFade = 1.0 - smoothstep(180.0, 420.0, -mvPos.z);
+        vAlpha = fade * distFade * 0.34;
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp((14.0 + life * 22.0) * (170.0 / max(-mvPos.z, 18.0)), 4.0, 58.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float soft = pow(1.0 - d, 2.2);
+        gl_FragColor = vec4(vec3(0.76, 0.92, 0.97), soft * vAlpha);
+      }
+    `
+  });
+  const caveSprayPoints = new THREE.Points(sprayGeo, sprayMat);
+  caveSprayPoints.frustumCulled = false;
+  root.add(caveSprayPoints);
+  disposableGeos.push(sprayGeo);
+  disposableMats.push(sprayMat);
+
+  // Mağara içi yavaş süzülen biyolüminesans spor / toz tanecikleri (Ana Mağara + Üst Şelale Mağarası)
+  const sporeCount = 420;
+  const sporePos = new Float32Array(sporeCount * 3);
+  const sporePhase = new Float32Array(sporeCount);
+  const sporeRand = mulberry32(39417);
+  for (let i = 0; i < sporeCount; i++) {
+    if (i < 310) {
+      // Ana Mağara kubbesi içi
+      const ang = sporeRand() * Math.PI * 2;
+      const rad = Math.pow(sporeRand(), 0.58) * (MAIN_CAVE.hallRadius - 14.0);
+      const maxH = MAIN_CAVE.hallHeight * Math.sqrt(Math.max(0.05, 1.0 - (rad / MAIN_CAVE.hallRadius) ** 2));
+      sporePos[i * 3] = Math.cos(ang) * rad;
+      sporePos[i * 3 + 1] = MAIN_CAVE.lakeY + 4.0 + sporeRand() * (maxH - 8.0);
+      sporePos[i * 3 + 2] = Math.sin(ang) * rad;
+    } else {
+      // Üst Şelale Mağarası içi
+      const ang = sporeRand() * Math.PI * 2;
+      const rad = Math.pow(sporeRand(), 0.6) * (UPPER_CAVE.radius - 12.0);
+      sporePos[i * 3] = UPPER_CAVE.cx + Math.cos(ang) * rad;
+      sporePos[i * 3 + 1] = UPPER_CAVE.floorY + 3.0 + sporeRand() * 64.0;
+      sporePos[i * 3 + 2] = UPPER_CAVE.cz + Math.sin(ang) * rad * 0.9;
+    }
+    sporePhase[i] = sporeRand() * Math.PI * 2;
+  }
+  const sporeGeo = new THREE.BufferGeometry();
+  sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
+  sporeGeo.setAttribute('aPhase', new THREE.BufferAttribute(sporePhase, 1));
+  const sporeMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: caveWaterShared.uTime },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aPhase;
+      varying float vAlpha;
+      varying float vTint;
+      void main() {
+        vec3 p = position;
+        float t = uTime * 0.35 + aPhase;
+        p.x += sin(t * 1.1 + aPhase) * 3.2;
+        p.y += cos(t * 0.8 + aPhase * 1.7) * 2.4;
+        p.z += sin(t * 0.9 - aPhase * 1.3) * 3.2;
+
+        float twinkle = 0.45 + 0.55 * sin(uTime * 1.9 + aPhase * 7.0);
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float distFade = 1.0 - smoothstep(140.0, 340.0, -mvPos.z);
+        vAlpha = twinkle * distFade * 0.62;
+        vTint = fract(aPhase * 5.37);
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp((2.6 + vTint * 2.4) * (200.0 / max(-mvPos.z, 20.0)), 1.5, 7.5);
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      varying float vTint;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float core = pow(1.0 - d, 2.2);
+        vec3 col = mix(vec3(0.28, 0.92, 0.82), vec3(0.86, 0.95, 0.68), step(0.72, vTint));
+        gl_FragColor = vec4(col, core * vAlpha);
+      }
+    `
+  });
+  const caveSporePoints = new THREE.Points(sporeGeo, sporeMat);
+  caveSporePoints.frustumCulled = false;
+  root.add(caveSporePoints);
+  disposableGeos.push(sporeGeo);
+  disposableMats.push(sporeMat);
 
   // --- 4) ZİRVE ARENASI YIPRANMIŞ TAŞ PLAKALAR & KENAR BORDÜRÜ ---
   const arenaRand = mulberry32(88241);
@@ -3169,6 +4019,8 @@ export function createMountainMap(scene) {
     metalness: 0.04,
     flatShading: true
   });
+  patchTriplanarRockDetail(wornSlabMat, { scale: 0.14, normalStrength: 0.44, roughVariance: 0.16, colorStrength: 0.12 });
+  patchTriplanarRockDetail(dustedStoneMat, { scale: 0.12, normalStrength: 0.42, roughVariance: 0.16, colorStrength: 0.11 });
   disposableMats.push(wornSlabMat, dustedStoneMat);
 
   const slabGeo = new THREE.CylinderGeometry(1.0, 1.06, 0.34, 6);
@@ -3230,6 +4082,7 @@ export function createMountainMap(scene) {
     metalness: 0.02,
     flatShading: true
   });
+  patchTriplanarRockDetail(dustMoundMat, { scale: 0.18, normalStrength: 0.30, roughVariance: 0.12, colorStrength: 0.09 });
   disposableGeos.push(dustMoundGeo);
   disposableMats.push(dustMoundMat);
 
@@ -3250,10 +4103,7 @@ export function createMountainMap(scene) {
   dustInst.instanceMatrix.needsUpdate = true;
   root.add(dustInst);
 
-  // --- 5) ENGEBELİ KABUKLU LAV TABANI VE BAZALT PLATFORMLAR ---
-  const lavaTex = createLavaCrustTextures();
-  disposableTexs.push(lavaTex.diffuse, lavaTex.emissive);
-
+  // --- 5) ÖZEL GLSL AKIŞKAN MAGMA / LAV DENİZİ, YÜKSELEN KOR KIVILCIMLARI VE BAZALT PLATFORMLAR ---
   const lavaGeo = new THREE.RingGeometry(
     MOUNTAIN_CONFIG.baseRadius - 20.0,
     MOUNTAIN_CONFIG.basinOuterRadius + 150.0,
@@ -3267,17 +4117,213 @@ export function createMountainMap(scene) {
   }
   lavaGeo.computeVertexNormals();
 
-  const lavaMat = new THREE.MeshStandardMaterial({
-    map: lavaTex.diffuse,
-    emissiveMap: lavaTex.emissive,
-    emissive: new THREE.Color(0xffffff),
-    emissiveIntensity: 1.55,
-    roughness: 0.62,
-    metalness: 0.08
+  const lavaUniforms = {
+    uTime: { value: 0.0 },
+    uFogColor: { value: new THREE.Color(0x523938) },
+    uFogDensity: { value: 0.00118 },
+    uSunDir: { value: mountainSunDir.clone() },
+    uBaseRadius: { value: MOUNTAIN_CONFIG.baseRadius },
+    uChunkPos: { value: new THREE.Vector2(FALLEN_CHUNK.x, FALLEN_CHUNK.z) },
+    uChunkRad: { value: FALLEN_CHUNK.radius },
+    uTowers: {
+      value: giantLavaTowers.slice(0, 8).map((t) => new THREE.Vector3(t.x, t.z, t.baseRadius))
+    }
+  };
+
+  const lavaMat = new THREE.ShaderMaterial({
+    uniforms: lavaUniforms,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform vec3 uSunDir;
+      uniform float uBaseRadius;
+      uniform vec2 uChunkPos;
+      uniform float uChunkRad;
+      uniform vec3 uTowers[8];
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      float noise2D(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float fbm2(vec2 p) {
+        mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+        return 0.66 * noise2D(p) + 0.34 * noise2D(m * p * 2.04 + vec2(13.7, 7.3));
+      }
+
+      float fbm3(vec2 p) {
+        float v = 0.0;
+        float a = 0.56;
+        mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 3; i++) {
+          v += a * noise2D(p);
+          p = m * p * 2.04 + vec2(13.7, 7.3);
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 p = vWorldPos.xz;
+        float r = length(p);
+
+        // Yavaş akışkan kıvrımlı magma domain warp + çift yönlü akış (optimize 2+3 oktav)
+        vec2 flowUV = p * 0.011;
+        float warpX = fbm2(flowUV * 1.15 + vec2(uTime * 0.032, -uTime * 0.019));
+        float warpY = fbm2(flowUV * 1.15 + vec2(-uTime * 0.022, uTime * 0.028) + vec2(5.2, 9.1));
+        vec2 warped = flowUV + vec2(warpX, warpY) * 1.35;
+
+        // Kırık bazalt kabuk plakaları vs sıcak erimiş magma damarları
+        float baseField = fbm3(warped * 1.55 + vec2(uTime * 0.018, uTime * 0.012));
+        float veinA = 1.0 - abs(noise2D(warped * 3.1 - vec2(uTime * 0.045, -uTime * 0.026)) * 2.0 - 1.0);
+        float veinB = 1.0 - abs(noise2D(warped * 5.8 + vec2(-uTime * 0.035, uTime * 0.042) + 4.3) * 2.0 - 1.0);
+        float cracks = max(pow(veinA, 3.2), pow(veinB, 4.0) * 0.82);
+
+        // Kıyı (dağ tabanı), 8 dev lav kulesi ve Kopmuş Dağ Parçası etrafında kaynayan sıcak magma halkası
+        float shoreHeat = exp(-max(r - (uBaseRadius - 8.0), 0.0) * 0.032);
+        float chunkHeat = exp(-max(length(p - uChunkPos) - uChunkRad * 0.85, 0.0) * 0.042);
+        float towerHeat = 0.0;
+        for (int ti = 0; ti < 8; ti++) {
+          towerHeat += exp(-max(length(p - uTowers[ti].xy) - uTowers[ti].z * 0.85, 0.0) * 0.036);
+        }
+        float edgeChurn = clamp(shoreHeat + chunkHeat * 1.15 + towerHeat, 0.0, 1.0);
+
+        // Soğumuş koyu bazalt kabuğu (0) -> kor kızıl (0.4) -> parlak turuncu (0.7) -> sarı-kor çekirdek (1.0)
+        float heat = clamp(baseField * 0.62 + cracks * 0.68 + edgeChurn * 0.42 - 0.16, 0.0, 1.0);
+        float pulse = 0.90 + 0.12 * sin(uTime * 1.85 + baseField * 7.5 + r * 0.015);
+        heat = clamp(heat * pulse, 0.0, 1.0);
+
+        // Bazalt kabuğunda ince yüzey kabartması (soğuk plaka gölgelenmesi)
+        float crustMask = 1.0 - smoothstep(0.18, 0.50, heat);
+        float crustGrain = noise2D(p * 0.18 + vec2(warpX * 2.0));
+        vec3 crustCol = mix(vec3(0.055, 0.032, 0.032), vec3(0.15, 0.07, 0.055), crustGrain);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float fresnel = pow(1.0 - max(V.y, 0.0), 3.0);
+        crustCol += vec3(0.14, 0.05, 0.025) * fresnel;
+
+        // Sıcak akışkan magma renk rampası (Bloom için kalibre HDR — beyaza patlamaz!)
+        vec3 deepRed = vec3(0.68, 0.10, 0.01);
+        vec3 hotOrange = vec3(1.18, 0.42, 0.03);
+        vec3 brightGold = vec3(1.38, 0.94, 0.24);
+
+        vec3 magmaCol = mix(crustCol, deepRed, smoothstep(0.18, 0.44, heat));
+        magmaCol = mix(magmaCol, hotOrange, smoothstep(0.42, 0.72, heat));
+        magmaCol = mix(magmaCol, brightGold, smoothstep(0.72, 0.96, heat));
+
+        // Magma damarlarında hafif parlayan ısı kıvılcımı
+        float hotSpots = smoothstep(0.84, 0.98, cracks * baseField * 1.35 + edgeChurn * 0.35);
+        magmaCol += vec3(0.32, 0.20, 0.04) * hotSpots * (1.0 - crustMask);
+
+        // Sahne FogExp2 ile birebir uyumlu volkanik sis
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        vec3 finalCol = mix(magmaCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `
   });
   root.add(new THREE.Mesh(lavaGeo, lavaMat));
   disposableGeos.push(lavaGeo);
   disposableMats.push(lavaMat);
+
+  // GPU-animasyonlu yükselen volkanik kor kıvılcımları ve kül tanecikleri (sadece sis altı y < 272m)
+  const emberCount = 900;
+  const emberPos = new Float32Array(emberCount * 3);
+  const emberPhase = new Float32Array(emberCount);
+  const emberSize = new Float32Array(emberCount);
+  const emberRand = mulberry32(55129);
+  for (let i = 0; i < emberCount; i++) {
+    const ang = emberRand() * Math.PI * 2;
+    const rad = 525.0 + Math.pow(emberRand(), 0.78) * 740.0;
+    emberPos[i * 3] = Math.cos(ang) * rad;
+    emberPos[i * 3 + 1] = emberRand() * 255.0;
+    emberPos[i * 3 + 2] = Math.sin(ang) * rad;
+    emberPhase[i] = emberRand() * Math.PI * 2;
+    emberSize[i] = 2.4 + emberRand() * 4.8;
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  emberGeo.setAttribute('aPhase', new THREE.BufferAttribute(emberPhase, 1));
+  emberGeo.setAttribute('aSize', new THREE.BufferAttribute(emberSize, 1));
+  const emberUniforms = {
+    uTime: { value: 0.0 }
+  };
+  const emberMat = new THREE.ShaderMaterial({
+    uniforms: emberUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      uniform float uTime;
+      attribute float aPhase;
+      attribute float aSize;
+      varying float vAlpha;
+      varying float vHeat;
+      void main() {
+        vec3 p = position;
+        float speed = 6.5 + fract(aPhase * 3.17) * 9.5;
+        float h = mod(p.y + uTime * speed, 258.0);
+        p.y = 4.0 + h;
+        float swirl = uTime * (0.45 + fract(aPhase * 1.9) * 0.55) + aPhase;
+        p.x += sin(swirl) * (5.5 + h * 0.04);
+        p.z += cos(swirl * 0.85) * (5.5 + h * 0.04);
+
+        // Lav yüzeyinden yumuşak doğuş, sis kuşağının altında (y≈262m) tamamen sönme
+        float birth = smoothstep(4.0, 26.0, p.y);
+        float mistFade = 1.0 - smoothstep(200.0, 262.0, p.y);
+        float flicker = 0.62 + 0.38 * sin(uTime * 5.8 + aPhase * 11.0);
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float distFade = 1.0 - smoothstep(420.0, 980.0, -mvPos.z);
+        vAlpha = birth * mistFade * flicker * distFade * 0.82;
+        vHeat = clamp(1.0 - h / 210.0, 0.0, 1.0);
+
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp(aSize * (280.0 / max(-mvPos.z, 25.0)), 1.5, 9.5);
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      varying float vHeat;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float core = pow(1.0 - d, 2.1);
+        vec3 col = mix(vec3(0.95, 0.30, 0.05), vec3(1.25, 0.85, 0.25), vHeat * core);
+        gl_FragColor = vec4(col, core * vAlpha);
+      }
+    `
+  });
+  const emberPoints = new THREE.Points(emberGeo, emberMat);
+  emberPoints.frustumCulled = false;
+  root.add(emberPoints);
+  disposableGeos.push(emberGeo);
+  disposableMats.push(emberMat);
 
   // Keskin, çok yüzeyli sivri volkanik bazalt kule/iğne geometrisi (y=0 taban -> y=1 sivri uç)
   function createJaggedSpireGeometry() {
@@ -3341,8 +4387,17 @@ export function createMountainMap(scene) {
   const jaggedSpireMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.88,
-    metalness: 0.14,
+    metalness: 0.08,
     flatShading: true
+  });
+  patchTriplanarRockDetail(jaggedSpireMat, {
+    rockStyle: 1,
+    scale: 0.072,
+    normalStrength: 0.58,
+    roughVariance: 0.16,
+    colorStrength: 0.18,
+    heatMaxY: MOUNTAIN_CONFIG.mistMinY,
+    heatStrength: 0.82
   });
   disposableGeos.push(jaggedSpireGeo);
   disposableMats.push(jaggedSpireMat);
@@ -3350,10 +4405,20 @@ export function createMountainMap(scene) {
   // A) Konabilir ünik lav adaları (InstancedMesh ile yüksek performans + kırıklı etek kayaları)
   const platGeo = new THREE.CylinderGeometry(1.0, 1.24, 1.0, 7);
   const platMat = new THREE.MeshStandardMaterial({
-    color: 0x2b292e,
-    roughness: 0.88,
-    metalness: 0.12,
+    color: 0x1d1a1e,
+    roughness: 0.89,
+    metalness: 0.08,
     flatShading: true
+  });
+  patchTriplanarRockDetail(platMat, {
+    rockStyle: 1,
+    scale: 0.085,
+    normalStrength: 0.55,
+    roughVariance: 0.16,
+    colorStrength: 0.16,
+    heatMaxY: 110.0,
+    heatStrength: 0.72,
+    heatSideOnly: 1.0
   });
   disposableGeos.push(platGeo);
   disposableMats.push(platMat);
@@ -3562,9 +4627,9 @@ export function createMountainMap(scene) {
     const colors = [];
     const indices = [];
 
-    const colBase = new THREE.Color(0x3a201b); // Lav yansıması alan koyu taban
-    const colMid = new THREE.Color(0x282b33);  // Sisin altı sert volkanik bazalt
-    const colTip = new THREE.Color(0x4b515d);  // Sisin üstüne çıkan aşınmış sivri kaya ucu
+    const colBase = new THREE.Color(0x2c110c); // Lavdan çıkan kor kızıl-yanık taban
+    const colMid = new THREE.Color(0x181a20);  // Sisin altı sert siyah volkanik bazalt
+    const colTip = new THREE.Color(0x2e333d);  // Sisin üstüne çıkan soğuk sivri kaya ucu
     const tmpC = new THREE.Color();
 
     // Ana gövde + referanstaki gibi üst üste binmiş eğik kaya kaburga/diş katmanları
@@ -3635,11 +4700,20 @@ export function createMountainMap(scene) {
 
   const giantTowerMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.86,
-    metalness: 0.12,
+    roughness: 0.87,
+    metalness: 0.08,
     flatShading: true
   });
-  patchTriplanarRockDetail(giantTowerMat, { scale: 0.045, normalStrength: 0.46, roughVariance: 0.18 });
+  patchTriplanarRockDetail(giantTowerMat, {
+    rockStyle: 1,
+    scale: 0.048,
+    macroScale: 0.018,
+    normalStrength: 0.62,
+    roughVariance: 0.16,
+    colorStrength: 0.20,
+    heatMaxY: MOUNTAIN_CONFIG.mistMinY,
+    heatStrength: 0.96
+  });
   disposableMats.push(giantTowerMat);
 
   // Her dev kulenin ana gövdesi + yanlarına kaynaşmış katmanlı keskin kaya dişleri (referans görseldeki katmanlı siluet)
@@ -3721,6 +4795,13 @@ export function createMountainMap(scene) {
       metalness: 0.08,
       flatShading: true
     });
+    patchTriplanarRockDetail(chunkMat, {
+      scale: 0.09,
+      normalStrength: 0.82,
+      roughVariance: 0.20,
+      colorStrength: 0.18,
+      lavaGlowHeight: 85.0
+    });
     const chunkMesh = new THREE.Mesh(chunkGeo, chunkMat);
     chunkMesh.position.set(FALLEN_CHUNK.x, fcBaseY + FALLEN_CHUNK.height * 0.24, FALLEN_CHUNK.z);
     chunkMesh.rotation.set(0.12, FALLEN_CHUNK.angle + 0.5, -0.14);
@@ -3728,17 +4809,38 @@ export function createMountainMap(scene) {
     disposableGeos.push(chunkGeo);
     disposableMats.push(chunkMat);
 
-    // Düşme/çarpma noktasında parlayan kızgın magma halkası
-    const impactRingGeo = new THREE.RingGeometry(FALLEN_CHUNK.radius * 0.88, FALLEN_CHUNK.radius * 1.42, 28);
+    // Düşme/çarpma noktasında yumuşak kaynayan magma dalga halkası (düz turuncu çıkartma yerine organik geçiş)
+    const impactRingGeo = new THREE.RingGeometry(FALLEN_CHUNK.radius * 0.78, FALLEN_CHUNK.radius * 1.62, 36);
     impactRingGeo.rotateX(-Math.PI / 2);
-    const impactRingMat = new THREE.MeshBasicMaterial({
-      color: 0xffaa22,
+    const impactRingMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: lavaUniforms.uTime },
       transparent: true,
-      opacity: 0.65,
-      side: THREE.DoubleSide
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vLocalXZ;
+        void main() {
+          vLocalXZ = position.xz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vLocalXZ;
+        void main() {
+          float r = length(vLocalXZ);
+          float normR = clamp((r - ${ (FALLEN_CHUNK.radius * 0.78).toFixed(2) }) / ${ (FALLEN_CHUNK.radius * 0.84).toFixed(2) }, 0.0, 1.0);
+          float ang = atan(vLocalXZ.y, vLocalXZ.x);
+          float wave = 0.5 + 0.5 * sin(normR * 12.0 - uTime * 2.8 + sin(ang * 5.0) * 1.2);
+          float fade = smoothstep(0.0, 0.22, normR) * (1.0 - smoothstep(0.38, 1.0, normR));
+          vec3 col = mix(vec3(1.15, 0.34, 0.04), vec3(1.35, 0.88, 0.22), wave * (1.0 - normR));
+          gl_FragColor = vec4(col, fade * (0.42 + 0.32 * wave));
+        }
+      `
     });
     const impactRing = new THREE.Mesh(impactRingGeo, impactRingMat);
-    impactRing.position.set(FALLEN_CHUNK.x, fcBaseY + 1.2, FALLEN_CHUNK.z);
+    impactRing.position.set(FALLEN_CHUNK.x, fcBaseY + 1.35, FALLEN_CHUNK.z);
     root.add(impactRing);
     disposableGeos.push(impactRingGeo);
     disposableMats.push(impactRingMat);
@@ -3754,7 +4856,7 @@ export function createMountainMap(scene) {
     flatShading: true,
     side: THREE.DoubleSide
   });
-  patchTriplanarRockDetail(monolithMat, { scale: 0.05, normalStrength: 0.45, roughVariance: 0.16 });
+  patchTriplanarRockDetail(monolithMat, { scale: 0.06, macroScale: 0.024, normalStrength: 0.86, roughVariance: 0.20, colorStrength: 0.18 });
   disposableMats.push(monolithMat);
 
   summitMonoliths.forEach((spec, idx) => {
@@ -3782,6 +4884,7 @@ export function createMountainMap(scene) {
     metalness: 0.08,
     flatShading: true
   });
+  patchTriplanarRockDetail(rubbleMat, { scale: 0.14, normalStrength: 0.46, roughVariance: 0.18, colorStrength: 0.14 });
   disposableGeos.push(rubbleGeo);
   disposableMats.push(rubbleMat);
 
@@ -3808,117 +4911,1367 @@ export function createMountainMap(scene) {
   rubbleInst.instanceMatrix.needsUpdate = true;
   root.add(rubbleInst);
 
-  // --- 7) ORTA-ÜST KUŞAK: UÇAN ADALAR (KONULABİLİR + DEKORATİF) ---
-  const islandUnderGeo = new THREE.ConeGeometry(1.0, 1.0, 11);
-  islandUnderGeo.rotateX(Math.PI);
-  const islandTopGeo = new THREE.CylinderGeometry(1.0, 1.04, 3.0, 11);
+  // --- 7) ORTA-ÜST KUŞAK: AVATAR SKY ISLAND UÇAN ADALAR, SARMAŞIK KÖPRÜLER & SATÜRN ASTEROİTLERİ ---
+  // Avatar Hallelujah Mountains konsepti: dik yontulmuş uçurum kaya sütunu, sıcak kumtaşı + sarkan yosun dokusu,
+  // gür yuvarlak orman ağaçları, altlarından sarkan kökler ve komşu adaları bağlayan organik sarmaşık ağları.
+  function createSkyIslandCliffGeometry(seed) {
+    const radial = 14;
+    const rings = 7;
+    const positions = [];
+    const indices = [];
 
-  const rockBarrenMat = new THREE.MeshStandardMaterial({
-    color: 0x7a7672,
-    roughness: 0.88,
-    metalness: 0.08,
+    // t=0 üst kenar (y=0), t=1 alt sivri uç (y=-1.0) — dik uçurum profili sonra kırıklı daralma
+    for (let ri = 0; ri <= rings; ri++) {
+      const t = ri / rings;
+      const y = -t;
+      // Üst %45 dik uçurum duvarı, sonra organik daralan kaya kökü
+      const baseRad =
+        t < 0.42
+          ? 1.0 - t * 0.18 + Math.sin(t * 7.5 + seed) * 0.06
+          : Math.max(0.06, Math.pow(1.0 - (t - 0.42) / 0.58, 0.78) * 0.92);
+
+      for (let si = 0; si < radial; si++) {
+        const ang = (si / radial) * Math.PI * 2;
+        const rib =
+          Math.sin(ang * 3.0 + seed) * 0.14 +
+          Math.cos(ang * 5.0 - seed * 1.7 + t * 1.8) * 0.09 +
+          Math.sin(ang * 7.0 + t * 4.5 + seed * 0.6) * 0.05;
+        const ledge = t > 0.08 && t < 0.88 ? Math.sin(t * 16.0 + ang * 2.0 + seed) * 0.055 : 0.0;
+        const r = Math.max(0.04, baseRad * (1.0 + rib + ledge));
+        const px = Math.cos(ang) * r + Math.sin(seed + t * 2.6) * 0.06 * t;
+        const pz = Math.sin(ang) * r + Math.cos(seed * 1.3 + t * 2.2) * 0.06 * t;
+        const py = y + (t > 0.05 && t < 0.95 ? Math.sin(ang * 4.0 + seed) * 0.035 : 0.0);
+        positions.push(px, py, pz);
+      }
+    }
+
+    const tipIdx = (rings + 1) * radial;
+    positions.push(Math.sin(seed) * 0.08, -1.08, Math.cos(seed) * 0.08);
+
+    for (let ri = 0; ri < rings; ri++) {
+      for (let si = 0; si < radial; si++) {
+        const nSi = (si + 1) % radial;
+        const a = ri * radial + si;
+        const b = ri * radial + nSi;
+        const c = (ri + 1) * radial + si;
+        const d = (ri + 1) * radial + nSi;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+    const lastRing = rings * radial;
+    for (let si = 0; si < radial; si++) {
+      const nSi = (si + 1) % radial;
+      indices.push(lastRing + si, lastRing + nSi, tipIdx);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    const nonIdx = geo.toNonIndexed();
+    nonIdx.computeVertexNormals();
+    geo.dispose();
+    return nonIdx;
+  }
+
+  function createSkyIslandTopGeometry() {
+    const geo = new THREE.CylinderGeometry(1.02, 1.07, 3.2, 14, 1);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const r = Math.hypot(x, z);
+      if (r > 0.2) {
+        const ang = Math.atan2(z, x);
+        const w = 1.0 + Math.sin(ang * 3.0 + 0.5) * 0.08 + Math.cos(ang * 5.0 - 0.8) * 0.045;
+        pos.setX(i, x * w);
+        pos.setZ(i, z * w);
+        // Sadece alt kenar sarkması; üst düzlem konma yüksekliğini (topY) korur
+        if (y < 0) pos.setY(i, y - (Math.sin(ang * 4.0) * 0.5 + 0.5) * 1.1);
+      }
+    }
+    const nonIdx = geo.toNonIndexed();
+    nonIdx.computeVertexNormals();
+    geo.dispose();
+    return nonIdx;
+  }
+
+  const skyIslandUnderGeos = [
+    createSkyIslandCliffGeometry(1.3),
+    createSkyIslandCliffGeometry(4.7),
+    createSkyIslandCliffGeometry(8.9)
+  ];
+  const islandTopGeo = createSkyIslandTopGeometry();
+
+  // Avatar Sky Island: Sıcak aşınmış kumtaşı / kireçtaşı uçurum + aşağı sarkan doğal yosun örtüsü (Stil 2)
+  const skyIslandCliffMat = new THREE.MeshStandardMaterial({
+    color: 0x7a6a56,
+    roughness: 0.91,
+    metalness: 0.03,
     flatShading: true
   });
-  const rockTopBarrenMat = new THREE.MeshStandardMaterial({
-    color: 0x9b948a,
-    roughness: 0.85,
-    metalness: 0.06,
-    flatShading: true
+  patchTriplanarRockDetail(skyIslandCliffMat, {
+    rockStyle: 2,
+    scale: 0.072,
+    macroScale: 0.022,
+    normalStrength: 0.62,
+    roughVariance: 0.14,
+    colorStrength: 0.22,
+    mossStrength: 0.88
   });
+
+  // Avatar Sky Island üst yosunlu orman zemini
   const lushTopMat = new THREE.MeshStandardMaterial({
-    color: 0x3b7a47,
+    color: 0x2f6127,
+    roughness: 0.93,
+    metalness: 0.02,
+    flatShading: true
+  });
+  patchTriplanarRockDetail(lushTopMat, {
+    rockStyle: 2,
+    scale: 0.13,
+    normalStrength: 0.44,
+    roughVariance: 0.14,
+    colorStrength: 0.16,
+    mossStrength: 0.92
+  });
+
+  // Satürn Halkası & yüksek irtifa çıplak uzay asteroitleri (tamamen ayrı mineral kaya materyali — Stil 3)
+  const saturnAsteroidMat = new THREE.MeshStandardMaterial({
+    color: 0x525660,
     roughness: 0.86,
-    metalness: 0.04,
+    metalness: 0.14,
     flatShading: true
   });
-  const treeFoliageGeo = new THREE.ConeGeometry(1.0, 2.8, 6);
-  const treeFoliageMat = new THREE.MeshStandardMaterial({
-    color: 0x265c36,
+  const saturnTopMat = new THREE.MeshStandardMaterial({
+    color: 0x676b74,
     roughness: 0.88,
+    metalness: 0.10,
     flatShading: true
   });
-  disposableGeos.push(islandUnderGeo, islandTopGeo, treeFoliageGeo);
-  disposableMats.push(rockBarrenMat, rockTopBarrenMat, lushTopMat, treeFoliageMat);
+  patchTriplanarRockDetail(saturnAsteroidMat, {
+    rockStyle: 3,
+    scale: 0.088,
+    normalStrength: 0.58,
+    roughVariance: 0.16,
+    colorStrength: 0.18
+  });
+  patchTriplanarRockDetail(saturnTopMat, {
+    rockStyle: 3,
+    scale: 0.105,
+    normalStrength: 0.50,
+    roughVariance: 0.14,
+    colorStrength: 0.15
+  });
 
-  const treeTransforms = [];
+  // Gür Pandora ağaç gövdeleri + çok tonlu yuvarlak orman taçları + sarkan kök/sarmaşıklar
+  const treeTrunkGeo = new THREE.CylinderGeometry(0.18, 0.36, 1.0, 5);
+  const treeTrunkMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2c1e,
+    roughness: 0.94,
+    metalness: 0.02,
+    flatShading: true
+  });
+  const canopyGeo = new THREE.IcosahedronGeometry(1.0, 1);
+  // Organik sıkışık ağaç tacı silueti
+  {
+    const cp = canopyGeo.attributes.position;
+    for (let i = 0; i < cp.count; i++) {
+      const vx = cp.getX(i);
+      const vy = cp.getY(i);
+      const vz = cp.getZ(i);
+      const bump = 1.0 + Math.sin(vx * 4.2 + vy * 3.1) * 0.14 + Math.cos(vz * 3.8 - vx * 2.5) * 0.11;
+      cp.setXYZ(i, vx * bump * 1.15, vy * bump * 0.78, vz * bump * 1.15);
+    }
+    canopyGeo.computeVertexNormals();
+  }
+  const canopyMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.90,
+    metalness: 0.02,
+    flatShading: true
+  });
+  const underRootGeo = new THREE.CylinderGeometry(0.07, 0.24, 1.0, 4);
+  const vineWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x2d4123,
+    roughness: 0.93,
+    metalness: 0.02,
+    flatShading: true
+  });
+  const vineLeafGeo = new THREE.DodecahedronGeometry(1.0, 0);
+  const vineLeafMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.90,
+    metalness: 0.02,
+    flatShading: true
+  });
+
+  disposableGeos.push(
+    ...skyIslandUnderGeos,
+    islandTopGeo,
+    treeTrunkGeo,
+    canopyGeo,
+    underRootGeo,
+    vineLeafGeo
+  );
+  disposableMats.push(
+    skyIslandCliffMat,
+    lushTopMat,
+    saturnAsteroidMat,
+    saturnTopMat,
+    treeTrunkMat,
+    canopyMat,
+    vineWoodMat,
+    vineLeafMat
+  );
+
+  const trunkTransforms = [];
+  const canopyTransforms = [];
+  const rootHangTransforms = [];
   const treeRand = mulberry32(5519);
+  const junglePalette = [
+    new THREE.Color(0x1b4c21), // Derin zümrüt orman
+    new THREE.Color(0x2a6929), // Canlı yaprak yeşili
+    new THREE.Color(0x3f7e2d), // Güneş alan yosun tepesi
+    new THREE.Color(0x163d23)  // Gölgeli sık çalı
+  ];
 
-  landableIslands.forEach((isl) => {
-    const grp = new THREE.Group();
-    grp.position.set(isl.x, isl.topY, isl.z);
-    grp.rotation.y = isl.rotY;
+  // Yüksek performans için tüm 58 konulabilir adayı 6 adet InstancedMesh'te topla (116 draw call -> 6 draw call!)
+  const lushTopList = [];
+  const barrenTopList = [];
+  const lushUnderBuckets = [[], [], []];
+  const barrenUnderList = [];
 
-    const topDeck = new THREE.Mesh(islandTopGeo, isl.lush ? lushTopMat : rockTopBarrenMat);
-    topDeck.scale.set(isl.radius, 1.0, isl.radius);
-    topDeck.position.y = -1.5;
-    grp.add(topDeck);
-
-    const underRock = new THREE.Mesh(islandUnderGeo, rockBarrenMat);
-    underRock.scale.set(isl.radius * 0.98, isl.depth, isl.radius * 0.98);
-    underRock.position.y = -2.8 - isl.depth * 0.5;
-    grp.add(underRock);
-
-    root.add(grp);
+  landableIslands.forEach((isl, islIdx) => {
+    const visualDepth = isl.lush ? isl.depth * 1.42 : isl.depth * 1.05;
+    if (isl.lush) {
+      lushTopList.push(isl);
+      lushUnderBuckets[islIdx % skyIslandUnderGeos.length].push({ isl, visualDepth });
+    } else {
+      barrenTopList.push(isl);
+      barrenUnderList.push({ isl, visualDepth });
+    }
 
     if (isl.lush) {
-      const tCount = 8;
-      for (let t = 0; t < tCount; t++) {
-        const ta = (t / tCount) * Math.PI * 2 + treeRand() * 0.4;
-        const tr = isl.radius * (0.68 + treeRand() * 0.18);
-        const s = 2.4 + treeRand() * 2.0;
-        treeTransforms.push({
-          x: isl.x + Math.cos(ta) * tr,
-          y: isl.topY + s * 1.3,
-          z: isl.z + Math.sin(ta) * tr,
-          s
+      // 1) Adanın dış çemberinde çok katmanlı doğal orman ağaçları (ortadaki konma alanı açık kalır)
+      const treeCount = 6 + Math.floor(isl.radius * 0.13);
+      for (let t = 0; t < treeCount; t++) {
+        const ta = (t / treeCount) * Math.PI * 2 + (treeRand() - 0.5) * 0.44;
+        const tr = isl.radius * (0.64 + treeRand() * 0.25);
+        const tx = isl.x + Math.cos(ta) * tr;
+        const tz = isl.z + Math.sin(ta) * tr;
+        const trunkH = 3.2 + treeRand() * 4.4;
+        const leanX = (treeRand() - 0.5) * 0.28 + Math.cos(ta) * 0.14;
+        const leanZ = (treeRand() - 0.5) * 0.28 + Math.sin(ta) * 0.14;
+
+        trunkTransforms.push({
+          x: tx,
+          y: isl.topY + trunkH * 0.46,
+          z: tz,
+          sx: 1.0 + treeRand() * 0.65,
+          sy: trunkH,
+          sz: 1.0 + treeRand() * 0.65,
+          rx: leanZ,
+          ry: treeRand() * Math.PI * 2,
+          rz: -leanX
+        });
+
+        // Her ağaçta 1-2 üst üste binmiş doğal taç kümesi
+        const crownR = 2.8 + treeRand() * 2.9;
+        const topX = tx + Math.sin(leanX) * trunkH * 0.5;
+        const topZ = tz + Math.sin(leanZ) * trunkH * 0.5;
+        canopyTransforms.push({
+          x: topX,
+          y: isl.topY + trunkH + crownR * 0.35,
+          z: topZ,
+          sx: crownR * (0.95 + treeRand() * 0.3),
+          sy: crownR * (0.72 + treeRand() * 0.28),
+          sz: crownR * (0.95 + treeRand() * 0.3),
+          ry: treeRand() * Math.PI * 2,
+          colIdx: Math.floor(treeRand() * junglePalette.length)
+        });
+        if (treeRand() > 0.35) {
+          const subAng = treeRand() * Math.PI * 2;
+          const subR = crownR * 0.72;
+          canopyTransforms.push({
+            x: topX + Math.cos(subAng) * crownR * 0.58,
+            y: isl.topY + trunkH + crownR * 0.12,
+            z: topZ + Math.sin(subAng) * crownR * 0.58,
+            sx: subR * 1.08,
+            sy: subR * 0.76,
+            sz: subR * 1.08,
+            ry: treeRand() * Math.PI * 2,
+            colIdx: Math.floor(treeRand() * junglePalette.length)
+          });
+        }
+      }
+
+      // 2) Uçurum kenarından aşağıya doğru taşan yoğun yeşil çalı/sarmaşık yastıkları (Avatar silueti)
+      const rimBushCount = 5 + Math.floor(treeRand() * 4);
+      for (let b = 0; b < rimBushCount; b++) {
+        const ba = (b / rimBushCount) * Math.PI * 2 + treeRand() * 0.5;
+        const br = isl.radius * (0.92 + treeRand() * 0.12);
+        const bs = 2.6 + treeRand() * 2.8;
+        canopyTransforms.push({
+          x: isl.x + Math.cos(ba) * br,
+          y: isl.topY - 1.2 - treeRand() * 3.8,
+          z: isl.z + Math.sin(ba) * br,
+          sx: bs * 1.15,
+          sy: bs * 0.65,
+          sz: bs * 1.15,
+          ry: treeRand() * Math.PI * 2,
+          colIdx: Math.floor(treeRand() * junglePalette.length)
+        });
+      }
+
+      // 3) Adanın altından boşluğa sarkan uzun kök & sarmaşık saçakları
+      const rootCount = 4 + Math.floor(treeRand() * 4);
+      for (let r = 0; r < rootCount; r++) {
+        const ra = treeRand() * Math.PI * 2;
+        const rr = isl.radius * (0.14 + treeRand() * 0.52);
+        const len = 16.0 + treeRand() * 38.0;
+        const attachY = isl.topY - visualDepth * (0.48 + treeRand() * 0.42);
+        rootHangTransforms.push({
+          x: isl.x + Math.cos(ra) * rr,
+          y: attachY - len * 0.5,
+          z: isl.z + Math.sin(ra) * rr,
+          sx: 0.75 + treeRand() * 1.15,
+          sy: len,
+          sz: 0.75 + treeRand() * 1.15,
+          rx: (treeRand() - 0.5) * 0.12,
+          ry: treeRand() * Math.PI * 2,
+          rz: (treeRand() - 0.5) * 0.12
         });
       }
     }
   });
 
-  if (treeTransforms.length > 0) {
-    const treeInst = new THREE.InstancedMesh(treeFoliageGeo, treeFoliageMat, treeTransforms.length);
-    treeTransforms.forEach((tr, idx) => {
-      dummy.position.set(tr.x, tr.y, tr.z);
-      dummy.rotation.set(0, idx * 1.1, 0);
-      dummy.scale.set(tr.s, tr.s, tr.s);
+  if (lushTopList.length > 0) {
+    const lushTopInst = new THREE.InstancedMesh(islandTopGeo, lushTopMat, lushTopList.length);
+    lushTopList.forEach((isl, idx) => {
+      dummy.position.set(isl.x, isl.topY - 1.55, isl.z);
+      dummy.rotation.set(0, isl.rotY, 0);
+      dummy.scale.set(isl.radius, 1.0, isl.radius);
       dummy.updateMatrix();
-      treeInst.setMatrixAt(idx, dummy.matrix);
+      lushTopInst.setMatrixAt(idx, dummy.matrix);
     });
-    treeInst.instanceMatrix.needsUpdate = true;
-    root.add(treeInst);
+    lushTopInst.instanceMatrix.needsUpdate = true;
+    root.add(lushTopInst);
   }
 
+  if (barrenTopList.length > 0) {
+    const barrenTopInst = new THREE.InstancedMesh(islandTopGeo, saturnTopMat, barrenTopList.length);
+    barrenTopList.forEach((isl, idx) => {
+      dummy.position.set(isl.x, isl.topY - 1.55, isl.z);
+      dummy.rotation.set(0, isl.rotY, 0);
+      dummy.scale.set(isl.radius, 1.0, isl.radius);
+      dummy.updateMatrix();
+      barrenTopInst.setMatrixAt(idx, dummy.matrix);
+    });
+    barrenTopInst.instanceMatrix.needsUpdate = true;
+    root.add(barrenTopInst);
+  }
+
+  lushUnderBuckets.forEach((bucket, bIdx) => {
+    if (bucket.length === 0) return;
+    const inst = new THREE.InstancedMesh(skyIslandUnderGeos[bIdx], skyIslandCliffMat, bucket.length);
+    bucket.forEach(({ isl, visualDepth }, idx) => {
+      dummy.position.set(isl.x, isl.topY - 2.6, isl.z);
+      dummy.rotation.set(0, isl.rotY, 0);
+      dummy.scale.set(isl.radius * 0.99, visualDepth, isl.radius * 0.99);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
+  });
+
+  if (barrenUnderList.length > 0) {
+    const barrenUnderInst = new THREE.InstancedMesh(skyIslandUnderGeos[0], saturnAsteroidMat, barrenUnderList.length);
+    barrenUnderList.forEach(({ isl, visualDepth }, idx) => {
+      dummy.position.set(isl.x, isl.topY - 2.6, isl.z);
+      dummy.rotation.set(0, isl.rotY, 0);
+      dummy.scale.set(isl.radius * 0.99, visualDepth, isl.radius * 0.99);
+      dummy.updateMatrix();
+      barrenUnderInst.setMatrixAt(idx, dummy.matrix);
+    });
+    barrenUnderInst.instanceMatrix.needsUpdate = true;
+    root.add(barrenUnderInst);
+  }
+
+  // Dekoratif kayaları ayır: Orta kuşak yosunlu Sky Island parçaları vs Yüksek dağ geçiş kayaları & Satürn asteroitleri
   const decoRockGeo = new THREE.DodecahedronGeometry(1.0, 0);
   disposableGeos.push(decoRockGeo);
-  const decoInst = new THREE.InstancedMesh(decoRockGeo, rockBarrenMat, decorativeRocks.length);
-  const lushDecoIndices = [];
-  decorativeRocks.forEach((dr, idx) => {
-    dummy.position.set(dr.x, dr.y, dr.z);
-    dummy.rotation.set(dr.rotX || 0.2, dr.rotY, dr.rotZ || 0.15);
-    dummy.scale.set(dr.radius * (dr.sx || 1.0), dr.depth * 0.65, dr.radius * (dr.sz || 1.0));
-    dummy.updateMatrix();
-    decoInst.setMatrixAt(idx, dummy.matrix);
-    if (dr.lush) lushDecoIndices.push(idx);
+  const saturnDecoList = [];
+  const lushDecoList = [];
+  decorativeRocks.forEach((dr) => {
+    if (!dr.forceAsteroid && (dr.lush || dr.y < 765.0)) lushDecoList.push(dr);
+    else saturnDecoList.push(dr);
   });
+
+  // Dağ yamacındaki üst boşluğu (y = 615m – 835m) kırıp derinleştiren çıkıntılı uçurum kaya dişleri / rafları
+  {
+    const cragRand = mulberry32(84217);
+    const cragTransforms = [];
+    for (let i = 0; i < 42; i++) {
+      const y = 618.0 + cragRand() * 212.0;
+      const ang = (i / 42) * Math.PI * 2 + (cragRand() - 0.5) * 0.14;
+      const mR = approxMountainRadiusAtY(y);
+      const cx = Math.cos(ang) * (mR - 2.0);
+      const cz = Math.sin(ang) * (mR - 2.0);
+      if (cx < -205.0 && y > 745.0 && y < 875.0 && Math.abs(cz - UPPER_CAVE.mouthZ) < 95.0) continue;
+      const sx = 12.0 + cragRand() * 14.0;
+      const sy = 5.5 + cragRand() * 8.5;
+      const sz = 10.0 + cragRand() * 13.0;
+      cragTransforms.push({
+        x: cx + Math.cos(ang) * (sx * 0.35),
+        y,
+        z: cz + Math.sin(ang) * (sx * 0.35),
+        sx,
+        sy,
+        sz,
+        rx: (cragRand() - 0.5) * 0.35,
+        ry: ang + cragRand() * 0.8,
+        rz: (cragRand() - 0.5) * 0.35
+      });
+    }
+    if (cragTransforms.length > 0) {
+      const wallCragInst = new THREE.InstancedMesh(decoRockGeo, saturnAsteroidMat, cragTransforms.length);
+      cragTransforms.forEach((cr, idx) => {
+        dummy.position.set(cr.x, cr.y, cr.z);
+        dummy.rotation.set(cr.rx, cr.ry, cr.rz);
+        dummy.scale.set(cr.sx, cr.sy, cr.sz);
+        dummy.updateMatrix();
+        wallCragInst.setMatrixAt(idx, dummy.matrix);
+      });
+      wallCragInst.instanceMatrix.needsUpdate = true;
+      root.add(wallCragInst);
+    }
+  }
+
+  // Satürn halkası asteroitleri (tumblingDecoItems bu instanced mesh üzerinde döner)
+  const decoInst = new THREE.InstancedMesh(decoRockGeo, saturnAsteroidMat, Math.max(1, saturnDecoList.length));
+  const tumblingDecoItems = [];
+  const tumbleRand = mulberry32(66191);
+  if (saturnDecoList.length === 0) {
+    decoInst.count = 0;
+  } else {
+    saturnDecoList.forEach((dr, idx) => {
+      dummy.position.set(dr.x, dr.y, dr.z);
+      dummy.rotation.set(dr.rotX || 0.2, dr.rotY, dr.rotZ || 0.15);
+      dummy.scale.set(dr.radius * (dr.sx || 1.0), dr.depth * 0.65, dr.radius * (dr.sz || 1.0));
+      dummy.updateMatrix();
+      decoInst.setMatrixAt(idx, dummy.matrix);
+      if (dr.y > 760.0) {
+        tumblingDecoItems.push({
+          idx,
+          dr,
+          sx: dr.radius * (dr.sx || 1.0),
+          sy: dr.depth * 0.65,
+          sz: dr.radius * (dr.sz || 1.0),
+          spinX: (tumbleRand() - 0.5) * 0.26,
+          spinY: (tumbleRand() - 0.5) * 0.34,
+          spinZ: (tumbleRand() - 0.5) * 0.22
+        });
+      }
+    });
+  }
   decoInst.instanceMatrix.needsUpdate = true;
   root.add(decoInst);
 
-  if (lushDecoIndices.length > 0) {
-    const capGeo = new THREE.CylinderGeometry(0.85, 0.95, 0.35, 7);
-    disposableGeos.push(capGeo);
-    const capInst = new THREE.InstancedMesh(capGeo, lushTopMat, lushDecoIndices.length);
-    lushDecoIndices.forEach((drIdx, i) => {
-      const dr = decorativeRocks[drIdx];
-      dummy.position.set(dr.x, dr.y + dr.depth * 0.42, dr.z);
-      dummy.rotation.set(0, dr.rotY, 0);
-      dummy.scale.set(dr.radius * 0.9, 2.0, dr.radius * 0.9);
+  // Orta kuşak Avatar yosunlu uçan kaya adacıkları (dikey uzatılmış uçurum parçaları + üst yeşil örtü + sarkan kök)
+  if (lushDecoList.length > 0) {
+    const lushDecoInst = new THREE.InstancedMesh(decoRockGeo, skyIslandCliffMat, lushDecoList.length);
+    lushDecoList.forEach((dr, idx) => {
+      dummy.position.set(dr.x, dr.y, dr.z);
+      dummy.rotation.set((dr.rotX || 0) * 0.25, dr.rotY, (dr.rotZ || 0) * 0.25);
+      dummy.scale.set(dr.radius * (dr.sx || 1.0), dr.depth * 0.92, dr.radius * (dr.sz || 1.0));
       dummy.updateMatrix();
-      capInst.setMatrixAt(i, dummy.matrix);
+      lushDecoInst.setMatrixAt(idx, dummy.matrix);
+
+      if (dr.lush) {
+        // Üstüne yumuşak orman çalısı örtüsü ekle
+        canopyTransforms.push({
+          x: dr.x,
+          y: dr.y + dr.depth * 0.66,
+          z: dr.z,
+          sx: dr.radius * 0.88,
+          sy: dr.radius * 0.52,
+          sz: dr.radius * 0.88,
+          ry: dr.rotY,
+          colIdx: idx % junglePalette.length
+        });
+        if (dr.radius > 7.2) {
+          const rLen = 10.0 + (idx % 5) * 4.5;
+          rootHangTransforms.push({
+            x: dr.x,
+            y: dr.y - dr.depth * 0.72 - rLen * 0.5,
+            z: dr.z,
+            sx: 0.55,
+            sy: rLen,
+            sz: 0.55,
+            rx: 0.04,
+            ry: dr.rotY,
+            rz: -0.04
+          });
+        }
+      }
     });
-    capInst.instanceMatrix.needsUpdate = true;
-    root.add(capInst);
+    lushDecoInst.instanceMatrix.needsUpdate = true;
+    root.add(lushDecoInst);
   }
+
+  // --- 7A-HERO) GÖKYÜZÜ SIĞINAĞI: ORTASI GÖLLÜ DEV AVATAR ADASI + 2 İNCE ŞELALELİ BESLEYİCİ ADA ---
+  {
+    const gl = GRAND_LAKE_ISLAND;
+    const grandGrp = new THREE.Group();
+    grandGrp.position.set(gl.cx, gl.topY, gl.cz);
+    grandGrp.rotation.y = gl.rotY;
+    root.add(grandGrp);
+
+    // 1) Göl çukuru oyulmuş + sağ tarafı geniş yeşil çimenlikli üst ada yüzeyi (kuş bakışı taslağa birebir!)
+    const gRadSegs = 48;
+    const gRingSegs = 18;
+    const deckPos = [];
+    const deckCols = [];
+    const deckIdx = [];
+    const colMeadow = new THREE.Color(0x326f2b);
+    const colBank = new THREE.Color(0x275722);
+    const colRimGrass = new THREE.Color(0x22491f);
+    const colShore = new THREE.Color(0x8a7d61);
+    const colShallowBed = new THREE.Color(0x29868a);
+    const colDeepBed = new THREE.Color(0x104152);
+    const tmpGC = new THREE.Color();
+
+    function evalGrandOutline(ang) {
+      const contour = 1.0 + Math.sin(ang * 2.0 + 0.45) * 0.065 + Math.cos(ang * 3.0 - 0.85) * 0.045;
+      return { ox: Math.cos(ang) * gl.rx * contour, oz: Math.sin(ang) * gl.rz * contour };
+    }
+
+    for (let ri = 0; ri <= gRingSegs; ri++) {
+      const u = ri / gRingSegs;
+      for (let si = 0; si <= gRadSegs; si++) {
+        const ang = (si / gRadSegs) * Math.PI * 2;
+        const out = evalGrandOutline(ang);
+        const lx = out.ox * u;
+        const lz = out.oz * u;
+        const lakeD = evalGrandIslandLakeDepth(lx, lz);
+        let ly = 0.0;
+        if (lakeD > 0.01) {
+          ly = -0.25 - lakeD;
+          const dNorm = THREE.MathUtils.clamp(lakeD / 2.65, 0.0, 1.0);
+          if (dNorm < 0.28) {
+            tmpGC.copy(colShore).lerp(colShallowBed, dNorm / 0.28);
+          } else {
+            tmpGC.copy(colShallowBed).lerp(colDeepBed, (dNorm - 0.28) / 0.72);
+          }
+        } else {
+          // Dış orman kenarı hafif tepecikli, iç sağ çimenlik düz konulabilir, en dış dudak uçuruma yumuşak kıvrılır
+          const rimLift = THREE.MathUtils.smoothstep(u, 0.72, 0.93) * 1.65 * (1.0 - THREE.MathUtils.smoothstep(u, 0.94, 1.0));
+          const cliffDrop = THREE.MathUtils.smoothstep(u, 0.94, 1.0) * 3.4;
+          const micro = Math.sin(lx * 0.09) * Math.cos(lz * 0.09) * 0.28 * (1.0 - THREE.MathUtils.smoothstep(u, 0.88, 1.0));
+          ly = rimLift - cliffDrop + micro;
+          const bankT = THREE.MathUtils.smoothstep(u, 0.58, 0.96);
+          tmpGC.copy(colMeadow).lerp(colBank, bankT * 0.75).lerp(colRimGrass, THREE.MathUtils.smoothstep(u, 0.92, 1.0));
+        }
+        deckPos.push(lx, ly, lz);
+        deckCols.push(tmpGC.r, tmpGC.g, tmpGC.b);
+      }
+    }
+    const gStride = gRadSegs + 1;
+    for (let ri = 0; ri < gRingSegs; ri++) {
+      for (let si = 0; si < gRadSegs; si++) {
+        const a = ri * gStride + si;
+        const b = a + gStride;
+        const c = b + 1;
+        const d = a + 1;
+        // ri === 0 merkez kutup noktasıdır: a ve d çakıştığı için sadece tek dejenere-olmayan üçgen ekle
+        if (ri === 0) {
+          deckIdx.push(a, c, b);
+        } else {
+          deckIdx.push(a, d, b, d, c, b);
+        }
+      }
+    }
+    const grandDeckGeo = new THREE.BufferGeometry();
+    grandDeckGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
+    grandDeckGeo.setAttribute('color', new THREE.Float32BufferAttribute(deckCols, 3));
+    grandDeckGeo.setIndex(deckIdx);
+    const grandDeckFlat = grandDeckGeo.toNonIndexed();
+    grandDeckFlat.computeVertexNormals();
+    grandDeckGeo.dispose();
+
+    const grandDeckMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.02,
+      flatShading: true
+    });
+    patchTriplanarRockDetail(grandDeckMat, {
+      rockStyle: 2,
+      scale: 0.095,
+      normalStrength: 0.42,
+      roughVariance: 0.14,
+      colorStrength: 0.14,
+      mossStrength: 0.22
+    });
+    grandGrp.add(new THREE.Mesh(grandDeckFlat, grandDeckMat));
+    disposableGeos.push(grandDeckFlat);
+    disposableMats.push(grandDeckMat);
+
+    // 2) Heybetli Avatar uçurum altı (98m derinlikte yontulmuş eliptik kaya kütlesi)
+    const uRad = 24;
+    const uRings = 8;
+    const uPos = [];
+    const uIdx = [];
+    for (let ri = 0; ri <= uRings; ri++) {
+      const t = ri / uRings;
+      const ly = -2.8 - t * gl.depth;
+      const scaleProfile =
+        t < 0.36
+          ? 1.0 - t * 0.14 + Math.sin(t * 9.0 + 1.2) * 0.045
+          : Math.max(0.06, Math.pow(1.0 - (t - 0.36) / 0.64, 0.80) * 0.94);
+      for (let si = 0; si < uRad; si++) {
+        const ang = (si / uRad) * Math.PI * 2;
+        const out = evalGrandOutline(ang);
+        const rib =
+          t < 0.05
+            ? 0.0
+            : Math.sin(ang * 5.0 + 1.7) * 0.09 + Math.cos(ang * 8.0 + t * 2.5) * 0.055;
+        const mult = Math.max(0.05, scaleProfile * (1.0 + rib));
+        uPos.push(out.ox * mult, ly, out.oz * mult);
+      }
+    }
+    const uTipIdx = (uRings + 1) * uRad;
+    uPos.push(-6.0, -2.8 - gl.depth - 9.0, 2.0);
+    for (let ri = 0; ri < uRings; ri++) {
+      for (let si = 0; si < uRad; si++) {
+        const nSi = (si + 1) % uRad;
+        const a = ri * uRad + si;
+        const b = ri * uRad + nSi;
+        const c = (ri + 1) * uRad + si;
+        const d = (ri + 1) * uRad + nSi;
+        uIdx.push(a, b, c, b, d, c);
+      }
+    }
+    const uLastRing = uRings * uRad;
+    for (let si = 0; si < uRad; si++) {
+      const nSi = (si + 1) % uRad;
+      uIdx.push(uLastRing + si, uLastRing + nSi, uTipIdx);
+    }
+    const grandUnderGeo = new THREE.BufferGeometry();
+    grandUnderGeo.setAttribute('position', new THREE.Float32BufferAttribute(uPos, 3));
+    grandUnderGeo.setIndex(uIdx);
+    const grandUnderFlat = grandUnderGeo.toNonIndexed();
+    grandUnderFlat.computeVertexNormals();
+    grandUnderGeo.dispose();
+    grandGrp.add(new THREE.Mesh(grandUnderFlat, skyIslandCliffMat));
+    disposableGeos.push(grandUnderFlat);
+
+    // 3) Açık gökyüzü yansımalı berrak turkuaz göl yüzeyi + 2 şelale düşüş halkası
+    const lRad = 36;
+    const lakePos = [gl.lakeCx, gl.waterY - gl.topY, gl.lakeCz];
+    const lakeUv = [0.5, 0.5];
+    const lakeIdx = [];
+    for (let si = 0; si <= lRad; si++) {
+      const ang = (si / lRad) * Math.PI * 2;
+      const shoreWave = 1.0 + Math.sin(ang * 2.0 - 0.5) * 0.075 + Math.cos(ang * 3.0 + 1.1) * 0.055;
+      const px = gl.lakeCx + Math.cos(ang) * gl.lakeRx * shoreWave * 1.03;
+      const pz = gl.lakeCz + Math.sin(ang) * gl.lakeRz * shoreWave * 1.03;
+      lakePos.push(px, gl.waterY - gl.topY, pz);
+      lakeUv.push(0.5 + Math.cos(ang) * 0.5, 0.5 + Math.sin(ang) * 0.5);
+      if (si > 0) lakeIdx.push(0, si + 1, si);
+    }
+    const skyLakeGeo = new THREE.BufferGeometry();
+    skyLakeGeo.setAttribute('position', new THREE.Float32BufferAttribute(lakePos, 3));
+    skyLakeGeo.setAttribute('uv', new THREE.Float32BufferAttribute(lakeUv, 2));
+    skyLakeGeo.setIndex(lakeIdx);
+    skyLakeGeo.computeVertexNormals();
+
+    const sp0 = gl.feeders[0];
+    const sp1 = gl.feeders[1];
+    const skyLakeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: caveWaterShared.uTime,
+        uFogColor: caveWaterShared.uFogColor,
+        uFogDensity: caveWaterShared.uFogDensity,
+        uSunDir: { value: mountainSunDir.clone() },
+        uSplashA: { value: new THREE.Vector2(sp0.spoutX, sp0.spoutZ) },
+        uSplashB: { value: new THREE.Vector2(sp1.spoutX, sp1.spoutZ) }
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vec4 mv = viewMatrix * wp;
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform vec3 uSunDir;
+        uniform vec2 uSplashA;
+        uniform vec2 uSplashB;
+        varying vec3 vWorldPos;
+        varying vec2 vUv;
+        varying float vFogDepth;
+
+        float h21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+        float n2(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x),
+            mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float rNorm = clamp(length((vUv - 0.5) * 2.0), 0.0, 1.0);
+
+          float wA = n2(p * 0.14 + vec2(uTime * 0.36, -uTime * 0.24));
+          float wB = n2(p * 0.28 + vec2(-uTime * 0.30, uTime * 0.34));
+
+          // 2 ince şelalenin göle düştüğü noktalarda zarif eşmerkezli su halkaları
+          float dA = length(p - uSplashA);
+          float dB = length(p - uSplashB);
+          float ringA = smoothstep(0.60, 0.98, sin(dA * 0.85 - uTime * 4.0)) * exp(-dA * 0.085) * 0.45 + exp(-dA * 0.22) * 0.65;
+          float ringB = smoothstep(0.62, 0.98, sin(dB * 0.95 - uTime * 4.5)) * exp(-dB * 0.105) * 0.38 + exp(-dB * 0.26) * 0.55;
+          float splashFoam = clamp(ringA + ringB, 0.0, 0.88);
+
+          vec3 N = normalize(vec3((wA - 0.5) * 0.18 + (wB - 0.5) * 0.12, 1.0, (wB - 0.5) * 0.18 - (wA - 0.5) * 0.12));
+          vec3 viewDiff = cameraPosition - vWorldPos;
+          vec3 V = viewDiff / max(length(viewDiff), 0.0001);
+          float NdotV = clamp(dot(N, V), 0.0, 0.9999);
+          float fresnel = 0.06 + 0.72 * pow(max(1.0 - NdotV, 0.0001), 3.4);
+
+          // Açık mavi-turkuaz berrak gökyüzü gölü + güneş pırıltısı
+          vec3 deepCol = vec3(0.05, 0.42, 0.74);
+          vec3 shallowCol = vec3(0.16, 0.72, 0.84);
+          vec3 skyRefl = vec3(0.58, 0.82, 0.98);
+          vec3 baseCol = mix(deepCol, shallowCol, smoothstep(0.42, 0.96, rNorm));
+          vec3 col = mix(baseCol, skyRefl, fresnel * 0.54);
+
+          vec3 halfSum = normalize(uSunDir) + V;
+          vec3 H = halfSum / max(length(halfSum), 0.0001);
+          float spec = pow(max(dot(N, H), 0.0001), 96.0) * 0.65;
+          col += vec3(1.0, 0.95, 0.84) * spec;
+
+          float shoreFoam = smoothstep(0.84, 0.98, rNorm) * smoothstep(0.35, 0.78, wB) * 0.32;
+          col = mix(col, vec3(0.88, 0.97, 1.0), clamp(splashFoam + shoreFoam, 0.0, 0.9));
+
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          float alpha = mix(0.82, 0.56, smoothstep(0.76, 1.0, rNorm));
+          gl_FragColor = vec4(col, clamp(alpha + splashFoam * 0.16, 0.0, 0.96));
+        }
+      `
+    });
+    const skyLakeMesh = new THREE.Mesh(skyLakeGeo, skyLakeMat);
+    skyLakeMesh.renderOrder = 2;
+    grandGrp.add(skyLakeMesh);
+    disposableGeos.push(skyLakeGeo);
+    disposableMats.push(skyLakeMat);
+
+    // 4) Taslaktaki kuş bakışı ağaç dağılımı: gölün ve sağdaki açık çimenliğin etrafını saran sık çevre ormanı!
+    const gTreeRand = mulberry32(30917);
+    const grandTreeCount = 38;
+    for (let t = 0; t < grandTreeCount; t++) {
+      const ta = (t / grandTreeCount) * Math.PI * 2 + (gTreeRand() - 0.5) * 0.16;
+      const out = evalGrandOutline(ta);
+      // Sağdaki açık çimenlik bölgesinde (lx > 16) ağaçları biraz daha dış kenara çekerek iniş meydanını açık bırak
+      const isRightMeadow = Math.cos(ta) > 0.35 && Math.abs(Math.sin(ta)) < 0.65;
+      const radFrac = isRightMeadow ? 0.80 + gTreeRand() * 0.13 : 0.72 + gTreeRand() * 0.20;
+      const lx = out.ox * radFrac;
+      const lz = out.oz * radFrac;
+      // Göle veya göl kıyısına çok yaklaşan ağacı dışarı it
+      if (evalGrandIslandLakeDepth(lx, lz) > 0.01) continue;
+      if (evalGrandIslandLakeDepth(lx * 0.92, lz * 0.92) > 1.8) continue;
+
+      const wp = gl.localToWorld(lx, 0.6, lz);
+      const trunkH = 3.8 + gTreeRand() * 5.2;
+      const leanX = (gTreeRand() - 0.5) * 0.24;
+      const leanZ = (gTreeRand() - 0.5) * 0.24;
+      trunkTransforms.push({
+        x: wp.x,
+        y: wp.y + trunkH * 0.45,
+        z: wp.z,
+        sx: 1.15 + gTreeRand() * 0.7,
+        sy: trunkH,
+        sz: 1.15 + gTreeRand() * 0.7,
+        rx: leanZ,
+        ry: gTreeRand() * Math.PI * 2,
+        rz: -leanX
+      });
+      const crownR = 3.2 + gTreeRand() * 3.4;
+      canopyTransforms.push({
+        x: wp.x,
+        y: wp.y + trunkH + crownR * 0.32,
+        z: wp.z,
+        sx: crownR * 1.1,
+        sy: crownR * 0.78,
+        sz: crownR * 1.1,
+        ry: gTreeRand() * Math.PI * 2,
+        colIdx: Math.floor(gTreeRand() * junglePalette.length)
+      });
+      if (gTreeRand() > 0.28) {
+        const subA = gTreeRand() * Math.PI * 2;
+        canopyTransforms.push({
+          x: wp.x + Math.cos(subA) * crownR * 0.55,
+          y: wp.y + trunkH + crownR * 0.1,
+          z: wp.z + Math.sin(subA) * crownR * 0.55,
+          sx: crownR * 0.78,
+          sy: crownR * 0.6,
+          sz: crownR * 0.78,
+          ry: gTreeRand() * Math.PI * 2,
+          colIdx: Math.floor(gTreeRand() * junglePalette.length)
+        });
+      }
+    }
+
+    // Büyük adanın uçurum kenar çalıları ve altından sarkan uzun kök saçakları
+    for (let b = 0; b < 20; b++) {
+      const ba = (b / 20) * Math.PI * 2 + gTreeRand() * 0.25;
+      const out = evalGrandOutline(ba);
+      const wp = gl.localToWorld(out.ox * 0.98, -1.8 - gTreeRand() * 3.2, out.oz * 0.98);
+      const bs = 3.2 + gTreeRand() * 3.2;
+      canopyTransforms.push({
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        sx: bs * 1.2,
+        sy: bs * 0.65,
+        sz: bs * 1.2,
+        ry: gTreeRand() * Math.PI * 2,
+        colIdx: Math.floor(gTreeRand() * junglePalette.length)
+      });
+    }
+    for (let r = 0; r < 16; r++) {
+      const ra = gTreeRand() * Math.PI * 2;
+      const out = evalGrandOutline(ra);
+      const frac = 0.18 + gTreeRand() * 0.48;
+      const len = 24.0 + gTreeRand() * 48.0;
+      const wp = gl.localToWorld(out.ox * frac, -gl.depth * (0.45 + gTreeRand() * 0.42), out.oz * frac);
+      rootHangTransforms.push({
+        x: wp.x,
+        y: wp.y - len * 0.5,
+        z: wp.z,
+        sx: 1.0 + gTreeRand() * 1.35,
+        sy: len,
+        sz: 1.0 + gTreeRand() * 1.35,
+        rx: (gTreeRand() - 0.5) * 0.1,
+        ry: gTreeRand() * Math.PI * 2,
+        rz: (gTreeRand() - 0.5) * 0.1
+      });
+    }
+
+    // 5) Göle üstten çok ince, zarif şelale akıtan 2 küçük besleyici ada!
+    const delicateWfMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: caveWaterShared.uTime,
+        uMap: { value: waterfallTex },
+        uFogColor: caveWaterShared.uFogColor,
+        uFogDensity: caveWaterShared.uFogDensity
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying float vFogDepth;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform sampler2D uMap;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        void main() {
+          // Çok ince, hafif ve zarif su tülü ("zayıf ama belirgin şelale")
+          float s1 = texture2D(uMap, vec2(vUv.x, vUv.y * 3.0 + uTime * 0.85)).a;
+          float s2 = texture2D(uMap, vec2(vUv.x * 1.3 + 0.15, vUv.y * 5.0 + uTime * 1.25)).a;
+          float wisps = clamp(s1 * 0.65 + s2 * 0.55, 0.0, 1.0);
+          // Kenarlardan ve en üst/alt ucundan yumuşak incelme (NaN korumalı clamp)
+          float edgeSoft = clamp(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 0.0, 1.0);
+          float topFade = smoothstep(1.0, 0.90, vUv.y);
+          float botFade = smoothstep(0.0, 0.08, vUv.y);
+          float alpha = wisps * pow(max(edgeSoft, 0.0001), 0.85) * topFade * botFade * 0.58;
+          vec3 col = mix(vec3(0.68, 0.90, 0.98), vec3(0.95, 0.99, 1.0), wisps * 0.65);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          col = mix(col, uFogColor, clamp(fogFactor * 0.72, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `
+    });
+    disposableMats.push(delicateWfMat);
+
+    const springPoolGeo = new THREE.CircleGeometry(4.4, 14);
+    springPoolGeo.rotateX(-Math.PI / 2);
+    disposableGeos.push(springPoolGeo);
+
+    gl.feeders.forEach((f, fIdx) => {
+      const fGrp = new THREE.Group();
+      fGrp.position.set(f.x, f.topY, f.z);
+      fGrp.rotation.y = f.rotY;
+
+      const fTop = new THREE.Mesh(islandTopGeo, lushTopMat);
+      fTop.scale.set(f.radius, 0.9, f.radius);
+      fTop.position.y = -1.4;
+      fGrp.add(fTop);
+
+      const fUnder = new THREE.Mesh(skyIslandUnderGeos[(fIdx + 1) % skyIslandUnderGeos.length], skyIslandCliffMat);
+      fUnder.scale.set(f.radius * 0.98, f.depth * 1.38, f.radius * 0.98);
+      fUnder.position.y = -2.3;
+      fGrp.add(fUnder);
+      root.add(fGrp);
+
+      // Besleyici adanın üstüne minik kaynak havuzu + 4 küçük orman ağacı + sarkan kökler
+      const poolMesh = new THREE.Mesh(springPoolGeo, skyLakeMat);
+      poolMesh.position.set(
+        THREE.MathUtils.lerp(f.x, f.spoutX, 0.58),
+        f.topY + 0.15,
+        THREE.MathUtils.lerp(f.z, f.spoutZ, 0.58)
+      );
+      poolMesh.scale.setScalar(fIdx === 0 ? 1.0 : 0.78);
+      root.add(poolMesh);
+
+      for (let t = 0; t < 4; t++) {
+        const ta = (t / 4) * Math.PI * 2 + fIdx * 0.7;
+        const tr = f.radius * 0.56;
+        const tx = f.x + Math.cos(ta) * tr;
+        const tz = f.z + Math.sin(ta) * tr;
+        const th = 2.6 + gTreeRand() * 2.5;
+        trunkTransforms.push({ x: tx, y: f.topY + th * 0.45, z: tz, sx: 0.85, sy: th, sz: 0.85, rx: 0.06, ry: ta, rz: -0.06 });
+        const cr = 2.2 + gTreeRand() * 1.5;
+        canopyTransforms.push({
+          x: tx,
+          y: f.topY + th + cr * 0.3,
+          z: tz,
+          sx: cr * 1.1,
+          sy: cr * 0.75,
+          sz: cr * 1.1,
+          ry: ta,
+          colIdx: (t + fIdx) % junglePalette.length
+        });
+      }
+      for (let r = 0; r < 3; r++) {
+        const ra = r * 2.1 + fIdx;
+        const rLen = 12.0 + r * 5.0;
+        rootHangTransforms.push({
+          x: f.x + Math.cos(ra) * f.radius * 0.32,
+          y: f.topY - f.depth * 0.9 - rLen * 0.5,
+          z: f.z + Math.sin(ra) * f.radius * 0.32,
+          sx: 0.55,
+          sy: rLen,
+          sz: 0.55,
+          rx: 0.04,
+          ry: ra,
+          rz: -0.04
+        });
+      }
+
+      // Çok ince, hafif şelale tülü (üst besleyici adanın kenarından göle doğru hafif kavisle akar)
+      const dropH = f.spoutY - gl.waterY + 1.0;
+      const topW = fIdx === 0 ? 1.55 : 1.15;
+      const botW = fIdx === 0 ? 2.65 : 2.05;
+      const wfGeo = new THREE.CylinderGeometry(topW, botW, dropH, 8, 10, true);
+      const wpAttr = wfGeo.attributes.position;
+      const outDirX = f.spoutX - f.x;
+      const outDirZ = f.spoutZ - f.z;
+      const outLen = Math.hypot(outDirX, outDirZ) || 1.0;
+      const ux = outDirX / outLen;
+      const uz = outDirZ / outLen;
+      for (let vi = 0; vi < wpAttr.count; vi++) {
+        const vy = wpAttr.getY(vi);
+        const fallT = THREE.MathUtils.clamp((dropH * 0.5 - vy) / dropH, 0.0, 1.0);
+        // Suyun kayadan dışa hafifçe sıçrayıp yerçekimiyle dik inmesi
+        const arc = Math.sin(Math.min(1.0, fallT * 1.4) * Math.PI * 0.5) * 2.4;
+        wpAttr.setX(vi, wpAttr.getX(vi) + ux * arc);
+        wpAttr.setZ(vi, wpAttr.getZ(vi) + uz * arc);
+      }
+      wfGeo.computeVertexNormals();
+      const wfMesh = new THREE.Mesh(wfGeo, delicateWfMat);
+      wfMesh.position.set(f.spoutX, (f.spoutY + gl.waterY) * 0.5, f.spoutZ);
+      wfMesh.renderOrder = 3;
+      root.add(wfMesh);
+      disposableGeos.push(wfGeo);
+    });
+  }
+
+  // Ağaç gövdeleri, orman taçları ve sarkan kök InstancedMesh'leri
+  if (trunkTransforms.length > 0) {
+    const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, treeTrunkMat, trunkTransforms.length);
+    trunkTransforms.forEach((tr, idx) => {
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(tr.rx, tr.ry, tr.rz);
+      dummy.scale.set(tr.sx, tr.sy, tr.sz);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(idx, dummy.matrix);
+    });
+    trunkInst.instanceMatrix.needsUpdate = true;
+    root.add(trunkInst);
+  }
+
+  if (canopyTransforms.length > 0) {
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, canopyTransforms.length);
+    canopyTransforms.forEach((cn, idx) => {
+      dummy.position.set(cn.x, cn.y, cn.z);
+      dummy.rotation.set(0, cn.ry, 0);
+      dummy.scale.set(cn.sx, cn.sy, cn.sz);
+      dummy.updateMatrix();
+      canopyInst.setMatrixAt(idx, dummy.matrix);
+      canopyInst.setColorAt(idx, junglePalette[cn.colIdx]);
+    });
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    root.add(canopyInst);
+  }
+
+  if (rootHangTransforms.length > 0) {
+    const rootHangInst = new THREE.InstancedMesh(underRootGeo, vineWoodMat, rootHangTransforms.length);
+    rootHangTransforms.forEach((rh, idx) => {
+      dummy.position.set(rh.x, rh.y, rh.z);
+      dummy.rotation.set(rh.rx, rh.ry, rh.rz);
+      dummy.scale.set(rh.sx, rh.sy, rh.sz);
+      dummy.updateMatrix();
+      rootHangInst.setMatrixAt(idx, dummy.matrix);
+    });
+    rootHangInst.instanceMatrix.needsUpdate = true;
+    root.add(rootHangInst);
+  }
+
+  // --- 7B) AVATAR SARMAŞIK AĞLARI: Komşu Uçan Adaları Birbirine Bağlayan Sarkan Doğal Sarmaşıklar (1 Draw Call!) ---
+  {
+    const vinePositions = [];
+    const vineIndices = [];
+    const vineLeafItems = [];
+    const vineRand = mulberry32(73913);
+    const vStart = new THREE.Vector3();
+    const vEnd = new THREE.Vector3();
+    const vP = new THREE.Vector3();
+    const vNext = new THREE.Vector3();
+    const vTan = new THREE.Vector3();
+    const vSide = new THREE.Vector3();
+    const vBinorm = new THREE.Vector3();
+    const worldUp = new THREE.Vector3(0, 1, 0);
+
+    function appendCatenaryVine(pA, pB, thickness, sagAmount, swayAmp, swayPhase) {
+      const segs = 12;
+      const sides = 4;
+      const baseVert = vinePositions.length / 3;
+
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const arch = 4.0 * t * (1.0 - t);
+        vP.lerpVectors(pA, pB, t);
+        vP.y -= arch * sagAmount;
+
+        // Hafif doğal organik kıvrım
+        const sway = Math.sin(t * Math.PI * 2.0 + swayPhase) * swayAmp * arch;
+        vTan.subVectors(pB, pA).normalize();
+        vSide.crossVectors(vTan, worldUp);
+        if (vSide.lengthSq() < 0.001) vSide.set(1, 0, 0);
+        else vSide.normalize();
+        vP.addScaledVector(vSide, sway);
+
+        // İleri teğet hesabı
+        const tN = Math.min(1.0, t + 0.04);
+        const archN = 4.0 * tN * (1.0 - tN);
+        vNext.lerpVectors(pA, pB, tN);
+        vNext.y -= archN * sagAmount;
+        vNext.addScaledVector(vSide, Math.sin(tN * Math.PI * 2.0 + swayPhase) * swayAmp * archN);
+        if (i < segs) vTan.subVectors(vNext, vP).normalize();
+
+        vBinorm.crossVectors(vSide, vTan).normalize();
+        // Uçlara yakın hafif kalın (kök tutunması), ortada zarif ince
+        const rad = thickness * (0.72 + (1.0 - arch) * 0.55);
+
+        for (let s = 0; s < sides; s++) {
+          const ang = (s / sides) * Math.PI * 2 + t * 1.4;
+          const ca = Math.cos(ang) * rad;
+          const sa = Math.sin(ang) * rad;
+          vinePositions.push(
+            vP.x + vSide.x * ca + vBinorm.x * sa,
+            vP.y + vSide.y * ca + vBinorm.y * sa,
+            vP.z + vSide.z * ca + vBinorm.z * sa
+          );
+        }
+
+        // Sarmaşık boyunca yaprak tutamları serp
+        if (i >= 1 && i <= segs - 1 && (i % 2 === 1 || vineRand() > 0.55)) {
+          vineLeafItems.push({
+            x: vP.x + (vineRand() - 0.5) * 1.2,
+            y: vP.y - 0.4 - vineRand() * 1.1,
+            z: vP.z + (vineRand() - 0.5) * 1.2,
+            s: 1.05 + vineRand() * 1.55,
+            ry: vineRand() * Math.PI * 2,
+            colIdx: Math.floor(vineRand() * junglePalette.length)
+          });
+        }
+      }
+
+      for (let i = 0; i < segs; i++) {
+        for (let s = 0; s < sides; s++) {
+          const ns = (s + 1) % sides;
+          const a = baseVert + i * sides + s;
+          const b = baseVert + i * sides + ns;
+          const c = baseVert + (i + 1) * sides + s;
+          const d = baseVert + (i + 1) * sides + ns;
+          vineIndices.push(a, c, b, b, c, d);
+        }
+      }
+    }
+
+    const lushLandables = landableIslands.filter((isl) => isl.lush);
+    // Göllü Büyük Sığınak Adası'nı da komşu Avatar adalarına sarmaşıklarla bağla!
+    lushLandables.push({
+      x: GRAND_LAKE_ISLAND.cx,
+      y: GRAND_LAKE_ISLAND.topY,
+      z: GRAND_LAKE_ISLAND.cz,
+      topY: GRAND_LAKE_ISLAND.topY,
+      radius: 72.0,
+      depth: GRAND_LAKE_ISLAND.depth,
+      lush: true
+    });
+    // Besleyici 2 küçük şelale adasını da zarif sarmaşıklarla Büyük Göl Adası'na bağla
+    GRAND_LAKE_ISLAND.feeders.forEach((f) => {
+      const targetAnchor = GRAND_LAKE_ISLAND.localToWorld(
+        f.idx === 0 ? -62.0 : 4.0,
+        -6.0,
+        f.idx === 0 ? -32.0 : -46.0
+      );
+      vStart.set(f.x, f.topY - 8.0, f.z);
+      vEnd.set(targetAnchor.x, targetAnchor.y, targetAnchor.z);
+      const span = vStart.distanceTo(vEnd);
+      appendCatenaryVine(vStart, vEnd, 0.36, span * 0.16, 2.0, f.idx * 2.1);
+      vStart.set(f.x + 5.0, f.topY - 11.0, f.z - 4.0);
+      vEnd.set(targetAnchor.x + 8.0, targetAnchor.y - 4.0, targetAnchor.z + 6.0);
+      appendCatenaryVine(vStart, vEnd, 0.28, span * 0.22, 2.4, f.idx * 3.7 + 1.1);
+    });
+    const connectedPairs = new Set();
+
+    // 1) Komşu konulabilir Sky Island'ları çoklu sarmaşık bağlarıyla birleştir
+    for (let i = 0; i < lushLandables.length; i++) {
+      const a = lushLandables[i];
+      const candidates = [];
+      for (let j = 0; j < lushLandables.length; j++) {
+        if (i === j) continue;
+        const b = lushLandables[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        const vert = Math.abs(a.y - b.y);
+        if (dist > 55.0 && dist < 385.0 && vert < 155.0) {
+          candidates.push({ idx: j, b, dist });
+        }
+      }
+      candidates.sort((u, v) => u.dist - v.dist);
+      const maxLinks = Math.min(3, candidates.length);
+      for (let k = 0; k < maxLinks; k++) {
+        const j = candidates[k].idx;
+        const key = i < j ? `${i}_${j}` : `${j}_${i}`;
+        if (connectedPairs.has(key)) continue;
+        connectedPairs.add(key);
+
+        const b = candidates[k].b;
+        // Üst Mağara Batı giriş koridorunun önünden sarmaşık geçirme
+        const midX = (a.x + b.x) * 0.5;
+        const midY = (a.y + b.y) * 0.5;
+        const midZ = (a.z + b.z) * 0.5;
+        if (midX < -225.0 && midY > 755.0 && midY < 870.0 && Math.abs(midZ - UPPER_CAVE.mouthZ) < 100.0) continue;
+
+        const dirX = b.x - a.x;
+        const dirZ = b.z - a.z;
+        const hLen = Math.hypot(dirX, dirZ) || 1.0;
+        const ux = dirX / hLen;
+        const uz = dirZ / hLen;
+        const px = -uz;
+        const pz = ux;
+
+        // Her ada çifti arasında 2-4 farklı sarkma derinliğinde doğal sarmaşık halatı
+        const strandCount = candidates[k].dist < 220.0 ? 3 + (vineRand() > 0.5 ? 1 : 0) : 2;
+        for (let st = 0; st < strandCount; st++) {
+          const latA = (vineRand() - 0.5) * a.radius * 0.9;
+          const latB = (vineRand() - 0.5) * b.radius * 0.9;
+          const dropA = 2.5 + vineRand() * Math.min(a.depth * 0.72, 24.0);
+          const dropB = 2.5 + vineRand() * Math.min(b.depth * 0.72, 24.0);
+
+          vStart.set(a.x + ux * a.radius * 0.85 + px * latA, a.topY - dropA, a.z + uz * a.radius * 0.85 + pz * latA);
+          vEnd.set(b.x - ux * b.radius * 0.85 + px * latB, b.topY - dropB, b.z - uz * b.radius * 0.85 + pz * latB);
+
+          const span = vStart.distanceTo(vEnd);
+          const sag = span * (0.14 + vineRand() * 0.16);
+          const thick = 0.42 + vineRand() * 0.48;
+          appendCatenaryVine(vStart, vEnd, thick, sag, 2.2 + vineRand() * 4.0, vineRand() * Math.PI * 2);
+        }
+      }
+    }
+
+    // 2) Yakındaki yosunlu büyük uçan kaya adacıklarını da en yakın Sky Island'a 1-2 sarmaşıkla bağla
+    for (let i = 0; i < lushDecoList.length; i++) {
+      const dr = lushDecoList[i];
+      if (!dr.lush || dr.radius < 7.0) continue;
+      let bestIsl = null;
+      let bestD = 185.0;
+      for (let j = 0; j < lushLandables.length; j++) {
+        const isl = lushLandables[j];
+        const d = Math.hypot(dr.x - isl.x, dr.y - isl.y, dr.z - isl.z);
+        if (d > isl.radius + dr.radius + 14.0 && d < bestD && Math.abs(dr.y - isl.y) < 80.0) {
+          bestD = d;
+          bestIsl = isl;
+        }
+      }
+      if (!bestIsl) continue;
+
+      const ux = (bestIsl.x - dr.x) / bestD;
+      const uz = (bestIsl.z - dr.z) / bestD;
+      const strands = vineRand() > 0.45 ? 2 : 1;
+      for (let st = 0; st < strands; st++) {
+        vStart.set(dr.x + ux * dr.radius * 0.7, dr.y - vineRand() * dr.depth * 0.4, dr.z + uz * dr.radius * 0.7);
+        vEnd.set(
+          bestIsl.x - ux * bestIsl.radius * 0.85,
+          bestIsl.topY - 3.0 - vineRand() * Math.min(bestIsl.depth * 0.65, 20.0),
+          bestIsl.z - uz * bestIsl.radius * 0.85
+        );
+        const span = vStart.distanceTo(vEnd);
+        appendCatenaryVine(vStart, vEnd, 0.34 + vineRand() * 0.32, span * (0.16 + vineRand() * 0.14), 2.5, vineRand() * 6.28);
+      }
+    }
+
+    if (vineIndices.length > 0) {
+      const vineBridgeGeo = new THREE.BufferGeometry();
+      vineBridgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(vinePositions, 3));
+      vineBridgeGeo.setIndex(vineIndices);
+      vineBridgeGeo.computeVertexNormals();
+      const vineBridgeMesh = new THREE.Mesh(vineBridgeGeo, vineWoodMat);
+      root.add(vineBridgeMesh);
+      disposableGeos.push(vineBridgeGeo);
+    }
+
+    if (vineLeafItems.length > 0) {
+      const vineLeafInst = new THREE.InstancedMesh(vineLeafGeo, vineLeafMat, vineLeafItems.length);
+      vineLeafItems.forEach((lf, idx) => {
+        dummy.position.set(lf.x, lf.y, lf.z);
+        dummy.rotation.set(idx * 0.5, lf.ry, idx * 0.3);
+        dummy.scale.set(lf.s * 1.15, lf.s * 0.75, lf.s * 1.15);
+        dummy.updateMatrix();
+        vineLeafInst.setMatrixAt(idx, dummy.matrix);
+        vineLeafInst.setColorAt(idx, junglePalette[lf.colIdx]);
+      });
+      vineLeafInst.instanceMatrix.needsUpdate = true;
+      if (vineLeafInst.instanceColor) vineLeafInst.instanceColor.needsUpdate = true;
+      root.add(vineLeafInst);
+    }
+  }
+
+  // Yüksek İrtifa Satürn Halkası Yörünge Tozu & Zirve Arenası Rüzgar Parçacıkları (GPU-Animasyonlu)
+  const orbitalDustCount = 760;
+  const oDustPos = new Float32Array(orbitalDustCount * 3);
+  const oDustPhase = new Float32Array(orbitalDustCount);
+  const oDustMode = new Float32Array(orbitalDustCount); // 0 = Satürn halkası buzul/mineral tozu, 1 = Zirve rüzgar tozu
+  const oDustRand = mulberry32(48219);
+  for (let i = 0; i < orbitalDustCount; i++) {
+    if (i < 540) {
+      const ang = oDustRand() * Math.PI * 2;
+      const ringTiltY = Math.sin(ang + 0.65) * 22.0 + Math.cos(ang * 2.0 - 0.4) * 8.0;
+      const y = THREE.MathUtils.clamp(888.0 + ringTiltY + (oDustRand() - 0.5) * 115.0, 805.0, 975.0);
+      const mR = approxMountainRadiusAtY(y);
+      const dist = mR + 55.0 + oDustRand() * 410.0;
+      oDustPos[i * 3] = Math.cos(ang) * dist;
+      oDustPos[i * 3 + 1] = y;
+      oDustPos[i * 3 + 2] = Math.sin(ang) * dist;
+      oDustMode[i] = 0.0;
+    } else {
+      const ang = oDustRand() * Math.PI * 2;
+      const rad = Math.pow(oDustRand(), 0.6) * (MOUNTAIN_CONFIG.arenaFlatRadius + 32.0);
+      oDustPos[i * 3] = Math.cos(ang) * rad;
+      oDustPos[i * 3 + 1] = MOUNTAIN_CONFIG.arenaFloorY + 2.0 + oDustRand() * 54.0;
+      oDustPos[i * 3 + 2] = Math.sin(ang) * rad;
+      oDustMode[i] = 1.0;
+    }
+    oDustPhase[i] = oDustRand() * Math.PI * 2;
+  }
+  const orbitalDustGeo = new THREE.BufferGeometry();
+  orbitalDustGeo.setAttribute('position', new THREE.BufferAttribute(oDustPos, 3));
+  orbitalDustGeo.setAttribute('aPhase', new THREE.BufferAttribute(oDustPhase, 1));
+  orbitalDustGeo.setAttribute('aMode', new THREE.BufferAttribute(oDustMode, 1));
+  const orbitalDustUniforms = { uTime: { value: 0.0 } };
+  const orbitalDustMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: orbitalDustUniforms,
+    vertexShader: `
+      uniform float uTime;
+      attribute float aPhase;
+      attribute float aMode;
+      varying float vAlpha;
+      varying float vMode;
+      void main() {
+        vec3 p = position;
+        if (aMode < 0.5) {
+          // Satürn halkası yavaş yörüngesel dönüş
+          float orbAng = uTime * 0.018;
+          float ca = cos(orbAng);
+          float sa = sin(orbAng);
+          p.xz = mat2(ca, -sa, sa, ca) * p.xz;
+          p.y += sin(uTime * 0.5 + aPhase * 5.0) * 2.2;
+        } else {
+          // Zirve arenası esintisi
+          float wind = uTime * 0.45 + aPhase;
+          p.x += sin(wind) * 10.0;
+          p.z += cos(wind * 0.85) * 10.0;
+          p.y += sin(uTime * 0.9 + aPhase * 4.0) * 2.5;
+        }
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float distFade = 1.0 - smoothstep(260.0, 760.0, -mvPos.z);
+        float glint = 0.52 + 0.48 * sin(uTime * 2.6 + aPhase * 11.0);
+        vAlpha = distFade * glint * (aMode < 0.5 ? 0.62 : 0.48);
+        vMode = aMode;
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp((aMode < 0.5 ? 3.2 : 2.8) * (240.0 / max(-mvPos.z, 22.0)), 1.5, 8.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      varying float vMode;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float core = pow(1.0 - d, 2.1);
+        vec3 col = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.86, 0.64), vMode);
+        gl_FragColor = vec4(col, core * vAlpha);
+      }
+    `
+  });
+  const orbitalDustPoints = new THREE.Points(orbitalDustGeo, orbitalDustMat);
+  orbitalDustPoints.frustumCulled = false;
+  root.add(orbitalDustPoints);
+  disposableGeos.push(orbitalDustGeo);
+  disposableMats.push(orbitalDustMat);
 
   // --- 8) GÖRÜŞÜ TAM KESEN 5 KATMANLI YOĞUN SİS / BULUT BANDI (296m – 342m) ---
   // Alt katmandaki parlak lavın sisin üstünden görülmesini tamamen engeller
@@ -3951,7 +6304,14 @@ export function createMountainMap(scene) {
     mesh.rotation.y = idx * 0.95;
     root.add(mesh);
     disposableMats.push(mat);
-    mistLayers.push({ mesh, mat, baseOpacity: ms.opacity, speed: (idx % 2 === 0 ? 1 : -1) * (0.006 + idx * 0.003) });
+    mistLayers.push({
+      mesh,
+      mat,
+      idx,
+      baseOpacity: ms.opacity,
+      baseColor: new THREE.Color(ms.color),
+      speed: (idx % 2 === 0 ? 1 : -1) * (0.006 + idx * 0.003)
+    });
   });
 
   // --- BİRLEŞİK MAĞARA SDF + PLATO/KULE/KIYI 3D HİBRİT ÇARPIŞMA MOTORU ---
@@ -4074,6 +6434,28 @@ export function createMountainMap(scene) {
       }
     }
 
+    // Göllü Büyük Sığınak Adası + 2 Besleyici Şelale Adası konma/yürüme yüzeyi (göl içi sığ->gövde derinliğinde yürünebilir!)
+    {
+      const gl = GRAND_LAKE_ISLAND;
+      if (y >= gl.topY - 7.5 && gl.topY > bestH) {
+        const { lx, lz } = worldToGrandIslandLocal(x, z);
+        if (evalGrandIslandOuterNorm(lx, lz) <= 0.98) {
+          const surfY = evalGrandIslandSurfaceY(lx, lz);
+          if (y >= surfY - 4.0 && surfY > bestH) {
+            bestH = surfY;
+          }
+        }
+      }
+      for (let i = 0; i < gl.feeders.length; i++) {
+        const f = gl.feeders[i];
+        const dx = x - f.x;
+        const dz = z - f.z;
+        if (dx * dx + dz * dz <= f.radius * f.radius && y >= f.topY - 3.2 && f.topY > bestH) {
+          bestH = f.topY;
+        }
+      }
+    }
+
     // Kopmuş dev dağ parçası üstüne konulabilir yüzey
     {
       const fdx = x - FALLEN_CHUNK.x;
@@ -4179,6 +6561,31 @@ export function createMountainMap(scene) {
         const dx = x - isl.x;
         const dz = z - isl.z;
         if (dx * dx + dz * dz <= rAtY * rAtY) return true;
+      }
+    }
+
+    // 5B) Göllü Büyük Sığınak Adası & 2 Besleyici Şelale Adası katı hacmi
+    {
+      const gl = GRAND_LAKE_ISLAND;
+      if (y <= gl.topY + pad && y >= gl.topY - gl.depth - pad) {
+        const { lx, lz } = worldToGrandIslandLocal(x, z);
+        const depthFrac = THREE.MathUtils.clamp((gl.topY - y) / gl.depth, 0, 1);
+        const scaleLim = Math.max(0.12, 1.0 - depthFrac * 0.86);
+        const norm = evalGrandIslandOuterNorm(lx / scaleLim, lz / scaleLim);
+        if (norm <= 1.0 + pad / 72.0) {
+          const surfY = evalGrandIslandSurfaceY(lx, lz);
+          if (y <= surfY + pad) return true;
+        }
+      }
+      for (let i = 0; i < gl.feeders.length; i++) {
+        const f = gl.feeders[i];
+        if (y <= f.topY + pad && y >= f.topY - f.depth - pad) {
+          const depthFrac = THREE.MathUtils.clamp((f.topY - y) / f.depth, 0, 1);
+          const rAtY = f.radius * (1.0 - depthFrac * 0.88) + pad;
+          const dx = x - f.x;
+          const dz = z - f.z;
+          if (dx * dx + dz * dz <= rAtY * rAtY) return true;
+        }
       }
     }
 
@@ -4369,11 +6776,22 @@ export function createMountainMap(scene) {
       }
 
       // E) Mağara dış duvar ve kubbe tavanı SDF sınırı
+      // Yürünebilir/kayılabilir mağara tabanlarında (ör. sis altı pusu mağaraları) +0.1 yukarı itmesi yerine
+      // taban hizasına yumuşak otur ki enterGroundContact otomatik kayma/konmayı algılasın!
       if (pos.y < surfY - 1.5 && caveSD > -radius) {
         computeCaveInwardNormal(pos.x, pos.y, pos.z, tmpNormal);
-        const push = caveSD + radius + 0.1;
-        pos.addScaledVector(tmpNormal, push);
-        if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+        const walkableCaveFloor = tmpNormal.y > 0.72 ? getCaveFloorIfInside(pos.x, pos.y, pos.z) : null;
+        if (walkableCaveFloor !== null) {
+          const minY = walkableCaveFloor + radius - 0.02;
+          if (pos.y < minY) {
+            pos.y = minY;
+            if (vel.y < 0) vel.y = 0;
+          }
+        } else {
+          const push = caveSD + radius + 0.1;
+          pos.addScaledVector(tmpNormal, push);
+          if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+        }
       }
 
       if (caveSD < 2.8) {
@@ -4511,6 +6929,50 @@ export function createMountainMap(scene) {
       }
     }
 
+    // 3B) Göllü Büyük Sığınak Adası & 2 Besleyici Şelale Adası göl tabanı + alt gövde çarpışması
+    {
+      const gl = GRAND_LAKE_ISLAND;
+      if (pos.y < gl.topY + radius && pos.y > gl.topY - gl.depth - radius) {
+        const { lx, lz } = worldToGrandIslandLocal(pos.x, pos.z);
+        const topNorm = evalGrandIslandOuterNorm(lx, lz);
+        const surfY = evalGrandIslandSurfaceY(lx, lz);
+        // Üst göl tabanı / çimenlik zemin koruması (uçuşta dalış yaparken adanın içine girmez ve kayarak konmayı tetikler!)
+        if (topNorm <= 0.99 && pos.y >= surfY - 6.5 && pos.y < surfY + radius - 0.02) {
+          pos.y = surfY + radius - 0.02;
+          if (vel && vel.y < 0) vel.y = 0;
+        } else if (pos.y < surfY - 0.8) {
+          const depthFrac = THREE.MathUtils.clamp((gl.topY - pos.y) / gl.depth, 0, 1);
+          const scaleLim = Math.max(0.12, 1.0 - depthFrac * 0.86);
+          const norm = evalGrandIslandOuterNorm(lx / scaleLim, lz / scaleLim);
+          const limit = 1.0 + radius / 70.0;
+          if (norm < limit) {
+            const dx = pos.x - gl.cx;
+            const dz = pos.z - gl.cz;
+            const dist = Math.max(0.001, Math.hypot(dx, dz));
+            tmpNormal.set(dx / dist, -0.42, dz / dist).normalize();
+            pos.addScaledVector(tmpNormal, (limit - norm) * 68.0 * scaleLim + 0.2);
+            if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+          }
+        }
+      }
+      for (let i = 0; i < gl.feeders.length; i++) {
+        const f = gl.feeders[i];
+        if (pos.y < f.topY - 0.6 && pos.y > f.topY - f.depth - radius) {
+          const depthFrac = THREE.MathUtils.clamp((f.topY - pos.y) / f.depth, 0, 1);
+          const rAtY = f.radius * (1.0 - depthFrac * 0.88) + radius;
+          const dx = pos.x - f.x;
+          const dz = pos.z - f.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < rAtY * rAtY) {
+            const dist = Math.max(0.001, Math.sqrt(distSq));
+            tmpNormal.set(dx / dist, -0.45, dz / dist).normalize();
+            pos.addScaledVector(tmpNormal, rAtY - dist + 0.15);
+            if (applySmoothGraze(vel, tmpNormal, speedScaleRef)) collided = true;
+          }
+        }
+      }
+    }
+
     // 4) Büyük dekoratif uçan kayalar (yalnızca uçan ada kuşağında kontrol edilir — yüksek performans)
     if (pos.y >= 490.0 && pos.y <= 980.0) {
       for (let i = 0; i < decorativeRocks.length; i++) {
@@ -4597,18 +7059,32 @@ export function createMountainMap(scene) {
     return 'Lav Tabanı';
   }
 
-  const cLowerZenith = new THREE.Color(0x404956);
-  const cLowerHorizon = new THREE.Color(0x664e4a);
-  const cMidZenith = new THREE.Color(0x286ec2);
-  const cMidHorizon = new THREE.Color(0x9ac4e8);
+  const cLowerZenith = new THREE.Color(0x323a48);
+  const cLowerHorizon = new THREE.Color(0x7c4334);
+  const cLowerBottom = new THREE.Color(0x381510);
+  const cMidZenith = new THREE.Color(0x2268c4);
+  const cMidHorizon = new THREE.Color(0xa6cff0);
+  const cMidBottom = new THREE.Color(0x3a4a5e);
   const cSpaceZenith = new THREE.Color(0x02040d);
-  const cSpaceHorizon = new THREE.Color(0x0a1632);
-  const cFogLower = new THREE.Color(0x52484d);
-  const cFogMist = new THREE.Color(0xd2dde8);
-  const cFogMid = new THREE.Color(0x9cc4e6);
+  const cSpaceHorizon = new THREE.Color(0x0a1a3d);
+  const cSpaceBottom = new THREE.Color(0x040814);
+  const cFogLower = new THREE.Color(0x523938);
+  const cFogMist = new THREE.Color(0xd5e0ec);
+  const cFogMid = new THREE.Color(0xa4cce9);
   const cFogSpace = new THREE.Color(0x08132b);
-  const cFogCave = new THREE.Color(0x111920);
+  const cFogCave = new THREE.Color(0x52687a);
+  const cMistLavaTint = new THREE.Color(0xb8705e);
+  const cMistSunTint = new THREE.Color(0xeef5fc);
+  const cHemiSkyLower = new THREE.Color(0x9aa4b6);
+  const cHemiGroundLower = new THREE.Color(0x6e2a18);
+  const cHemiSkyMid = new THREE.Color(0xd6ebff);
+  const cHemiGroundMid = new THREE.Color(0x465464);
+  const cHemiSkySpace = new THREE.Color(0x6a8cc0);
+  const cHemiGroundSpace = new THREE.Color(0x141d2e);
+  const cHemiSkyCave = new THREE.Color(0x94b2cc);
+  const cHemiGroundCave = new THREE.Color(0x4e6474);
   const tmpFogColor = new THREE.Color();
+  let smoothCaveDepth = 0.0;
   const mountainAtmoState = {
     zone: 'lower',
     aerialStrength: 0.35,
@@ -4616,6 +7092,7 @@ export function createMountainMap(scene) {
     spaceBlend: 0.0
   };
 
+  let tumbleFrameToggle = 0;
   function update(dt, elapsed, cameraPos) {
     const camY = cameraPos ? cameraPos.y : 45.0;
     const camX = cameraPos ? cameraPos.x : 0.0;
@@ -4626,35 +7103,72 @@ export function createMountainMap(scene) {
       starField.position.copy(cameraPos);
     }
 
-    // Bloom kalibrasyonu: Lav canlı kor parıltısını korur ama beyaza patlamaz; yosun doğal biyolüminesans verir
-    lavaMat.emissiveIntensity = 1.12 + Math.sin(elapsed * 1.9) * 0.14;
-    lavaTex.diffuse.offset.x = (lavaTex.diffuse.offset.x + dt * 0.012) % 1.0;
-    lavaTex.diffuse.offset.y = (lavaTex.diffuse.offset.y + dt * 0.008) % 1.0;
-    lavaTex.emissive.offset.copy(lavaTex.diffuse.offset);
+    // GLSL Akışkan magma, mağara suyu/şelale ve yükselen kor kıvılcımları güncellemesi
+    lavaUniforms.uTime.value = elapsed;
+    emberUniforms.uTime.value = elapsed;
+    caveWaterShared.uTime.value = elapsed;
+    emberPoints.visible = camY < 345.0;
+    const nearCaves = camY > 335.0 && camY < 915.0 && Math.hypot(camX, camZ) < 560.0;
+    caveSprayPoints.visible = nearCaves;
+    caveSporePoints.visible = nearCaves;
     mossMat.emissiveIntensity = 0.56 + Math.sin(elapsed * 1.3) * 0.07;
 
-    // Şelale su akış animasyonu + Aşama 5 anıt ateş/kristal nabız animasyonu
-    waterfallTex.offset.y = (waterfallTex.offset.y + dt * 1.35) % 1.0;
+    // Aşama 5 anıt ateş/kristal nabız animasyonu + Satürn halkası yerçekimsiz taş dönüşü & yüksek irtifa tozu
     skyUniforms.uTime.value = elapsed;
+    starUniforms.uTime.value = elapsed;
+    orbitalDustUniforms.uTime.value = elapsed;
+    orbitalDustPoints.visible = camY > 475.0;
     mountainMonuments.update(elapsed);
+
+    if (camY > 640.0 && camY < 1150.0 && tumblingDecoItems.length > 0 && (++tumbleFrameToggle & 1) === 0) {
+      for (let i = 0; i < tumblingDecoItems.length; i++) {
+        const it = tumblingDecoItems[i];
+        dummy.position.set(it.dr.x, it.dr.y, it.dr.z);
+        dummy.rotation.set(
+          (it.dr.rotX || 0.2) + elapsed * it.spinX,
+          it.dr.rotY + elapsed * it.spinY,
+          (it.dr.rotZ || 0.15) + elapsed * it.spinZ
+        );
+        dummy.scale.set(it.sx, it.sy, it.sz);
+        dummy.updateMatrix();
+        decoInst.setMatrixAt(it.idx, dummy.matrix);
+      }
+      decoInst.instanceMatrix.needsUpdate = true;
+    }
 
     const inMistFactor =
       THREE.MathUtils.smoothstep(camY, MOUNTAIN_CONFIG.mistMinY - 18.0, 315.0) *
       (1.0 - THREE.MathUtils.smoothstep(camY, 322.0, MOUNTAIN_CONFIG.mistMaxY + 20.0));
 
+    // Sis katmanları: alttan bakıldığında sıcak lav altı parıltısı, üstten bakıldığında güneşli bulut denizi
+    // (Merkez idx === 2 katmanı depthWrite: true ve opacity: 1.0 kalarak sisin altını tamamen gizler)
+    const belowMistBlend = 1.0 - THREE.MathUtils.smoothstep(camY, 275.0, 316.0);
+    const aboveMistBlend = THREE.MathUtils.smoothstep(camY, 320.0, 365.0);
     for (let i = 0; i < mistLayers.length; i++) {
       const ml = mistLayers[i];
       ml.mesh.rotation.y += ml.speed * dt;
       const dy = Math.abs(camY - ml.mesh.position.y);
       const nearFade = THREE.MathUtils.clamp(dy / 10.0, 0.28, 1.0);
       ml.mat.opacity = ml.baseOpacity * nearFade;
+      ml.mat.color.copy(ml.baseColor);
+      if (ml.idx <= 1 && belowMistBlend > 0.01) {
+        ml.mat.color.lerp(cMistLavaTint, belowMistBlend * (ml.idx === 0 ? 0.52 : 0.30));
+      } else if (ml.idx >= 3 && aboveMistBlend > 0.01) {
+        ml.mat.color.lerp(cMistSunTint, aboveMistBlend * (ml.idx === 4 ? 0.55 : 0.32));
+      }
     }
 
     const caveSD = evalAllCavesUnionSD(camX, camY, camZ);
-    const inCaveDepth =
-      caveSD < 1.5 && camY < evalMountainTerrainHeight(camX, camZ) - 8.0
-        ? THREE.MathUtils.clamp(1.0 - Math.max(0.0, (Math.hypot(camX, camZ) - 290.0) / 170.0), 0.28, 1.0)
-        : 0.0;
+    const roofCover = evalMountainTerrainHeight(camX, camZ) - camY;
+    const sdBlend = 1.0 - THREE.MathUtils.smoothstep(caveSD, -3.5, 11.0);
+    const coverBlend = THREE.MathUtils.smoothstep(roofCover, 2.0, 26.0);
+    const radialBlend = THREE.MathUtils.clamp(1.0 - Math.max(0.0, (Math.hypot(camX, camZ) - 270.0) / 210.0), 0.38, 1.0);
+    const targetCaveDepth = sdBlend * coverBlend * radialBlend;
+    // Göz adaptasyonu gibi yumuşak, kesintisiz mağara giriş-çıkış geçişi
+    const caveDamp = 1.0 - Math.exp(-Math.min(dt, 0.1) * 2.4);
+    smoothCaveDepth += (targetCaveDepth - smoothCaveDepth) * caveDamp;
+    if (smoothCaveDepth < 0.002 && targetCaveDepth === 0.0) smoothCaveDepth = 0.0;
+    const inCaveDepth = smoothCaveDepth;
 
     const midBlend = THREE.MathUtils.smoothstep(camY, 285.0, 370.0);
     const spaceBlend = THREE.MathUtils.smoothstep(camY, MOUNTAIN_CONFIG.spaceStartY, MOUNTAIN_CONFIG.spaceFullY);
@@ -4667,41 +7181,83 @@ export function createMountainMap(scene) {
       .copy(cLowerHorizon)
       .lerp(cMidHorizon, midBlend)
       .lerp(cSpaceHorizon, spaceBlend);
+    skyUniforms.uBottomColor.value
+      .copy(cLowerBottom)
+      .lerp(cMidBottom, midBlend)
+      .lerp(cSpaceBottom, spaceBlend);
     skyUniforms.uCloudFade.value = (1.0 - spaceBlend) * (0.45 + midBlend * 0.55);
-    starMat.opacity = Math.pow(spaceBlend, 1.35) * 0.92;
+    skyUniforms.uSpaceBlend.value = spaceBlend;
+    skyUniforms.uLavaGlow.value = (1.0 - midBlend) * (1.0 - inCaveDepth);
+    starUniforms.uOpacity.value = Math.pow(spaceBlend, 1.35) * 0.96;
+
+    // İrtifa ve mağara derinliğine göre yumuşak yarımküre dolgu ışığı
+    // (Mağara içinde ortam aydınlığı yüksek tutulur: dışarıdan yalnızca birkaç ton loş, sert geçişsiz)
+    mountainHemiLight.color
+      .copy(cHemiSkyLower)
+      .lerp(cHemiSkyMid, midBlend)
+      .lerp(cHemiSkySpace, spaceBlend)
+      .lerp(cHemiSkyCave, inCaveDepth);
+    mountainHemiLight.groundColor
+      .copy(cHemiGroundLower)
+      .lerp(cHemiGroundMid, midBlend)
+      .lerp(cHemiGroundSpace, spaceBlend)
+      .lerp(cHemiGroundCave, inCaveDepth);
+    const outdoorHemiInt = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.76, 0.84, midBlend),
+      0.56,
+      spaceBlend * 0.75
+    );
+    mountainHemiLight.intensity = THREE.MathUtils.lerp(outdoorHemiInt, 0.96, inCaveDepth);
 
     mountainAtmoState.inCaveDepth = inCaveDepth;
     mountainAtmoState.spaceBlend = spaceBlend;
-    mountainAtmoState.zone =
-      inCaveDepth > 0.25 ? 'cave' : spaceBlend > 0.55 ? 'space' : midBlend > 0.5 ? 'mid' : 'lower';
+    // PMREM titremesini önleyen küçük histerezis ile bölge seçimi
+    const prevZ = mountainAtmoState.zone;
+    let nextZone;
+    if (inCaveDepth > (prevZ === 'cave' ? 0.54 : 0.64)) {
+      nextZone = 'cave';
+    } else if (inCaveDepth > (prevZ === 'cave_mouth' || prevZ === 'cave' ? 0.18 : 0.28)) {
+      nextZone = 'cave_mouth';
+    } else if (spaceBlend > (prevZ === 'space' ? 0.48 : 0.56)) {
+      nextZone = 'space';
+    } else if (midBlend > (prevZ === 'mid' ? 0.44 : 0.54)) {
+      nextZone = 'mid';
+    } else {
+      nextZone = 'lower';
+    }
+    mountainAtmoState.zone = nextZone;
     mountainAtmoState.aerialStrength =
       (1.0 - inCaveDepth) * (1.0 - spaceBlend * 0.85) * (0.32 + midBlend * 0.22);
 
-    // Mağara içindeyken dış güneş ışığını tamamen kes (yeraltı gölünde güneş yansıması oluşmaz)
-    const outdoorSunMul = THREE.MathUtils.clamp(1.0 - inCaveDepth * 1.4, 0.0, 1.0);
+    // Mağara derinliğine girdikçe dış güneş ışığı yumuşakça sönümlenir (yeraltı gölünde dış güneş yansıması oluşmaz)
+    const outdoorSunMul = THREE.MathUtils.clamp(1.0 - inCaveDepth * 1.45, 0.0, 1.0);
     for (let i = 0; i < foreignDirLights.length; i++) {
       foreignDirLights[i].light.intensity = foreignDirLights[i].baseIntensity * outdoorSunMul;
     }
 
     if (!scene.fog || !scene.fog.isFogExp2) {
-      scene.fog = new THREE.FogExp2(0x52484d, 0.0012);
+      scene.fog = new THREE.FogExp2(0x523938, 0.0012);
     }
     tmpFogColor
       .copy(cFogLower)
       .lerp(cFogMid, midBlend)
       .lerp(cFogSpace, spaceBlend)
       .lerp(cFogMist, inMistFactor)
-      .lerp(cFogCave, inCaveDepth * 0.88);
+      .lerp(cFogCave, inCaveDepth * 0.68);
 
     const baseDensity = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(0.0011, 0.00038, midBlend),
+      THREE.MathUtils.lerp(0.00118, 0.00038, midBlend),
       0.00018,
       spaceBlend
     );
-    const caveDensity = THREE.MathUtils.lerp(baseDensity, 0.00135, inCaveDepth);
+    const caveDensity = THREE.MathUtils.lerp(baseDensity, 0.00062, inCaveDepth);
     scene.fog.color.copy(tmpFogColor);
     scene.fog.density = THREE.MathUtils.lerp(caveDensity, 0.0135, inMistFactor * (1.0 - inCaveDepth));
     scene.background = tmpFogColor;
+    lavaUniforms.uFogColor.value.copy(tmpFogColor);
+    lavaUniforms.uFogDensity.value = scene.fog.density;
+    caveWaterShared.uFogColor.value.copy(tmpFogColor);
+    caveWaterShared.uFogDensity.value = scene.fog.density;
   }
 
   function dispose() {
@@ -4735,14 +7291,27 @@ export function createMountainMap(scene) {
       if (z === 'cave') {
         return {
           key: 'mountain_cave',
-          topColor: 0x16222c,
-          horizonColor: 0x223342,
-          bottomColor: 0x0c141c,
+          topColor: 0x6e8da8,
+          horizonColor: 0x8aa8c2,
+          bottomColor: 0x445a6e,
           sunDir: mountainSunDir,
-          sunColor: 0x16222c,
+          sunColor: 0x6e8da8,
           sunStrength: 0.0,
-          aerialColor: 0x16222c,
+          aerialColor: 0x6e8da8,
           aerialStrength: 0.0
+        };
+      }
+      if (z === 'cave_mouth') {
+        return {
+          key: 'mountain_cave_mouth',
+          topColor: 0x4e7eb2,
+          horizonColor: 0x92b4d2,
+          bottomColor: 0x405264,
+          sunDir: mountainSunDir,
+          sunColor: 0xcfe0f0,
+          sunStrength: 0.25,
+          aerialColor: 0x9ab4cc,
+          aerialStrength: mountainAtmoState.aerialStrength
         };
       }
       if (z === 'space') {

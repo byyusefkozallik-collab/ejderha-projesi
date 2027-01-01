@@ -126,6 +126,9 @@ export const fireDragonDef = {
     const fireArrows = [];
     const explosions = [];
 
+    // --- PAYLAŞIMLI ALEV ZAMAN UNIFORMU & AKIŞKAN MAGMA / ALEV SHADER'LARI ---
+    const fireSharedTime = { value: 0.0 };
+
     // --- YETENEK 4: ORGANİK KIZGIN ALEV SHADER'LI SUKUNA FUGA ALEV OKU (Geometrik Şekil YOK!) ---
     const fugaFlameUniformsList = [];
 
@@ -181,23 +184,24 @@ export const fireDragonDef = {
           }
           float fbm(vec2 p) {
             float v = 0.0;
-            v += 0.52 * noise(p);
-            v += 0.28 * noise(p * 2.1 + vec2(1.7, 9.2));
-            v += 0.14 * noise(p * 4.3 - vec2(4.1, 2.3));
+            v += 0.54 * noise(p);
+            v += 0.30 * noise(p * 2.15 + vec2(1.7, 9.2));
+            v += 0.16 * noise(p * 4.5 - vec2(4.1, 2.3));
             return v;
           }
 
           void main() {
-            float flow = fbm(vec2(vPos.z * 0.85 - uTime * 7.2, length(vPos.xy) * 2.6 + vPos.x * 1.4));
+            float flow = fbm(vec2(vPos.z * 0.92 - uTime * 8.2, length(vPos.xy) * 2.8 + vPos.x * 1.5));
+            float lick = noise(vec2(vPos.z * 2.2 - uTime * 13.5, vPos.y * 3.4));
             float rad = length(vPos.xy);
-            float edgeSoft = smoothstep(1.95, 0.06, rad + (0.50 - flow) * 1.25);
-            float fireMask = clamp(edgeSoft * (0.55 + flow * 0.85), 0.0, 1.0);
+            float edgeSoft = smoothstep(1.98, 0.04, rad + (0.48 - flow) * 1.28 + (0.5 - lick) * 0.22);
+            float fireMask = clamp(edgeSoft * (0.58 + flow * 0.85), 0.0, 1.0);
             if (fireMask < 0.05) discard;
 
             // İçten dışa: SARI (ana renk) -> TURUNCU -> KIRMIZI alev geçişi!
             // Doldukça (uCharge 0->1) mat & sönük tonlardan canlı & parlak alev tonlarına geçer (bloom eşiği altında!)
             vec3 yellowDull = vec3(0.58, 0.44, 0.12);
-            vec3 yellowVivid = vec3(0.96, 0.80, 0.14);
+            vec3 yellowVivid = vec3(0.96, 0.82, 0.16);
             vec3 orangeDull = vec3(0.54, 0.24, 0.06);
             vec3 orangeVivid = vec3(0.94, 0.40, 0.04);
             vec3 redDull = vec3(0.42, 0.08, 0.05);
@@ -207,12 +211,12 @@ export const fireDragonDef = {
             vec3 cOrange = mix(orangeDull, orangeVivid, uCharge);
             vec3 cRed = mix(redDull, redVivid, uCharge);
 
-            // İç (0.0) = Sarı -> Orta (0.48) = Turuncu -> Dış (1.0) = Kırmızı
-            float radialBand = clamp(rad * 0.72 + (0.42 - flow) * 0.45, 0.0, 1.0);
-            vec3 col = mix(cYellow, cOrange, smoothstep(0.18, 0.58, radialBand));
-            col = mix(col, cRed, smoothstep(0.55, 0.92, radialBand));
+            // İç sıcak omurga (sarı) -> Orta alev dili (turuncu) -> Dış yalımlar (kırmızı)
+            float radialBand = clamp(rad * 0.72 + (0.44 - flow) * 0.46 - (lick - 0.5) * 0.12, 0.0, 1.0);
+            vec3 col = mix(cYellow, cOrange, smoothstep(0.16, 0.56, radialBand));
+            col = mix(col, cRed, smoothstep(0.54, 0.90, radialBand));
 
-            gl_FragColor = vec4(col, fireMask * (0.72 + 0.24 * uCharge));
+            gl_FragColor = vec4(col, fireMask * (0.76 + 0.22 * uCharge));
           }
         `
       });
@@ -281,9 +285,10 @@ export const fireDragonDef = {
     const tmpBowFrontHand = new THREE.Vector3();
     const tmpBowDrawHand = new THREE.Vector3();
 
-    // 1) Alev Oku Spiral Alev Çizgileri Havuzu (Etraftan oka doğru sarmal şekilde çekilen alev çizgileri!)
+    // 1) Alev Oku Spiral Alev Çizgileri Havuzu (İnce sivri koni alev şeritleri — oka doğru sarmal çekilir!)
     const ARROW_SPIRAL_POOL = 24;
-    const spiralStreakGeo = new THREE.BoxGeometry(0.11, 0.11, 2.35);
+    const spiralStreakGeo = new THREE.ConeGeometry(0.11, 2.75, 5);
+    spiralStreakGeo.rotateX(Math.PI / 2);
     const spiralStreaks = [];
     const spiralColors = [0xfacc15, 0xf97316, 0xdc2626];
     for (let i = 0; i < ARROW_SPIRAL_POOL; i++) {
@@ -446,18 +451,83 @@ export const fireDragonDef = {
       playFireballLaunch(1.4 + ratio * 1.4);
     }
 
-    // --- PAYLAŞIMLI GEOMETRİ & SABİT PATLAMA IŞIK HAVUZU (0 Shader Yeniden Derleme / 0 FPS Drop!) ---
-    const sharedUnitSphereGeo = new THREE.SphereGeometry(1.0, 12, 10);
-    const sharedUnitRingGeo = new THREE.RingGeometry(0.48, 1.0, 22);
+    // --- PAYLAŞIMLI GEOMETRİ, AKIŞKAN PLAZMA SHADER & SABİT PATLAMA IŞIK HAVUZU (0 Shader Derleme / 0 FPS Drop!) ---
+    const sharedUnitSphereGeo = new THREE.SphereGeometry(1.0, 14, 12);
+    const sharedUnitRingGeo = new THREE.RingGeometry(0.32, 1.0, 26);
     sharedUnitRingGeo.rotateX(-Math.PI / 2);
-    const sharedMeteorCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
-    const sharedMeteorOuterMat = new THREE.MeshBasicMaterial({
-      color: 0xff4500,
-      transparent: true,
-      opacity: 0.78,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
+
+    // Ateş Topu & Meteor için ortak akışkan magma-plazma çekirdek ve korona shader'ı
+    const sharedMoltenCoreMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: fireSharedTime },
+      vertexShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        varying vec3 vObjPos;
+        void main() {
+          vec3 p = position;
+          float disp = sin(p.x * 5.0 + uTime * 9.0) * cos(p.y * 5.0 - uTime * 7.5) * sin(p.z * 5.0 + uTime * 8.2) * 0.08;
+          p += normal * disp;
+          vObjPos = p;
+          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+          vNormalV = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        varying vec3 vObjPos;
+        void main() {
+          float fres = pow(1.0 - max(dot(normalize(vNormalV), normalize(vViewDir)), 0.0), 1.8);
+          float swirl = 0.5 + 0.5 * sin(vObjPos.x * 4.8 + uTime * 8.5 + cos(vObjPos.y * 5.2 - uTime * 6.8 + vObjPos.z * 4.5));
+          vec3 hotCore = vec3(1.42, 1.15, 0.42);
+          vec3 midFire = vec3(1.25, 0.48, 0.05);
+          vec3 darkCrust = vec3(0.55, 0.10, 0.02);
+          vec3 col = mix(hotCore, midFire, smoothstep(0.22, 0.72, swirl * 0.6 + fres * 0.55));
+          col = mix(col, darkCrust, smoothstep(0.75, 0.98, fres * (1.0 - swirl * 0.5)));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
     });
+    const sharedFireShellMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: fireSharedTime },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        varying vec3 vObjPos;
+        void main() {
+          vec3 p = position;
+          float wave = sin(p.y * 6.0 - uTime * 14.0 + p.x * 4.0) * 0.09;
+          p += normal * wave;
+          vObjPos = p;
+          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+          vNormalV = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        varying vec3 vObjPos;
+        void main() {
+          float rim = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.55);
+          float tongues = 0.55 + 0.45 * sin(vObjPos.z * 7.5 - uTime * 15.0 + vObjPos.x * 5.0);
+          vec3 col = mix(vec3(1.15, 0.36, 0.03), vec3(1.38, 0.78, 0.14), tongues);
+          gl_FragColor = vec4(col, clamp((0.28 + rim * 0.62) * tongues, 0.0, 0.85));
+        }
+      `
+    });
+    const sharedMeteorCoreMat = sharedMoltenCoreMat;
+    const sharedMeteorOuterMat = sharedFireShellMat;
 
     const EXPLOSION_LIGHT_POOL = 2;
     const explosionLights = [];
@@ -478,42 +548,165 @@ export const fireDragonDef = {
       slot.life = 1.0;
     }
 
-    // --- HAVUZLANMIŞ LAV HAVUZLARI (Maks 12 aktif lav alanı — 0 GC, sabit FPS) ---
+    // --- HAVUZLANMIŞ LAV HAVUZLARI (Maks 12 aktif — Dağ Haritası Magma Shader'ı + Arazi Yüksekliğine Tam Oturan Disk!) ---
     const MAX_LAVA_POOLS = 12;
-    const lavaPoolGeo = new THREE.CircleGeometry(1.0, 20);
-    lavaPoolGeo.rotateX(-Math.PI / 2);
-    const lavaRingGeo = new THREE.RingGeometry(0.76, 1.0, 22);
-    lavaRingGeo.rotateX(-Math.PI / 2);
+
+    function createSubdividedDiscData(radialRings, angularSegs) {
+      const positions = [];
+      const unitXZ = [];
+      const indices = [];
+      // Merkez nokta (0, 0)
+      positions.push(0, 0, 0);
+      unitXZ.push(0, 0);
+      for (let ri = 1; ri <= radialRings; ri++) {
+        const rf = ri / radialRings;
+        for (let ai = 0; ai < angularSegs; ai++) {
+          const ang = (ai / angularSegs) * Math.PI * 2;
+          const ux = Math.cos(ang) * rf;
+          const uz = Math.sin(ang) * rf;
+          positions.push(ux, 0, uz);
+          unitXZ.push(ux, uz);
+        }
+      }
+      // Merkez fan
+      for (let ai = 0; ai < angularSegs; ai++) {
+        const next = (ai + 1) % angularSegs;
+        indices.push(0, 1 + next, 1 + ai);
+      }
+      // Dış halkalar
+      for (let ri = 1; ri < radialRings; ri++) {
+        const r0 = 1 + (ri - 1) * angularSegs;
+        const r1 = 1 + ri * angularSegs;
+        for (let ai = 0; ai < angularSegs; ai++) {
+          const next = (ai + 1) % angularSegs;
+          indices.push(r0 + ai, r0 + next, r1 + ai);
+          indices.push(r0 + next, r1 + next, r1 + ai);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setIndex(indices);
+      return { geo, unitXZ: new Float32Array(unitXZ) };
+    }
+
     const lavaPools = [];
     for (let i = 0; i < MAX_LAVA_POOLS; i++) {
       const grp = new THREE.Group();
       grp.visible = false;
-      const baseMat = new THREE.MeshBasicMaterial({
-        color: 0xd93800,
+      const discData = createSubdividedDiscData(8, 22);
+      const baseUniforms = {
+        uTime: fireSharedTime,
+        uOpacity: { value: 0.0 },
+        uSeed: { value: i * 1.73 },
+        uRadius: { value: 5.5 }
+      };
+      // Dağ haritasının akışkan kabuklu magma deniziyle aynı görsel dilde GLSL shader!
+      const baseMat = new THREE.ShaderMaterial({
+        uniforms: baseUniforms,
         transparent: true,
-        opacity: 0.78,
-        depthWrite: false
-      });
-      const baseMesh = new THREE.Mesh(lavaPoolGeo, baseMat);
-      grp.add(baseMesh);
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        vertexShader: /* glsl */ `
+          varying vec3 vWorldPos;
+          varying vec2 vLocalXZ;
+          void main() {
+            vLocalXZ = position.xz;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uOpacity;
+          uniform float uSeed;
+          uniform float uRadius;
+          varying vec3 vWorldPos;
+          varying vec2 vLocalXZ;
 
-      const glowMat = new THREE.MeshBasicMaterial({
-        color: 0xffb703,
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+          float hash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.5);
+            return fract(p.x * p.y);
+          }
+          float noise2D(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          float fbm2(vec2 p) {
+            mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+            return 0.66 * noise2D(p) + 0.34 * noise2D(m * p * 2.04 + vec2(13.7, 7.3));
+          }
+          float fbm3(vec2 p) {
+            float v = 0.0;
+            float a = 0.56;
+            mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+            for (int k = 0; k < 3; k++) {
+              v += a * noise2D(p);
+              p = m * p * 2.04 + vec2(13.7, 7.3);
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            float normR = length(vLocalXZ) / max(uRadius, 0.5);
+            float ang = atan(vLocalXZ.y, vLocalXZ.x);
+            float edgeWarp = sin(ang * 5.0 + uSeed) * 0.09 + cos(ang * 3.0 - uTime * 0.9 + uSeed) * 0.06;
+            float radial = normR + edgeWarp;
+            if (radial > 1.0) discard;
+
+            // Dağ haritasındaki domain-warped bazalt kabuk + kızgın magma damarları
+            vec2 p = vWorldPos.xz;
+            vec2 flowUV = p * 0.14 + vec2(uSeed * 2.3, -uSeed * 1.7);
+            float warpX = fbm2(flowUV * 1.15 + vec2(uTime * 0.08, -uTime * 0.05));
+            float warpY = fbm2(flowUV * 1.15 + vec2(-uTime * 0.06, uTime * 0.07) + vec2(5.2, 9.1));
+            vec2 warped = flowUV + vec2(warpX, warpY) * 1.25;
+
+            float baseField = fbm3(warped * 1.55 + vec2(uTime * 0.04, uTime * 0.03));
+            float veinA = 1.0 - abs(noise2D(warped * 3.1 - vec2(uTime * 0.11, -uTime * 0.07)) * 2.0 - 1.0);
+            float veinB = 1.0 - abs(noise2D(warped * 5.6 + vec2(-uTime * 0.09, uTime * 0.10) + 4.3) * 2.0 - 1.0);
+            float cracks = max(pow(veinA, 3.0), pow(veinB, 3.8) * 0.85);
+
+            // Havuz kenarları hafif soğumuş koyu bazalt, içi sıcak akışkan magma
+            float centerWarmth = 1.0 - smoothstep(0.35, 0.96, radial);
+            float heat = clamp(baseField * 0.56 + cracks * 0.72 + centerWarmth * 0.24 - 0.12, 0.0, 1.0);
+            float pulse = 0.90 + 0.12 * sin(uTime * 2.2 + baseField * 6.5 + uSeed);
+            heat = clamp(heat * pulse, 0.0, 1.0);
+
+            float crustGrain = noise2D(p * 1.2 + vec2(warpX * 2.0));
+            vec3 crustCol = mix(vec3(0.06, 0.032, 0.032), vec3(0.16, 0.07, 0.055), crustGrain);
+            vec3 deepRed = vec3(0.68, 0.10, 0.01);
+            vec3 hotOrange = vec3(1.18, 0.42, 0.03);
+            vec3 brightGold = vec3(1.38, 0.94, 0.24);
+
+            vec3 magmaCol = mix(crustCol, deepRed, smoothstep(0.18, 0.44, heat));
+            magmaCol = mix(magmaCol, hotOrange, smoothstep(0.42, 0.72, heat));
+            magmaCol = mix(magmaCol, brightGold, smoothstep(0.72, 0.96, heat));
+
+            float softEdge = 1.0 - smoothstep(0.72, 1.0, radial);
+            gl_FragColor = vec4(magmaCol, softEdge * uOpacity);
+          }
+        `
       });
-      const glowMesh = new THREE.Mesh(lavaRingGeo, glowMat);
-      glowMesh.position.y = 0.04;
-      grp.add(glowMesh);
+      const baseMesh = new THREE.Mesh(discData.geo, baseMat);
+      grp.add(baseMesh);
 
       scene.add(grp);
       lavaPools.push({
         active: false,
         grp,
+        baseGeo: discData.geo,
+        unitXZ: discData.unitXZ,
         baseMat,
-        glowMat,
+        baseUniforms,
         pos: new THREE.Vector3(),
         radius: 5.5,
         age: 0,
@@ -579,14 +772,14 @@ export const fireDragonDef = {
       emberTimer: 0
     };
 
-    // 60m Alev Püskürtme Konisi Havuzu
-    const FLAME_POOL = 72;
+    // 60m Geniş ve Görkemli Alev Püskürtme Konisi Havuzu (Buz Nefesi ölçeğinde — tek InstancedMesh!)
+    const FLAME_POOL = 168;
     const flameInst = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.65, 8, 8),
+      new THREE.IcosahedronGeometry(0.82, 1),
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.80,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       }),
@@ -621,16 +814,17 @@ export const fireDragonDef = {
       flameWriteIdx = (flameWriteIdx + 1) % FLAME_POOL;
       const fp = flameParticles[idx];
       fp.active = true;
-      fp.maxLife = 0.62;
+      fp.maxLife = 0.86 + Math.random() * 0.26;
       fp.life = fp.maxLife;
       fp.pos.copy(origin);
-      const spread = 8.5;
-      fp.vel.set(
-        dir.x * 96 + (Math.random() - 0.5) * spread,
-        dir.y * 96 + (Math.random() - 0.5) * spread,
-        dir.z * 96 + (Math.random() - 0.5) * spread
-      );
-      fp.startScale = 0.55 + Math.random() * 0.35;
+      const spd = 92 + Math.random() * 30;
+      const spread = 0.34; // Buz Nefesi ile aynı geniş görkemli koni yayılımı!
+      const vx = dir.x + (Math.random() - 0.5) * spread;
+      const vy = dir.y + (Math.random() - 0.5) * spread;
+      const vz = dir.z + (Math.random() - 0.5) * spread;
+      const invLen = 1.0 / Math.max(0.001, Math.hypot(vx, vy, vz));
+      fp.vel.set(vx * invLen * spd, vy * invLen * spd, vz * invLen * spd);
+      fp.startScale = 0.82 + Math.random() * 0.45;
     }
 
     function spawnFireballExplosion(origin, scale, hitType, isMeteor = false) {
@@ -702,26 +896,13 @@ export const fireDragonDef = {
       const fbGroup = new THREE.Group();
       fbGroup.position.copy(spawnPos).addScaledVector(aimDir, 2.2 + (sizeScale - 1.0) * 0.65);
 
-      const coreMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.78 * sizeScale, 14, 12),
-        new THREE.MeshBasicMaterial({ color: 0xfff3b0 })
-      );
+      const coreMesh = new THREE.Mesh(sharedUnitSphereGeo, sharedMoltenCoreMat);
+      coreMesh.scale.setScalar(0.82 * sizeScale);
       fbGroup.add(coreMesh);
 
-      const outerMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(1.14 * sizeScale, 14, 12),
-        new THREE.MeshBasicMaterial({
-          color: 0xff5a00,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false
-        })
-      );
+      const outerMesh = new THREE.Mesh(sharedUnitSphereGeo, sharedFireShellMat);
+      outerMesh.scale.setScalar(1.22 * sizeScale);
       fbGroup.add(outerMesh);
-
-      const fbLight = new THREE.PointLight(0xff6b00, Math.min(54, 18 * sizeScale), Math.min(110, 48 * sizeScale), 1.5);
-      fbGroup.add(fbLight);
       scene.add(fbGroup);
 
       fireballs.push({
@@ -756,14 +937,15 @@ export const fireDragonDef = {
     function isFlatEnoughForLava(x, y, z) {
       const h0 = mapManager.getLandingSupportHeight(x, y + 3.0, z);
       if (h0 <= 0.1) return false;
-      const d = 2.2;
+      const d = 2.4;
       const h1 = mapManager.getLandingSupportHeight(x + d, y + 3.0, z);
       const h2 = mapManager.getLandingSupportHeight(x - d, y + 3.0, z);
       const h3 = mapManager.getLandingSupportHeight(x, y + 3.0, z + d);
       const h4 = mapManager.getLandingSupportHeight(x, y + 3.0, z - d);
       if (h1 <= 0.1 || h2 <= 0.1 || h3 <= 0.1 || h4 <= 0.1) return false;
       const maxDiff = Math.max(Math.abs(h1 - h0), Math.abs(h2 - h0), Math.abs(h3 - h0), Math.abs(h4 - h0));
-      return maxDiff <= 1.8;
+      // Yükseklik farkına göre yüzeye giydirildiği için tepeli/eğimli arazilerde de doğal lav havuzu oluşabilir!
+      return maxDiff <= 4.2;
     }
 
     function spawnLavaPool(origin, radius) {
@@ -771,13 +953,31 @@ export const fireDragonDef = {
       const pool = lavaPools[lavaPoolWriteIdx];
       lavaPoolWriteIdx = (lavaPoolWriteIdx + 1) % MAX_LAVA_POOLS;
       pool.active = true;
-      pool.pos.set(origin.x, origin.y + 0.14, origin.z);
+      pool.pos.set(origin.x, origin.y, origin.z);
       pool.radius = radius;
       pool.age = 0;
       pool.maxLife = cfg.lavaPoolDuration;
       pool.emberTimer = 0;
-      pool.grp.position.copy(pool.pos);
-      pool.grp.scale.set(radius, 1, radius);
+      pool.baseUniforms.uRadius.value = radius;
+      pool.grp.position.set(origin.x, origin.y, origin.z);
+      pool.grp.scale.set(1, 1, 1);
+
+      // Her verteksi yerel arazi yüksekliğine oturt (tepe/yamaçta yerin içine gömülme ve havada kalma SIFIR!)
+      const posAttr = pool.baseGeo.attributes.position;
+      const unitXZ = pool.unitXZ;
+      const maxDelta = Math.min(12.0, radius * 0.85);
+      for (let vi = 0; vi < posAttr.count; vi++) {
+        const lx = unitXZ[vi * 2] * radius;
+        const lz = unitXZ[vi * 2 + 1] * radius;
+        const wx = origin.x + lx;
+        const wz = origin.z + lz;
+        let h = mapManager.getLandingSupportHeight(wx, origin.y + 8.0, wz);
+        if (!Number.isFinite(h) || h < -50.0) h = origin.y;
+        const clampedH = THREE.MathUtils.clamp(h, origin.y - maxDelta, origin.y + maxDelta);
+        posAttr.setXYZ(vi, lx, clampedH - origin.y + 0.16, lz);
+      }
+      posAttr.needsUpdate = true;
+      pool.baseGeo.computeBoundingSphere();
       pool.grp.visible = true;
     }
 
@@ -1373,9 +1573,9 @@ export const fireDragonDef = {
         visualState.bodyGlowIntensity = 0.72;
         visualState.jawOpenTarget = 0.58;
 
-        for (let b = 0; b < 3; b++) spawnFlameBlob(tmpMouthPos, tmpAimDir);
-        flameBreathLight.position.copy(tmpMouthPos).addScaledVector(tmpAimDir, 18);
-        flameBreathLight.intensity = 28 + Math.sin(elapsed * 36) * 6;
+        for (let b = 0; b < 4; b++) spawnFlameBlob(tmpMouthPos, tmpAimDir);
+        flameBreathLight.position.copy(tmpMouthPos).addScaledVector(tmpAimDir, 22);
+        flameBreathLight.intensity = 34 + Math.sin(elapsed * 36) * 7;
 
         if (audio.started && !audio.muted && audio.ctx) {
           const t = audio.ctx.currentTime;
@@ -1531,15 +1731,17 @@ export const fireDragonDef = {
               spawnWaterSteam(fp.pos, 0.7, 1, 0xe2e8f0, true);
             }
           }
-          const sc = fp.startScale + ageRatio * 3.1;
+          fp.vel.multiplyScalar(Math.exp(-1.4 * dt));
+          const sc = (fp.startScale + ageRatio * 5.2) * Math.sin((1.0 - ageRatio) * Math.PI * 0.5 + 0.12);
           flameDummy.position.copy(fp.pos);
-          flameDummy.scale.setScalar(sc);
+          flameDummy.rotation.set(elapsed * 2.2 + i, elapsed * 1.8, 0);
+          flameDummy.scale.setScalar(Math.max(0.01, sc));
           flameDummy.updateMatrix();
           flameInst.setMatrixAt(i, flameDummy.matrix);
 
-          if (ageRatio < 0.35) flameColorTmp.setHex(0xfff099);
-          else if (ageRatio < 0.7) flameColorTmp.setHex(0xff6b00);
-          else flameColorTmp.setHex(0xdc2626);
+          if (ageRatio < 0.28) flameColorTmp.setHex(0xfff3b0);
+          else if (ageRatio < 0.62) flameColorTmp.setHex(0xff6b00);
+          else flameColorTmp.setHex(0xc81e1e);
           flameInst.setColorAt(i, flameColorTmp);
         }
       }
@@ -1642,6 +1844,7 @@ export const fireDragonDef = {
       }
 
       // 7) Aktif Lav Havuzları (10 sn ömür + azaltılmış yanma hasarı & Yanma Barı)
+      fireSharedTime.value = elapsed;
       lavaTickTimer += dt;
       const doLavaDamage = lavaTickTimer >= 0.4;
       const lavaStep = doLavaDamage ? lavaTickTimer : 0;
@@ -1657,9 +1860,7 @@ export const fireDragonDef = {
           continue;
         }
         const fade = THREE.MathUtils.clamp((pool.maxLife - pool.age) / 1.8, 0, 1);
-        const pulse = 0.85 + Math.sin(elapsed * 7.0 + i * 1.9) * 0.15;
-        pool.baseMat.opacity = 0.72 * fade;
-        pool.glowMat.opacity = 0.65 * fade * pulse;
+        pool.baseUniforms.uOpacity.value = 0.94 * fade;
 
         pool.emberTimer += dt;
         if (pool.emberTimer > 0.28) {

@@ -446,12 +446,11 @@ canvas {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(4, 8, 18, 0.72);
-  backdrop-filter: blur(12px);
+  background: rgba(4, 8, 18, 0.82);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s ease, visibility 0.18s ease;
+  transition: opacity 0.12s ease, visibility 0.12s ease;
   z-index: 50;
 }
 

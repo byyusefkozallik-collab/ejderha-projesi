@@ -976,13 +976,18 @@ function updateAmbientAudio() {
 const clock = new THREE.Clock();
 let elapsed = 0;
 let hudTickTimer = 0;
+let pauseNeedsRender = false;
 
 function animate() {
   requestAnimationFrame(animate);
 
   const rawDt = Math.min(clock.getDelta(), 0.05);
   if (isPaused) {
-    renderer.render(scene, camera);
+    // Duraklatma menüsündeyken her kare 3D sahneyi yeniden çizme -> ESC açılışı anlık, sıfır GPU/donma yükü!
+    if (pauseNeedsRender) {
+      postAtmo.render();
+      pauseNeedsRender = false;
+    }
     return;
   }
 
@@ -1045,6 +1050,7 @@ window.addEventListener('resize', () => {
   applyRendererGraphics(renderer);
   renderer.setSize(window.innerWidth, window.innerHeight);
   postAtmo.resize();
+  if (isPaused) pauseNeedsRender = true;
 });
 
 animate();

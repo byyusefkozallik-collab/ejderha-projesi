@@ -563,13 +563,59 @@ export const windDragonDef = {
       playWindArrowShot(tier);
     }
 
-    // --- 4) HAVUZLANMIŞ İLERLEYEN SİLİNDİRİK RÜZGAR DALGALARI ---
+    // --- PAYLAŞIMLI RÜZGAR ZAMAN UNIFORMU & SARMAL HAVA SHADER'I ---
+    const windSharedTime = { value: 0.0 };
+
+    function createWindVortexShaderMaterial(colorA, colorB, twist, speed) {
+      const uniforms = {
+        uTime: windSharedTime,
+        uOpacity: { value: 0.0 },
+        uColorA: { value: new THREE.Color(colorA) },
+        uColorB: { value: new THREE.Color(colorB) },
+        uTwist: { value: twist },
+        uSpeed: { value: speed }
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uOpacity;
+          uniform vec3 uColorA;
+          uniform vec3 uColorB;
+          uniform float uTwist;
+          uniform float uSpeed;
+          varying vec2 vUv;
+          void main() {
+            float endFade = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.80, 1.0, vUv.y));
+            float s1 = 0.5 + 0.5 * sin(vUv.x * 18.85 + vUv.y * uTwist - uTime * uSpeed);
+            float s2 = 0.5 + 0.5 * cos(vUv.x * 31.4 - vUv.y * (uTwist * 1.35) + uTime * (uSpeed * 1.25));
+            float ribbon = smoothstep(0.24, 0.88, s1 * 0.65 + s2 * 0.42);
+            vec3 col = mix(uColorA, uColorB, smoothstep(0.35, 0.92, s1 * 0.55 + s2 * 0.55));
+            gl_FragColor = vec4(col, endFade * (0.26 + 0.74 * ribbon) * uOpacity);
+          }
+        `
+      });
+      return { mat, uniforms };
+    }
+
+    // --- 4) HAVUZLANMIŞ İLERLEYEN SİLİNDİRİK RÜZGAR DALGALARI (Basınçlı Hava Tüneli Shader'ı) ---
     const MAX_WAVES = 3;
     const waveCylGeo = new THREE.CylinderGeometry(
       WIND_SHIELD_CONFIG.waveRadius,
       WIND_SHIELD_CONFIG.waveRadius,
       WIND_SHIELD_CONFIG.waveLength,
-      18,
+      20,
       1,
       true
     );
@@ -580,14 +626,8 @@ export const windDragonDef = {
     for (let i = 0; i < MAX_WAVES; i++) {
       const grp = new THREE.Group();
       grp.visible = false;
-      const cylMat = new THREE.MeshBasicMaterial({
-        color: 0xe0f2fe,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
+      const cylObj = createWindVortexShaderMaterial(0x7dd3fc, 0xf8fcff, 12.0, 18.0);
+      const cylMat = cylObj.mat;
       const cyl = new THREE.Mesh(waveCylGeo, cylMat);
       grp.add(cyl);
 
@@ -616,19 +656,20 @@ export const windDragonDef = {
         surfaceTick: 0,
         grp,
         cylMat,
+        cylUniforms: cylObj.uniforms,
         rings
       });
     }
     let waveWriteIdx = 0;
 
-    // --- 4B) YETENEK 2 HORTUM VARYASYONU (Sağ Tık + F Bırakma — Havuzlu 3D Dönen Hortumlar) ---
+    // --- 4B) YETENEK 2 HORTUM VARYASYONU (Sağ Tık + F Bırakma — Sarmal GLSL 3D Dönen Hortumlar) ---
     const MAX_TORNADOES = 2;
     const tornadoPool = [];
-    const tornOuterGeo = new THREE.CylinderGeometry(8.8, 1.9, 25.0, 18, 1, true);
+    const tornOuterGeo = new THREE.CylinderGeometry(8.8, 1.9, 25.0, 22, 1, true);
     tornOuterGeo.translate(0, 12.5, 0);
-    const tornMidGeo = new THREE.CylinderGeometry(6.0, 1.35, 23.0, 16, 1, true);
+    const tornMidGeo = new THREE.CylinderGeometry(6.0, 1.35, 23.0, 18, 1, true);
     tornMidGeo.translate(0, 11.5, 0);
-    const tornCoreGeo = new THREE.CylinderGeometry(3.2, 0.8, 21.0, 14, 1, true);
+    const tornCoreGeo = new THREE.CylinderGeometry(3.2, 0.8, 21.0, 16, 1, true);
     tornCoreGeo.translate(0, 10.5, 0);
     const tornRingGeo = new THREE.TorusGeometry(1.0, 0.09, 6, 20);
     tornRingGeo.rotateX(Math.PI / 2);
@@ -638,30 +679,12 @@ export const windDragonDef = {
       const grp = new THREE.Group();
       grp.visible = false;
 
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0xbae6fd,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const midMat = new THREE.MeshBasicMaterial({
-        color: 0xe0f2fe,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
+      const outerObj = createWindVortexShaderMaterial(0x7dd3fc, 0xe0f2fe, 15.0, 12.0);
+      const midObj = createWindVortexShaderMaterial(0xbae6fd, 0xffffff, -20.0, 15.5);
+      const coreObj = createWindVortexShaderMaterial(0xe0f2fe, 0xffffff, 24.0, 19.0);
+      const outerMat = outerObj.mat;
+      const midMat = midObj.mat;
+      const coreMat = coreObj.mat;
 
       const outerMesh = new THREE.Mesh(tornOuterGeo, outerMat);
       const midMesh = new THREE.Mesh(tornMidGeo, midMat);
@@ -718,8 +741,11 @@ export const windDragonDef = {
         midMesh,
         coreMesh,
         outerMat,
+        outerUniforms: outerObj.uniforms,
         midMat,
+        midUniforms: midObj.uniforms,
         coreMat,
+        coreUniforms: coreObj.uniforms,
         rings,
         debris,
         debrisMat
@@ -807,13 +833,37 @@ export const windDragonDef = {
       })
     );
     const orbOuter = new THREE.Mesh(
-      new THREE.SphereGeometry(2.15, 16, 14),
-      new THREE.MeshBasicMaterial({
-        color: 0x7dd3fc,
+      new THREE.SphereGeometry(2.15, 18, 16),
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: windSharedTime },
         transparent: true,
-        opacity: 0.44,
+        depthWrite: false,
         blending: THREE.AdditiveBlending,
-        depthWrite: false
+        vertexShader: /* glsl */ `
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            vObjPos = position;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            float fres = pow(1.0 - max(dot(normalize(vNormalV), normalize(vViewDir)), 0.0), 1.65);
+            float ang = atan(vObjPos.z, vObjPos.x);
+            float swirl = 0.5 + 0.5 * sin(ang * 5.0 + vObjPos.y * 4.2 - uTime * 14.0);
+            vec3 col = mix(vec3(0.45, 0.84, 1.0), vec3(0.98, 1.0, 1.0), fres * 0.72 + swirl * 0.35);
+            gl_FragColor = vec4(col, clamp((0.22 + fres * 0.65) * (0.58 + 0.42 * swirl), 0.0, 0.84));
+          }
+        `
       })
     );
     const orbBand1 = new THREE.Mesh(
@@ -1498,6 +1548,7 @@ export const windDragonDef = {
     const tmpWavePos = new THREE.Vector3();
 
     function update(dt, elapsed, keys, activeAbility) {
+      windSharedTime.value = elapsed;
       const safeDt = Math.min(dt, 0.05);
       if (state.s2Cooldown > 0) state.s2Cooldown = Math.max(0, state.s2Cooldown - safeDt);
       if (state.s3Cooldown > 0) state.s3Cooldown = Math.max(0, state.s3Cooldown - safeDt);
@@ -1882,7 +1933,7 @@ export const windDragonDef = {
         const centerDist = w.frontDist - WIND_SHIELD_CONFIG.waveLength * 0.5;
         tmpWavePos.copy(w.origin).addScaledVector(w.dir, centerDist);
         w.grp.position.copy(tmpWavePos);
-        w.cylMat.opacity = fade * (0.28 + w.powerE * 0.22);
+        w.cylUniforms.uOpacity.value = fade * (0.44 + w.powerE * 0.34);
 
         for (let r = 0; r < w.rings.length; r++) {
           w.rings[r].mesh.rotation.z = elapsed * (8.0 + r * 3.0);
@@ -1985,9 +2036,9 @@ export const windDragonDef = {
         torn.outerMesh.rotation.y += safeDt * 5.8;
         torn.midMesh.rotation.y -= safeDt * 8.4;
         torn.coreMesh.rotation.y += safeDt * 12.0;
-        torn.outerMat.opacity = env * 0.22;
-        torn.midMat.opacity = env * 0.28;
-        torn.coreMat.opacity = env * 0.36;
+        torn.outerUniforms.uOpacity.value = env * 0.38;
+        torn.midUniforms.uOpacity.value = env * 0.46;
+        torn.coreUniforms.uOpacity.value = env * 0.56;
 
         // Yükselen ince rüzgar halkaları
         for (let r = 0; r < torn.rings.length; r++) {

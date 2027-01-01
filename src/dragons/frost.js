@@ -149,6 +149,8 @@ export const frostDragonDef = {
     bladeOrientGrp.rotation.z = Math.PI / 2;
     bladeSwingPivot.add(bladeOrientGrp);
 
+    const frostSharedTime = { value: 0.0 };
+
     const bladeHiltMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
@@ -158,8 +160,9 @@ export const frostDragonDef = {
       color: 0x0369a1,          // Koyu buz mavisi kristal gövde
       emissive: new THREE.Color(0x0284c7),
       emissiveIntensity: 1.15,
-      roughness: 0.14,
-      metalness: 0.18,
+      roughness: 0.08,
+      metalness: 0.28,
+      envMapIntensity: 1.8,
       transparent: true,
       opacity: 0.92
     });
@@ -270,12 +273,42 @@ export const frostDragonDef = {
         opacity: 0.0,
         depthWrite: false
       });
-      // 2) Karlı buz mavisi orta gövde (full koyu mavi değil — parlak buz mavisi + kar beyazı kontrastı!)
-      const bodyMat = new THREE.MeshBasicMaterial({
-        color: 0x7dd3fc,
+      // 2) Kar beyazı + kristal buz mavisi + koyu buzul damarlı özel hilal shader'ı!
+      const bodyUniforms = {
+        uTime: frostSharedTime,
+        uOpacity: { value: 0.0 }
+      };
+      const bodyMat = new THREE.ShaderMaterial({
+        uniforms: bodyUniforms,
         transparent: true,
-        opacity: 0.0,
-        depthWrite: false
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexShader: /* glsl */ `
+          varying vec3 vObjPos;
+          void main() {
+            vObjPos = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uOpacity;
+          varying vec3 vObjPos;
+          void main() {
+            float r = length(vObjPos.xz);
+            float ang = atan(vObjPos.x, vObjPos.z);
+            // Keskin ön kenar kar beyazı, arka gövde buz mavisi + koyu kristal damarları
+            float leadEdge = smoothstep(0.84, 0.99, r);
+            float veins = 0.5 + 0.5 * sin(ang * 14.0 - uTime * 11.0 + r * 12.0) * cos(r * 18.0 + uTime * 7.0);
+            float snowFlecks = smoothstep(0.68, 0.96, veins);
+            vec3 deepIce = vec3(0.06, 0.45, 0.72);
+            vec3 crystalBlue = vec3(0.48, 0.84, 0.99);
+            vec3 snowWhite = vec3(0.98, 0.99, 1.0);
+            vec3 col = mix(deepIce, crystalBlue, smoothstep(0.74, 0.92, r) * 0.75 + veins * 0.35);
+            col = mix(col, snowWhite, clamp(leadEdge * 0.88 + snowFlecks * 0.42, 0.0, 1.0));
+            gl_FragColor = vec4(col, uOpacity);
+          }
+        `
       });
       // 3) Koyu buz mavisi dış aura
       const auraMat = new THREE.MeshBasicMaterial({
@@ -303,6 +336,7 @@ export const frostDragonDef = {
         grp,
         coreMat,
         bodyMat,
+        bodyUniforms,
         auraMat,
         pos: new THREE.Vector3(),
         dir: new THREE.Vector3(),
@@ -364,15 +398,15 @@ export const frostDragonDef = {
     }
 
     // ========================================================================
-    // 4) BUZ NEFESİ & KESME YOĞUN BUZ MAVİSİ SOĞUK SİS HAVUZU (180 Parçacık — Alev Nefesi Yoğunluğunda!)
+    // 4) BUZ NEFESİ & KESME YOĞUN BUZ MAVİSİ SOĞUK SİS HAVUZU (Mat NormalBlending — Parlama/Blur YOK!)
     // ========================================================================
     const FROST_DUST_POOL = 180;
     const frostDustInst = new THREE.InstancedMesh(
       new THREE.IcosahedronGeometry(0.95, 1),
       new THREE.MeshBasicMaterial({
-        color: 0xbae6fd,          // Mat soğuk toz & kar sisi (parlama/blur yok!)
+        color: 0xffffff,          // Instance rengiyle kar beyazı + buz mavisi + soğuk sis katmanı (NormalBlending!)
         transparent: true,
-        opacity: 0.54,
+        opacity: 0.56,
         blending: THREE.NormalBlending,
         depthWrite: false
       }),
@@ -383,11 +417,14 @@ export const frostDragonDef = {
     scene.add(frostDustInst);
 
     const dustDummy = new THREE.Object3D();
+    const dustColorTmp = new THREE.Color();
+    const frostDustPalette = [0xf0f9ff, 0xbae6fd, 0x7dd3fc, 0xe0f2fe];
     const frostDustParticles = [];
     for (let i = 0; i < FROST_DUST_POOL; i++) {
       dustDummy.scale.set(0, 0, 0);
       dustDummy.updateMatrix();
       frostDustInst.setMatrixAt(i, dustDummy.matrix);
+      frostDustInst.setColorAt(i, dustColorTmp.setHex(frostDustPalette[i % frostDustPalette.length]));
       frostDustParticles.push({
         active: false,
         pos: new THREE.Vector3(),
@@ -398,6 +435,7 @@ export const frostDragonDef = {
         endScale: 3.2
       });
     }
+    if (frostDustInst.instanceColor) frostDustInst.instanceColor.needsUpdate = true;
     let frostDustWriteIdx = 0;
 
     function spawnFrostDust(pos, vel, life = 0.72, startScale = 0.65, endScale = 3.2) {
@@ -518,13 +556,57 @@ export const frostDragonDef = {
       glacierInwardRings.push({ mesh, mat: rm, phase: r / 4 });
     }
 
-    // Yatay Buzul Hortumu Havuzu (4 Renkli Final Kasırgası: Koyu Buz Mavisi + Kristal Mavisi + Kar Beyazı!)
+    // Yatay Buzul Hortumu Havuzu (4 Renkli Sarmal GLSL Final Kasırgası: Koyu Buz Mavisi + Kristal Mavisi + Kar Beyazı!)
+    function createGlacierVortexMaterial(colorA, colorB, twist, speed) {
+      const uniforms = {
+        uTime: frostSharedTime,
+        uOpacity: { value: 0.0 },
+        uColorA: { value: new THREE.Color(colorA) },
+        uColorB: { value: new THREE.Color(colorB) },
+        uTwist: { value: twist },
+        uSpeed: { value: speed }
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uOpacity;
+          uniform vec3 uColorA;
+          uniform vec3 uColorB;
+          uniform float uTwist;
+          uniform float uSpeed;
+          varying vec2 vUv;
+          void main() {
+            // Ön/arka uçlarda yumuşak sönümleme + çapraz dönen tipili buz şeritleri!
+            float endFade = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.78, 1.0, vUv.y));
+            float spiralA = 0.5 + 0.5 * sin(vUv.x * 18.85 + vUv.y * uTwist - uTime * uSpeed);
+            float spiralB = 0.5 + 0.5 * cos(vUv.x * 31.4 - vUv.y * (uTwist * 1.4) + uTime * (uSpeed * 1.35));
+            float ribbon = smoothstep(0.24, 0.88, spiralA * 0.65 + spiralB * 0.45);
+            vec3 col = mix(uColorA, uColorB, smoothstep(0.32, 0.90, spiralA * 0.55 + spiralB * 0.55));
+            gl_FragColor = vec4(col, endFade * (0.28 + 0.72 * ribbon) * uOpacity);
+          }
+        `
+      });
+      return { mat, uniforms };
+    }
+
     const MAX_GLACIER_TORNADOES = 2;
-    const hTornOuterGeo = new THREE.CylinderGeometry(1.0, 0.48, 1.0, 22, 1, true);
+    const hTornOuterGeo = new THREE.CylinderGeometry(1.0, 0.48, 1.0, 24, 1, true);
     hTornOuterGeo.rotateX(Math.PI / 2); // +Z yatay ileri ekseninde uzanır!
-    const hTornMidGeo = new THREE.CylinderGeometry(0.78, 0.34, 0.96, 18, 1, true);
+    const hTornMidGeo = new THREE.CylinderGeometry(0.78, 0.34, 0.96, 20, 1, true);
     hTornMidGeo.rotateX(Math.PI / 2);
-    const hTornInnerGeo = new THREE.CylinderGeometry(0.48, 0.18, 0.90, 16, 1, true);
+    const hTornInnerGeo = new THREE.CylinderGeometry(0.48, 0.18, 0.90, 18, 1, true);
     hTornInnerGeo.rotateX(Math.PI / 2);
     const hTornRingGeo = new THREE.TorusGeometry(1.0, 0.085, 6, 22);
 
@@ -532,33 +614,12 @@ export const frostDragonDef = {
     for (let i = 0; i < MAX_GLACIER_TORNADOES; i++) {
       const grp = new THREE.Group();
       grp.visible = false;
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0x0369a1,          // Koyu buz mavisi dış kasırga duvarı
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const midMat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,          // Kristal mavisi orta sarmal katman
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const innerMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,          // Kar beyazı parlak kasırga çekirdeği
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const outerCyl = new THREE.Mesh(hTornOuterGeo, outerMat);
-      const midCyl = new THREE.Mesh(hTornMidGeo, midMat);
-      const innerCyl = new THREE.Mesh(hTornInnerGeo, innerMat);
+      const outerV = createGlacierVortexMaterial(0x0369a1, 0x38bdf8, 14.0, 12.0);
+      const midV = createGlacierVortexMaterial(0x38bdf8, 0xbae6fd, -18.0, 15.5);
+      const innerV = createGlacierVortexMaterial(0xbae6fd, 0xffffff, 22.0, 19.0);
+      const outerCyl = new THREE.Mesh(hTornOuterGeo, outerV.mat);
+      const midCyl = new THREE.Mesh(hTornMidGeo, midV.mat);
+      const innerCyl = new THREE.Mesh(hTornInnerGeo, innerV.mat);
       grp.add(outerCyl, midCyl, innerCyl);
 
       const ringColors = [0xffffff, 0x38bdf8, 0x0284c7];
@@ -583,9 +644,12 @@ export const frostDragonDef = {
         outerCyl,
         midCyl,
         innerCyl,
-        outerMat,
-        midMat,
-        innerMat,
+        outerMat: outerV.mat,
+        outerUniforms: outerV.uniforms,
+        midMat: midV.mat,
+        midUniforms: midV.uniforms,
+        innerMat: innerV.mat,
+        innerUniforms: innerV.uniforms,
         rings,
         pos: new THREE.Vector3(),
         dir: new THREE.Vector3(),
@@ -601,6 +665,22 @@ export const frostDragonDef = {
     // Kar Fırtınası dalgaları & su buz kümeleri
     const waterIceChunks = [];
     const blizzardWaves = [];
+    // Sabit ışık ve geometri havuzu (çalışma zamanı PointLight / shader recompile FPS drop'unu sıfırlar!)
+    const sharedBlizzardDomeGeo = new THREE.SphereGeometry(1.0, 20, 14);
+    const sharedBlizzardRingGeo = new THREE.RingGeometry(0.68, 1.0, 32);
+    const pooledFrostBurstLight = new THREE.PointLight(0x7dd3fc, 0, 110, 1.4);
+    scene.add(pooledFrostBurstLight);
+    let frostBurstLightLife = 0;
+    let frostBurstLightPeak = 0;
+
+    function triggerFrostBurstLight(pos, colorHex, peak, dist) {
+      pooledFrostBurstLight.color.setHex(colorHex);
+      pooledFrostBurstLight.position.copy(pos);
+      pooledFrostBurstLight.distance = dist;
+      pooledFrostBurstLight.intensity = peak;
+      frostBurstLightPeak = peak;
+      frostBurstLightLife = 1.0;
+    }
     const iceChunkGeo = new THREE.DodecahedronGeometry(1.0, 0);
     const stalagmiteMat = new THREE.MeshStandardMaterial({
       color: 0xcbeeff,
@@ -813,7 +893,7 @@ export const frostDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const domeMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0, 20, 14), domeMat);
+      const domeMesh = new THREE.Mesh(sharedBlizzardDomeGeo, domeMat);
       waveGroup.add(domeMesh);
 
       const ringMat = new THREE.MeshBasicMaterial({
@@ -824,12 +904,11 @@ export const frostDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.68, 1.0, 32), ringMat);
+      const ringMesh = new THREE.Mesh(sharedBlizzardRingGeo, ringMat);
       ringMesh.rotation.x = -Math.PI / 2;
       waveGroup.add(ringMesh);
 
-      const burstLight = new THREE.PointLight(0x7dd3fc, 55, radius * 2.4, 1.4);
-      waveGroup.add(burstLight);
+      triggerFrostBurstLight(origin, 0x7dd3fc, 55, radius * 2.4);
       scene.add(waveGroup);
 
       blizzardWaves.push({
@@ -838,7 +917,6 @@ export const frostDragonDef = {
         domeMat,
         ringMesh,
         ringMat,
-        light: burstLight,
         targetRadius: radius,
         age: 0,
         maxLife: 1.9
@@ -873,15 +951,17 @@ export const frostDragonDef = {
         spawnWaterSteam(new THREE.Vector3(origin.x, 0.2, origin.z), radius * 0.08, 18, 0xe0f4ff, false);
         spawnWaterIceCluster(new THREE.Vector3(origin.x, 0, origin.z));
       } else if (distToSurface <= radius * 1.1) {
-        const onFlat = groundH > 34 || Math.abs(groundH - 2.45) < 0.35;
+        const isBosphorusFlat =
+          !mapManager.usesCustomAtmosphere() &&
+          (Math.abs(groundH - 38.0) < 1.2 || Math.abs(groundH - 2.45) < 0.35);
         emitWorldImpact({
           pos: { x: origin.x, y: groundH, z: origin.z },
           radius,
           element: 'frost',
           intensity: grounded ? 1.8 : 1.35,
           kind: 'nova',
-          hitType: onFlat ? 'bridge' : 'terrain',
-          onFlatSurface: onFlat
+          hitType: isBosphorusFlat ? 'bridge' : 'terrain',
+          onFlatSurface: isBosphorusFlat
         });
       }
 
@@ -932,7 +1012,7 @@ export const frostDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const domeMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0, 18, 12), domeMat);
+      const domeMesh = new THREE.Mesh(sharedBlizzardDomeGeo, domeMat);
       waveGroup.add(domeMesh);
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -942,11 +1022,10 @@ export const frostDragonDef = {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
-      const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.66, 1.0, 28), ringMat);
+      const ringMesh = new THREE.Mesh(sharedBlizzardRingGeo, ringMat);
       ringMesh.rotation.x = -Math.PI / 2;
       waveGroup.add(ringMesh);
-      const burstLight = new THREE.PointLight(0x38bdf8, 45, blastR * 2.5, 1.4);
-      waveGroup.add(burstLight);
+      triggerFrostBurstLight(blastOrigin, 0x38bdf8, 45, blastR * 2.5);
       scene.add(waveGroup);
       blizzardWaves.push({
         group: waveGroup,
@@ -954,7 +1033,6 @@ export const frostDragonDef = {
         domeMat,
         ringMesh,
         ringMat,
-        light: burstLight,
         targetRadius: blastR,
         age: 0,
         maxLife: 1.05
@@ -1495,11 +1573,12 @@ export const frostDragonDef = {
         glacierOrbGrp.visible = false;
       }
 
+      frostSharedTime.value = elapsed;
       if (!state.isBreathingFrost && !state.isChargingGlacier && !state.isChargingBlizzard) {
         mouthChargeCore.visible = false;
         mouthLight.intensity = THREE.MathUtils.lerp(mouthLight.intensity, 0, safeDt * 12);
-        visualState.chestEmissive = THREE.MathUtils.lerp(visualState.chestEmissive, 0.28, safeDt * 6);
-        visualState.bodyGlowIntensity = THREE.MathUtils.lerp(visualState.bodyGlowIntensity, 0.14, safeDt * 6);
+        visualState.chestEmissive = THREE.MathUtils.lerp(visualState.chestEmissive, 0.08, safeDt * 6);
+        visualState.bodyGlowIntensity = THREE.MathUtils.lerp(visualState.bodyGlowIntensity, 0.0, safeDt * 6);
       }
 
       // ============================================================
@@ -1516,7 +1595,7 @@ export const frostDragonDef = {
         const fade = THREE.MathUtils.clamp(1.0 - sw.dist / sw.maxRange, 0, 1);
         const env = THREE.MathUtils.smoothstep(fade, 0.0, 0.25);
         sw.coreMat.opacity = env * 0.96;
-        sw.bodyMat.opacity = env * 0.88;
+        sw.bodyUniforms.uOpacity.value = env * 0.92;
         sw.auraMat.opacity = env * 0.62;
 
         // Arkasından parlayarak dökülen kar beyazı buz kristalleri + koyu buz mavisi soğuk sis izi!
@@ -1622,9 +1701,9 @@ export const frostDragonDef = {
         gt.outerCyl.rotation.z += safeDt * 7.2;
         gt.midCyl.rotation.z -= safeDt * 10.5;
         gt.innerCyl.rotation.z += safeDt * 14.5;
-        gt.outerMat.opacity = fadeOut * 0.36;
-        gt.midMat.opacity = fadeOut * 0.34;
-        gt.innerMat.opacity = fadeOut * 0.44;
+        gt.outerUniforms.uOpacity.value = fadeOut * 0.54;
+        gt.midUniforms.uOpacity.value = fadeOut * 0.52;
+        gt.innerUniforms.uOpacity.value = fadeOut * 0.64;
 
         for (let r = 0; r < gt.rings.length; r++) {
           const ring = gt.rings[r];
@@ -1780,6 +1859,11 @@ export const frostDragonDef = {
         }
       }
 
+      if (frostBurstLightLife > 0) {
+        frostBurstLightLife = Math.max(0, frostBurstLightLife - safeDt * 1.15);
+        pooledFrostBurstLight.intensity = frostBurstLightPeak * frostBurstLightLife;
+      }
+
       for (let i = blizzardWaves.length - 1; i >= 0; i--) {
         const w = blizzardWaves[i];
         w.age += safeDt;
@@ -1796,7 +1880,6 @@ export const frostDragonDef = {
           w.domeMat.opacity = (1 - t) * 0.36;
           w.ringMesh.scale.set(curR, curR, 1);
           w.ringMat.opacity = (1 - t) * 0.78;
-          w.light.intensity = (1 - t) * 55;
         }
       }
 

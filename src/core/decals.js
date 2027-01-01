@@ -185,6 +185,43 @@ export function createDecalSystem(scene, getActiveMap) {
     mesh.quaternion.copy(tmpQuat).multiply(tmpYawQuat);
   }
 
+  // Yükseklik farkını hesaba katan araziye tam oturan iz geometrisi (tepe/yamaç/mağara tabanında gömülmez ve havada kalmaz!)
+  function createConformedMarkGeometry(cx, cy, cz, diameter, yaw, onFlatSurface) {
+    const activeMap = typeof getActiveMap === 'function' ? getActiveMap() : null;
+    const hasSupportFn = activeMap && typeof activeMap.getLandingSupportHeight === 'function';
+    const hasTerrainFn = activeMap && typeof activeMap.getTerrainHeight === 'function';
+    if (onFlatSurface || (!hasSupportFn && !hasTerrainFn)) {
+      return null;
+    }
+
+    const segs = diameter >= 22.0 ? 12 : diameter >= 8.0 ? 8 : 5;
+    const geo = new THREE.PlaneGeometry(diameter, diameter, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+    const posAttr = geo.attributes.position;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const maxDelta = Math.min(28.0, diameter * 0.45);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const lx = posAttr.getX(i);
+      const lz = posAttr.getZ(i);
+      const rx = lx * cosY + lz * sinY;
+      const rz = -lx * sinY + lz * cosY;
+      const wx = cx + rx;
+      const wz = cz + rz;
+
+      let h = hasSupportFn
+        ? activeMap.getLandingSupportHeight(wx, cy + 12.0, wz)
+        : activeMap.getTerrainHeight(wx, wz);
+      if (!Number.isFinite(h) || h < -50.0) h = cy;
+      const clampedH = THREE.MathUtils.clamp(h, cy - maxDelta, cy + maxDelta);
+      posAttr.setXYZ(i, rx, clampedH - cy + 0.16, rz);
+    }
+    posAttr.needsUpdate = true;
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   function spawnImpactMark(payload) {
     if (!payload || !payload.pos) return;
     const { pos, radius = 3.0, element = 'fire', intensity = 1.0, onFlatSurface = false } = payload;
@@ -197,6 +234,7 @@ export function createDecalSystem(scene, getActiveMap) {
     if (impactMarks.length >= MAX_IMPACT_MARKS) {
       const oldest = impactMarks.shift();
       scene.remove(oldest.mesh);
+      if (oldest.customGeo) oldest.customGeo.dispose();
       oldest.mat.dispose();
     }
 
@@ -209,15 +247,24 @@ export function createDecalSystem(scene, getActiveMap) {
       polygonOffsetFactor: -2
     });
 
-    const mesh = new THREE.Mesh(impactGeo, mat);
     const diameter = Math.max(1.8, radius * 2.0);
-    mesh.scale.set(diameter, 1, diameter);
-    alignMeshToSurface(mesh, pos.x, pos.y, pos.z, Math.random() * Math.PI * 2, onFlatSurface);
+    const yaw = Math.random() * Math.PI * 2;
+    const customGeo = createConformedMarkGeometry(pos.x, pos.y, pos.z, diameter, yaw, onFlatSurface);
+    let mesh;
+    if (customGeo) {
+      mesh = new THREE.Mesh(customGeo, mat);
+      mesh.position.set(pos.x, pos.y, pos.z);
+    } else {
+      mesh = new THREE.Mesh(impactGeo, mat);
+      mesh.scale.set(diameter, 1, diameter);
+      alignMeshToSurface(mesh, pos.x, pos.y, pos.z, yaw, onFlatSurface);
+    }
     scene.add(mesh);
 
     const life = isWind ? 6.0 + Math.random() * 2.0 : style.life;
     impactMarks.push({
       mesh,
+      customGeo,
       mat,
       age: 0,
       maxLife: life,
@@ -259,6 +306,7 @@ export function createDecalSystem(scene, getActiveMap) {
     while (impactMarks.length > 0) {
       const m = impactMarks.pop();
       scene.remove(m.mesh);
+      if (m.customGeo) m.customGeo.dispose();
       m.mat.dispose();
     }
     while (movementTracks.length > 0) {
@@ -276,6 +324,7 @@ export function createDecalSystem(scene, getActiveMap) {
       m.age += safeDt;
       if (m.age >= m.maxLife) {
         scene.remove(m.mesh);
+        if (m.customGeo) m.customGeo.dispose();
         m.mat.dispose();
         impactMarks.splice(i, 1);
       } else {

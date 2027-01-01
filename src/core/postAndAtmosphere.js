@@ -81,9 +81,12 @@ export function patchMaterialForAerialPerspective(mat) {
            #else
              float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
            #endif
-           vec3 aerialDir = normalize( vAerialViewPos );
-           float sunScatter = pow( max( dot( aerialDir, uAerialSunDirView ), 0.0 ), 4.2 );
-           vec3 warmFogColor = mix( fogColor, uAerialSunColor, clamp( sunScatter * uAerialStrength, 0.0, 0.85 ) );
+           vec3 aerialDir = vAerialViewPos / max( length( vAerialViewPos ), 0.0001 );
+           float sunDot = clamp( dot( aerialDir, uAerialSunDirView ), 0.0, 1.0 );
+           // Çift loblu atmosferik Mie saçılması (NaN korumalı): geniş ılık perspektif sisi + güneş yönünde altın parıltı
+           float sunDotSafe = max( sunDot, 0.0001 );
+           float sunScatter = pow( sunDotSafe, 2.2 ) * 0.45 + pow( sunDotSafe, 7.5 ) * 0.65;
+           vec3 warmFogColor = mix( fogColor, uAerialSunColor, clamp( sunScatter * uAerialStrength, 0.0, 0.88 ) );
            gl_FragColor.rgb = mix( gl_FragColor.rgb, warmFogColor, fogFactor );
          #endif`
       );
@@ -112,18 +115,18 @@ export function createPostAndAtmosphereSystem(renderer, scene, camera) {
 
   const renderTarget = new THREE.WebGLRenderTarget(initialW, initialH, {
     type: THREE.HalfFloatType,
-    samples: isWebGL2 ? 4 : 0
+    samples: isWebGL2 ? 2 : 0
   });
 
   const composer = new EffectComposer(renderer, renderTarget);
   const renderPass = new RenderPass(scene, camera);
-  // Yüksek eşik (0.92): yalnızca gerçekten parlak güneş, lav, ateş, yıldırım ve plazma alanları parlar;
-  // mağara yosunu ve normal yüzeyler beyaza patlamaz.
+  // Final kalibre eşik (0.94): yalnızca lav, kor dikit, ateş, yıldırım, yıldızlar ve plazma alanları sinematik parlar;
+  // mağara yosunu, bulut sisi, buz nefesi ve gün ışığı yüzeyleri asla beyaza patlamaz.
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(initialW, initialH),
-    0.42, // strength (kaliteye göre güncellenir)
-    0.42, // radius
-    0.92  // threshold
+    0.44, // strength (kaliteye göre güncellenir)
+    0.38, // radius (daha keskin ve temiz HDR hare)
+    0.94  // threshold
   );
   const outputPass = new OutputPass();
 
@@ -169,11 +172,14 @@ export function createPostAndAtmosphereSystem(renderer, scene, camera) {
       void main() {
         vec3 d = normalize(vDir);
         vec3 col = d.y >= 0.0
-          ? mix(uHorizonColor, uTopColor, pow(clamp(d.y, 0.0, 1.0), 0.58))
-          : mix(uHorizonColor, uBottomColor, pow(clamp(-d.y, 0.0, 1.0), 0.45));
-        float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
-        col += uSunColor * pow(sunAmt, 24.0) * uSunStrength;
-        col += uSunColor * pow(sunAmt, 4.0) * (uSunStrength * 0.22);
+          ? mix(uHorizonColor, uTopColor, pow(max(clamp(d.y, 0.0, 1.0), 0.0001), 0.56))
+          : mix(uHorizonColor * 0.82, uBottomColor, pow(max(clamp(-d.y, 0.0, 1.0), 0.0001), 0.42));
+        float sunAmt = max(clamp(dot(d, normalize(uSunDir)), 0.0, 1.0), 0.0001);
+        col += uSunColor * pow(sunAmt, 28.0) * (uSunStrength * 1.15);
+        col += uSunColor * pow(sunAmt, 4.5) * (uSunStrength * 0.28);
+        // Ufuk yansıma bandı -> metalik zırh ve su yüzeylerinde daha sinematik kenar parlaklığı
+        float horizBand = pow(max(1.0 - clamp(abs(d.y), 0.0, 1.0), 0.0001), 6.0);
+        col += uHorizonColor * horizBand * 0.16;
         gl_FragColor = vec4(col, 1.0);
       }
     `

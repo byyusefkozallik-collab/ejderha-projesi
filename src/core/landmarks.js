@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { patchTriplanarRockDetail } from './proceduralTextures.js';
+import {
+  patchTriplanarRockDetail,
+  getRoofTileSurfaceMaps
+} from './proceduralTextures.js';
 
 // Aşama 5: Seçilmiş Simge Yapılar (Seviye 3 — Odak Varlıklar)
 // İstanbul Boğazı: Kız Kulesi + Köprü Kule/Askı Halatı/LED Aydınlatma Detayları
@@ -19,32 +22,42 @@ export function buildKizKulesiLandmark(stoneMat) {
     metalness: 0.05,
     flatShading: true
   });
-  patchTriplanarRockDetail(rockMat, { scale: 0.18, normalStrength: 0.4, roughVariance: 0.14 });
+  patchTriplanarRockDetail(rockMat, { scale: 0.18, normalStrength: 0.48, roughVariance: 0.16, colorStrength: 0.15 });
 
   const limestoneMat = new THREE.MeshStandardMaterial({
     color: 0xf1eadc,
-    roughness: 0.68,
-    metalness: 0.05
+    roughness: 0.72,
+    metalness: 0.04
   });
+  patchTriplanarRockDetail(limestoneMat, { scale: 0.32, normalStrength: 0.22, roughVariance: 0.14, colorStrength: 0.07 });
+
   const warmStoneMat = new THREE.MeshStandardMaterial({
     color: 0xd9cbb8,
-    roughness: 0.76,
-    metalness: 0.06
+    roughness: 0.78,
+    metalness: 0.05
   });
+  patchTriplanarRockDetail(warmStoneMat, { scale: 0.26, normalStrength: 0.30, roughVariance: 0.15, colorStrength: 0.09 });
+
+  const roofMaps = getRoofTileSurfaceMaps();
   const tileRoofMat = new THREE.MeshStandardMaterial({
     color: 0xa63c2e,
-    roughness: 0.64,
-    metalness: 0.08
+    normalMap: roofMaps.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: roofMaps.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.06
   });
   const leadDomeMat = new THREE.MeshStandardMaterial({
     color: 0x475569,
-    roughness: 0.38,
-    metalness: 0.62
+    roughness: 0.34,
+    metalness: 0.72
   });
+  patchTriplanarRockDetail(leadDomeMat, { scale: 0.45, normalStrength: 0.16, roughVariance: 0.12, colorStrength: 0.05 });
+
   const goldMat = new THREE.MeshStandardMaterial({
     color: 0xeab308,
-    roughness: 0.25,
-    metalness: 0.85
+    roughness: 0.22,
+    metalness: 0.90
   });
   const windowGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffe4a0,
@@ -312,16 +325,17 @@ export function buildMountainHeroMonuments({
   const obsidianStoneMat = new THREE.MeshStandardMaterial({
     color: 0x32343a,
     roughness: 0.84,
-    metalness: 0.16,
+    metalness: 0.18,
     flatShading: true
   });
-  patchTriplanarRockDetail(obsidianStoneMat, { scale: 0.12, normalStrength: 0.46, roughVariance: 0.18 });
+  patchTriplanarRockDetail(obsidianStoneMat, { scale: 0.12, normalStrength: 0.78, roughVariance: 0.22, colorStrength: 0.18 });
 
   const antiqueGoldMat = new THREE.MeshStandardMaterial({
     color: 0xd4a342,
-    roughness: 0.34,
-    metalness: 0.74
+    roughness: 0.28,
+    metalness: 0.85
   });
+  patchTriplanarRockDetail(antiqueGoldMat, { scale: 0.38, normalStrength: 0.24, roughVariance: 0.14, colorStrength: 0.08 });
   const runeGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffc864,
     emissive: new THREE.Color(0xff8c24),
@@ -332,9 +346,75 @@ export function buildMountainHeroMonuments({
     color: 0x7dd3fc,
     emissive: new THREE.Color(0x22d3ee),
     emissiveIntensity: 0.95,
-    roughness: 0.18
+    roughness: 0.14,
+    metalness: 0.22
   });
   disposableMats.push(obsidianStoneMat, antiqueGoldMat, runeGlowMat, caveCrystalRuneMat);
+
+  // Özel GLSL Canlı Antik Tören Alevi Shader'ı (Sunak Kapısı + 5 Zirve Mangalı)
+  const monumentTimeUniform = { value: 0.0 };
+  const ceremonialFlameMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: { uTime: monumentTimeUniform },
+    vertexShader: `
+      uniform float uTime;
+      varying float vH;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 p = position;
+        float h = clamp((p.y + 2.6) / 5.2, 0.0, 1.0);
+        vH = h;
+        // Yukarı doğru rüzgarda titreyen alev dili kıvrımı
+        float sway = sin(uTime * 6.5 + h * 5.0 + p.x * 2.0) * 0.18 * h;
+        float swayZ = cos(uTime * 5.4 + h * 4.5 + p.z * 2.0) * 0.14 * h;
+        p.x += sway;
+        p.z += swayZ;
+        p.xz *= (1.0 - h * 0.45) * (1.0 + 0.08 * sin(uTime * 11.0 + h * 8.0));
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vNormalV = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying float vH;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        float rim = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+        float flicker = 0.85 + 0.15 * sin(uTime * 9.5 - vH * 10.0);
+        vec3 colCore = vec3(1.45, 1.08, 0.36);
+        vec3 colMid = vec3(1.25, 0.48, 0.06);
+        vec3 colTip = vec3(0.75, 0.14, 0.02);
+        vec3 col = mix(colCore, colMid, smoothstep(0.18, 0.62, vH));
+        col = mix(col, colTip, smoothstep(0.58, 0.96, vH));
+        float alpha = (1.0 - smoothstep(0.68, 1.0, vH)) * (0.35 + 0.65 * pow(rim, 0.7)) * flicker;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+      }
+    `
+  });
+  const runeHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xffc456,
+    transparent: true,
+    opacity: 0.48,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const crystalHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x38e4ff,
+    transparent: true,
+    opacity: 0.46,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  disposableMats.push(ceremonialFlameMat, runeHaloMat, crystalHaloMat);
 
   // --- A) ZİRVE ARENASI: ANTİK EJDERHA SUNAK KAPISI (Güney kenar, r ≈ 134m) ---
   const gateGroup = new THREE.Group();
@@ -344,7 +424,12 @@ export function buildMountainHeroMonuments({
   const pillarGeo = new THREE.CylinderGeometry(2.6, 4.2, 34.0, 6);
   const capGeo = new THREE.BoxGeometry(8.5, 3.2, 8.5);
   const runeStripGeo = new THREE.BoxGeometry(0.65, 22.0, 0.65);
-  disposableGeos.push(pillarGeo, capGeo, runeStripGeo);
+  const flameOuterGeo = new THREE.ConeGeometry(1.75, 5.2, 10, 6);
+  const flameCoreGeo = new THREE.OctahedronGeometry(1.25, 1);
+  disposableGeos.push(pillarGeo, capGeo, runeStripGeo, flameOuterGeo, flameCoreGeo);
+
+  const flameAnchors = [];
+  const brazierFlames = [];
 
   [-18.0, 18.0].forEach((px) => {
     const pil = new THREE.Mesh(pillarGeo, obsidianStoneMat);
@@ -360,23 +445,32 @@ export function buildMountainHeroMonuments({
     cap.position.set(px, 34.4, 0);
     gateGroup.add(cap);
 
-    // Sütun yüzünde parlayan altın rün şeridi
-    const rune = new THREE.Mesh(runeStripGeo, runeGlowMat);
-    rune.position.set(px, 17.0, -3.2);
-    gateGroup.add(rune);
+    // Sütun yüzünde parlayan altın rün şeridi (ön ve arka)
+    [-3.2, 3.2].forEach((rz) => {
+      const rune = new THREE.Mesh(runeStripGeo, runeGlowMat);
+      rune.position.set(px, 17.0, rz);
+      gateGroup.add(rune);
+    });
 
-    // Sütun üstü tören ateş çanağı
+    // Sütun üstü tören ateş çanağı + çift katmanlı GLSL alev
     const bowl = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 1.5, 2.0, 8), obsidianStoneMat);
     bowl.position.set(px, 36.2, 0);
     gateGroup.add(bowl);
 
-    const flame = new THREE.Mesh(new THREE.OctahedronGeometry(1.85, 1), runeGlowMat);
-    flame.scale.set(0.95, 1.55, 0.95);
-    flame.position.set(px, 38.4, 0);
-    gateGroup.add(flame);
+    const flameCore = new THREE.Mesh(flameCoreGeo, runeGlowMat);
+    flameCore.scale.set(0.85, 1.35, 0.85);
+    flameCore.position.set(px, 38.0, 0);
+    gateGroup.add(flameCore);
+    brazierFlames.push(flameCore);
+
+    const flameTongue = new THREE.Mesh(flameOuterGeo, ceremonialFlameMat);
+    flameTongue.position.set(px, 39.6, 0);
+    gateGroup.add(flameTongue);
+
+    flameAnchors.push({ x: px, y: arenaFloorY + 38.2, z: arenaFlatRadius - 10.0, isCyan: false });
   });
 
-  // Kırık antik üst kemer lentosu (iki sütunu üstte görkemli bir kapıya bağlar)
+  // Kırık antik üst kemer lentosu + parlayan rünik enerji halkası
   const archGeo = new THREE.TorusGeometry(18.0, 2.2, 6, 18, Math.PI * 0.82);
   disposableGeos.push(archGeo);
   const arch = new THREE.Mesh(archGeo, obsidianStoneMat);
@@ -384,16 +478,28 @@ export function buildMountainHeroMonuments({
   arch.rotation.z = Math.PI * 0.09;
   gateGroup.add(arch);
 
+  const archRuneGeo = new THREE.TorusGeometry(16.1, 0.28, 6, 20, Math.PI * 0.78);
+  disposableGeos.push(archRuneGeo);
+  const archRune = new THREE.Mesh(archRuneGeo, runeGlowMat);
+  archRune.position.set(0, 29.0, 0);
+  archRune.rotation.z = Math.PI * 0.11;
+  gateGroup.add(archRune);
+
   const keystone = new THREE.Mesh(new THREE.OctahedronGeometry(3.2, 0), antiqueGoldMat);
   keystone.scale.set(1.1, 1.45, 0.85);
   keystone.position.set(0, 47.2, 0);
   gateGroup.add(keystone);
 
+  const keystoneHaloGeo = new THREE.RingGeometry(4.4, 5.2, 24);
+  disposableGeos.push(keystoneHaloGeo);
+  const keystoneHalo = new THREE.Mesh(keystoneHaloGeo, runeHaloMat);
+  keystoneHalo.position.set(0, 47.2, 0);
+  gateGroup.add(keystoneHalo);
+
   // Zirve Arenası çevresinde 5 rünik tören mangalı (r = 135m, savaş alanını engellemez)
-  const brazierFlames = [];
   const brazierBaseGeo = new THREE.CylinderGeometry(1.8, 3.0, 7.5, 6);
-  const flameGeo = new THREE.OctahedronGeometry(1.5, 1);
-  disposableGeos.push(brazierBaseGeo, flameGeo);
+  const brazierCollarGeo = new THREE.TorusGeometry(2.05, 0.28, 6, 12);
+  disposableGeos.push(brazierBaseGeo, brazierCollarGeo);
 
   for (let i = 0; i < 5; i++) {
     const ang = -Math.PI * 0.78 + (i / 5) * Math.PI * 2;
@@ -406,18 +512,32 @@ export function buildMountainHeroMonuments({
     stand.position.set(bx, arenaFloorY + 3.5, bz);
     root.add(stand);
 
-    const fl = new THREE.Mesh(flameGeo, runeGlowMat);
-    fl.scale.set(0.9, 1.65, 0.9);
-    fl.position.set(bx, arenaFloorY + 8.8, bz);
+    const collar = new THREE.Mesh(brazierCollarGeo, antiqueGoldMat);
+    collar.rotation.x = Math.PI * 0.5;
+    collar.position.set(bx, arenaFloorY + 7.2, bz);
+    root.add(collar);
+
+    const fl = new THREE.Mesh(flameCoreGeo, runeGlowMat);
+    fl.scale.set(0.85, 1.45, 0.85);
+    fl.position.set(bx, arenaFloorY + 8.6, bz);
     root.add(fl);
     brazierFlames.push(fl);
+
+    const outerFl = new THREE.Mesh(flameOuterGeo, ceremonialFlameMat);
+    outerFl.scale.set(0.95, 1.05, 0.95);
+    outerFl.position.set(bx, arenaFloorY + 10.2, bz);
+    root.add(outerFl);
+
+    flameAnchors.push({ x: bx, y: arenaFloorY + 8.8, z: bz, isCyan: false });
   }
 
   // --- B) BÜYÜK MAĞARA GÜNEY (+Z) GİRİŞİ ANTİK NÖBETÇİ SÜTUNLARI ---
   const sentinelGeo = new THREE.CylinderGeometry(2.8, 4.6, 36.0, 6);
   const sentinelCrystalGeo = new THREE.OctahedronGeometry(2.6, 0);
-  disposableGeos.push(sentinelGeo, sentinelCrystalGeo);
+  const sentinelHaloGeo = new THREE.TorusGeometry(4.2, 0.16, 6, 22);
+  disposableGeos.push(sentinelGeo, sentinelCrystalGeo, sentinelHaloGeo);
   const sentinelCrystals = [];
+  const sentinelHalos = [];
 
   [-38.0, 38.0].forEach((sx) => {
     const sz = entryRampEndZ - 14.0;
@@ -438,18 +558,105 @@ export function buildMountainHeroMonuments({
     crys.position.set(sx, sy + 37.5, sz);
     root.add(crys);
     sentinelCrystals.push(crys);
+
+    const cHalo = new THREE.Mesh(sentinelHaloGeo, crystalHaloMat);
+    cHalo.position.set(sx, sy + 37.5, sz);
+    cHalo.rotation.x = Math.PI * 0.35;
+    root.add(cHalo);
+    sentinelHalos.push(cHalo);
+
+    flameAnchors.push({ x: sx, y: sy + 37.5, z: sz, isCyan: true });
   });
 
+  // Tüm anıt alevlerinden ve nöbetçi kristallerden yükselen tek GPU kıvılcım sistemi
+  const sparksPerAnchor = 22;
+  const totalSparks = flameAnchors.length * sparksPerAnchor;
+  const spPos = new Float32Array(totalSparks * 3);
+  const spSeed = new Float32Array(totalSparks);
+  const spType = new Float32Array(totalSparks);
+  let sPtr = 0;
+  flameAnchors.forEach((anc, aIdx) => {
+    for (let k = 0; k < sparksPerAnchor; k++) {
+      spPos[sPtr * 3] = anc.x;
+      spPos[sPtr * 3 + 1] = anc.y;
+      spPos[sPtr * 3 + 2] = anc.z;
+      spSeed[sPtr] = ((aIdx * 17 + k * 31) % 997) / 997.0;
+      spType[sPtr] = anc.isCyan ? 1.0 : 0.0;
+      sPtr++;
+    }
+  });
+  const monumentSparkGeo = new THREE.BufferGeometry();
+  monumentSparkGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3));
+  monumentSparkGeo.setAttribute('aSeed', new THREE.BufferAttribute(spSeed, 1));
+  monumentSparkGeo.setAttribute('aType', new THREE.BufferAttribute(spType, 1));
+  const monumentSparkMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: monumentTimeUniform },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aSeed;
+      attribute float aType;
+      varying float vAlpha;
+      varying float vType;
+      void main() {
+        float life = fract(aSeed + uTime * (0.36 + fract(aSeed * 9.3) * 0.24));
+        float ang = aSeed * 62.83 + life * 4.5;
+        vec3 p = position;
+        float rad = (aType > 0.5 ? 4.2 : 2.6) * (0.35 + life * 0.85);
+        p.x += cos(ang) * rad;
+        p.z += sin(ang) * rad;
+        p.y += (aType > 0.5 ? sin(life * 6.283) * 3.8 : life * 12.5);
+
+        float fade = smoothstep(0.0, 0.16, life) * (1.0 - smoothstep(0.55, 1.0, life));
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float distFade = 1.0 - smoothstep(180.0, 460.0, -mvPos.z);
+        vAlpha = fade * distFade * 0.9;
+        vType = aType;
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp((3.2 + (1.0 - life) * 2.8) * (180.0 / max(-mvPos.z, 15.0)), 1.5, 8.5);
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      varying float vType;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        if (d > 1.0) discard;
+        float core = pow(1.0 - d, 2.0);
+        vec3 col = mix(vec3(1.35, 0.78, 0.20), vec3(0.42, 0.96, 1.25), vType);
+        gl_FragColor = vec4(col, core * vAlpha);
+      }
+    `
+  });
+  const monumentSparks = new THREE.Points(monumentSparkGeo, monumentSparkMat);
+  monumentSparks.frustumCulled = false;
+  root.add(monumentSparks);
+  disposableGeos.push(monumentSparkGeo);
+  disposableMats.push(monumentSparkMat);
+
   function update(elapsed) {
+    monumentTimeUniform.value = elapsed;
     const pulse = 0.88 + Math.sin(elapsed * 3.1) * 0.14;
-    runeGlowMat.emissiveIntensity = 0.98 * pulse;
-    caveCrystalRuneMat.emissiveIntensity = 0.85 + Math.sin(elapsed * 2.2) * 0.15;
+    runeGlowMat.emissiveIntensity = 1.02 * pulse;
+    caveCrystalRuneMat.emissiveIntensity = 0.88 + Math.sin(elapsed * 2.2) * 0.16;
+    keystone.rotation.y = elapsed * 0.45;
+    keystoneHalo.rotation.z = -elapsed * 0.55;
+    runeHaloMat.opacity = 0.36 + Math.sin(elapsed * 2.6) * 0.14;
     brazierFlames.forEach((fl, idx) => {
-      fl.rotation.y = elapsed * 1.4 + idx;
-      fl.scale.y = 1.55 + Math.sin(elapsed * 5.2 + idx * 1.7) * 0.22;
+      fl.rotation.y = elapsed * 1.6 + idx;
+      fl.scale.y = 1.35 + Math.sin(elapsed * 5.6 + idx * 1.7) * 0.22;
     });
     sentinelCrystals.forEach((cr, idx) => {
       cr.rotation.y = elapsed * 0.8 + idx * 1.5;
+      cr.position.y = entryOuterFloorY + 41.5 + Math.sin(elapsed * 1.8 + idx * 2.0) * 0.85;
+    });
+    sentinelHalos.forEach((hl, idx) => {
+      hl.rotation.z = elapsed * (idx === 0 ? 0.9 : -0.9);
+      hl.rotation.y = elapsed * 0.45;
+      hl.position.y = sentinelCrystals[idx].position.y;
     });
   }
 

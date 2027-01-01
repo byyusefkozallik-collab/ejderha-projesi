@@ -7,36 +7,38 @@ export const TIME_MODES = [
     name: 'Gün Batımı',
     isNight: false,
     sunDir: new THREE.Vector3(0.62, 0.24, -0.75).normalize(),
-    skyTop: 0x0b1630,
-    skyHorizon: 0xf0783c,
-    fogColor: 0xc86446,
-    fogDensity: 0.00118,
-    sunColor: 0xff9a44,
-    sunIntensity: 2.9,
-    hemiSky: 0xffb380,
-    hemiGround: 0x1e293b,
-    hemiIntensity: 1.1,
-    waterShallow: 0x136f8a,
-    waterDeep: 0x061d36,
-    sunSpecColor: 0xffb057,
-    cityEmissive: 0.52
+    skyTop: 0x0a142d,
+    skyMid: 0x3b264e,
+    skyHorizon: 0xf47b3e,
+    fogColor: 0xc96548,
+    fogDensity: 0.00112,
+    sunColor: 0xffa04a,
+    sunIntensity: 3.05,
+    hemiSky: 0xffba86,
+    hemiGround: 0x1c2536,
+    hemiIntensity: 1.12,
+    waterShallow: 0x147a94,
+    waterDeep: 0x051a33,
+    sunSpecColor: 0xffb860,
+    cityEmissive: 0.56
   },
   {
     id: 'noon',
     name: 'Öğle',
     isNight: false,
     sunDir: new THREE.Vector3(0.28, 0.88, -0.38).normalize(),
-    skyTop: 0x1d63b8,
-    skyHorizon: 0x8cc8f8,
-    fogColor: 0x8cc8f8,
-    fogDensity: 0.00088,
-    sunColor: 0xfff8e7,
-    sunIntensity: 3.2,
-    hemiSky: 0xdbeafe,
-    hemiGround: 0x334155,
-    hemiIntensity: 1.4,
-    waterShallow: 0x0ea5e9,
-    waterDeep: 0x083358,
+    skyTop: 0x1557b0,
+    skyMid: 0x4592de,
+    skyHorizon: 0x9cd2fa,
+    fogColor: 0x92ccf8,
+    fogDensity: 0.00084,
+    sunColor: 0xfff9ea,
+    sunIntensity: 3.25,
+    hemiSky: 0xe0f0ff,
+    hemiGround: 0x2f3e52,
+    hemiIntensity: 1.42,
+    waterShallow: 0x0ea8e8,
+    waterDeep: 0x072e54,
     sunSpecColor: 0xffffff,
     cityEmissive: 0.04
   },
@@ -45,19 +47,20 @@ export const TIME_MODES = [
     name: 'Gece',
     isNight: true,
     sunDir: new THREE.Vector3(-0.45, 0.32, -0.83).normalize(),
-    skyTop: 0x030612,
-    skyHorizon: 0x0f1c38,
-    fogColor: 0x0a1226,
-    fogDensity: 0.00138,
-    sunColor: 0x93c5fd,
-    sunIntensity: 1.25,
-    hemiSky: 0x3b5998,
-    hemiGround: 0x090d16,
-    hemiIntensity: 0.72,
-    waterShallow: 0x082a45,
-    waterDeep: 0x030d1c,
-    sunSpecColor: 0x93c5fd,
-    cityEmissive: 1.45
+    skyTop: 0x020510,
+    skyMid: 0x081228,
+    skyHorizon: 0x132242,
+    fogColor: 0x0a1328,
+    fogDensity: 0.00132,
+    sunColor: 0x9ecaff,
+    sunIntensity: 1.32,
+    hemiSky: 0x3f60a4,
+    hemiGround: 0x080c15,
+    hemiIntensity: 0.76,
+    waterShallow: 0x082d4a,
+    waterDeep: 0x020b1a,
+    sunSpecColor: 0xa5d2ff,
+    cityEmissive: 1.55
   }
 ];
 
@@ -83,6 +86,7 @@ export const envState = {
 export function createEnvironmentSystem(scene) {
   const skyUniforms = {
     uTopColor: { value: new THREE.Color(TIME_MODES[0].skyTop) },
+    uMidColor: { value: new THREE.Color(TIME_MODES[0].skyMid) },
     uHorizonColor: { value: new THREE.Color(TIME_MODES[0].skyHorizon) },
     uSunDir: { value: envState.sunDir.clone() },
     uSunColor: { value: new THREE.Color(TIME_MODES[0].sunColor) },
@@ -94,7 +98,7 @@ export function createEnvironmentSystem(scene) {
     uCloudShadowColor: { value: new THREE.Color(0x3a2a46) }
   };
 
-  const skyGeo = new THREE.SphereGeometry(2800, 36, 24);
+  const skyGeo = new THREE.SphereGeometry(2800, 40, 28);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -110,6 +114,7 @@ export function createEnvironmentSystem(scene) {
     `,
     fragmentShader: `
       uniform vec3 uTopColor;
+      uniform vec3 uMidColor;
       uniform vec3 uHorizonColor;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
@@ -155,52 +160,91 @@ export function createEnvironmentSystem(scene) {
         vec3 sunD = normalize(uSunDir);
         float sunAmt = max(dot(dir, sunD), 0.0);
 
-        // Çok katmanlı atmosferik gün batımı / gökyüzü gradyanı
-        float h = clamp(dir.y * 1.28 + 0.06, 0.0, 1.0);
-        vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.58));
-
-        // Ufuk boyunca sıcak gün batımı / güneş kuşağı saçılması
-        float horizonGlow = pow(1.0 - clamp(abs(dir.y), 0.0, 1.0), 4.5);
-        col += uSunColor * horizonGlow * (0.14 + pow(sunAmt, 2.5) * 0.34) * (1.0 - uNightFactor * 0.72);
-
-        // Güneş halesi ve kalibre güneş diski (Bloom için kontrollü HDR)
-        float sunHalo = pow(sunAmt, 8.0) * 0.28 + pow(sunAmt, 48.0) * 0.55;
-        float sunDisc = smoothstep(0.9982, 0.9994, sunAmt) * (1.35 - uNightFactor * 0.75);
-        col += uSunColor * (sunHalo + sunDisc);
-
-        // Gece yıldız parıltıları (yalnızca üst gökyüzünde)
-        if (uNightFactor > 0.05 && dir.y > 0.08) {
-          vec2 starUV = floor(dir.xz / (dir.y + 0.25) * 190.0);
-          float sVal = hash21(starUV);
-          float star = smoothstep(0.9955, 0.9995, sVal) * smoothstep(0.08, 0.42, dir.y);
-          float twinkle = 0.7 + 0.3 * sin(uTime * 2.6 + sVal * 90.0);
-          col += vec3(0.82, 0.90, 1.0) * star * twinkle * uNightFactor * 0.95;
+        // 3-bantlı sinematik gökyüzü gradyanı (Ufuk -> Ara Kuşak -> Tepe)
+        float h = clamp(dir.y, 0.0, 1.0);
+        vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.34, pow(h, 0.72)));
+        col = mix(col, uTopColor, smoothstep(0.18, 0.92, pow(h, 0.68)));
+        // Ufuk altı yumuşak yansıma karartması
+        if (dir.y < 0.0) {
+          col = mix(uHorizonColor, uTopColor * 0.45, smoothstep(0.0, 0.45, -dir.y));
         }
 
-        // Prosedürel 2D FBM Bulut Katmanı (hafif, akıcı, güneş kenar ışıklı)
-        if (dir.y > 0.015) {
+        // Rayleigh/Mie atmosferik ufuk kuşağı ve güneş çevresi sıcak saçılma
+        float horizonBand = pow(1.0 - clamp(abs(dir.y), 0.0, 1.0), 5.0);
+        float mieWide = pow(sunAmt, 3.2) * 0.36;
+        col += uSunColor * horizonBand * (0.16 + mieWide) * (1.0 - uNightFactor * 0.74);
+        col += uSunColor * pow(sunAmt, 2.0) * (1.0 - h) * 0.14 * (1.0 - uNightFactor * 0.75);
+
+        // Güneş / Ay halesi ve kalibre diski (Bloom için dengeli HDR)
+        float sunHalo = pow(sunAmt, 9.0) * 0.26 + pow(sunAmt, 54.0) * 0.52;
+        float sunDisc = smoothstep(0.9983, 0.9994, sunAmt) * (1.28 - uNightFactor * 0.52);
+        col += uSunColor * (sunHalo + sunDisc);
+
+        // Gece yıldız katmanı + hafif Samanyolu parıltı bandı
+        if (uNightFactor > 0.05 && dir.y > 0.06) {
+          vec2 skyPlane = dir.xz / (dir.y + 0.24);
+          // İnce Samanyolu bandı
+          float mwDist = abs(dot(normalize(vec3(dir.x, dir.y * 0.7, dir.z)), normalize(vec3(0.55, 0.35, 0.75))));
+          float mwNoise = fbmClouds(skyPlane * 1.4 + vec2(3.1, 7.4));
+          float milkyWay = smoothstep(0.32, 0.0, mwDist) * smoothstep(0.38, 0.75, mwNoise) * smoothstep(0.08, 0.45, dir.y);
+          col += vec3(0.14, 0.20, 0.36) * milkyWay * uNightFactor * 0.62;
+
+          // İki katmanlı keskin parlayan yıldızlar
+          vec2 starUV1 = floor(skyPlane * 210.0);
+          float sVal1 = hash21(starUV1);
+          float star1 = smoothstep(0.9958, 0.9996, sVal1);
+          float twinkle1 = 0.68 + 0.32 * sin(uTime * 2.8 + sVal1 * 110.0);
+          vec3 starCol = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.92, 0.78), fract(sVal1 * 37.0));
+
+          vec2 starUV2 = floor(skyPlane * 115.0 + vec2(19.3, 41.7));
+          float sVal2 = hash21(starUV2);
+          float star2 = smoothstep(0.9978, 0.9998, sVal2) * 1.25;
+
+          float starMask = smoothstep(0.06, 0.38, dir.y);
+          col += starCol * (star1 * twinkle1 + star2) * starMask * uNightFactor * 0.92;
+        }
+
+        // 1) Yüksek irtifa ince Sirüs (Cirrus) tül bulutları
+        if (dir.y > 0.04) {
+          vec2 cirrusUV = dir.xz / (dir.y + 0.32);
+          vec2 cDrift = vec2(uTime * 0.008, -uTime * 0.004) * uWindSpeed;
+          float cWarp = noise2D(cirrusUV * 1.8 + cDrift);
+          float cirrus = fbmClouds(cirrusUV * vec2(3.6, 1.4) + cDrift + vec2(cWarp * 0.85, 0.0));
+          float cirrusMask = smoothstep(0.58, 0.82, cirrus) * smoothstep(0.04, 0.28, dir.y) * (1.0 - uNightFactor * 0.65);
+          vec3 cirrusCol = mix(uCloudLitColor, uSunColor, 0.28 + pow(sunAmt, 3.0) * 0.35);
+          col = mix(col, cirrusCol, cirrusMask * 0.32);
+        }
+
+        // 2) Hacimli Hisli Prosedürel FBM Kümülüs Bulutları (Güneş Yönlü Öz-Gölgeleme / Self-Shadowing!)
+        if (dir.y > 0.012) {
           vec2 domeUV = dir.xz / (dir.y + 0.16);
           vec2 drift = vec2(uTime * 0.014, uTime * 0.006) * uWindSpeed;
-          float n1 = fbmClouds(domeUV * 1.32 + drift);
-          float n2 = fbmClouds(domeUV * 2.65 - drift * 0.65 + vec2(n1 * 0.75));
+          vec2 sampleUV = domeUV * 1.32 + drift;
+          float n1 = fbmClouds(sampleUV);
+          float n2 = fbmClouds(domeUV * 2.65 - drift * 0.65 + vec2(n1 * 0.72));
           float density = mix(n1, n2, 0.36);
 
-          float lowThresh = mix(0.60, 0.30, uCloudCoverage);
-          float cloudMask = smoothstep(lowThresh, lowThresh + 0.26, density);
-          // Ufukta yumuşak erime (keskin çizgi oluşmaz)
-          cloudMask *= smoothstep(0.015, 0.20, dir.y);
+          float lowThresh = mix(0.59, 0.29, uCloudCoverage);
+          float cloudMask = smoothstep(lowThresh, lowThresh + 0.25, density);
+          cloudMask *= smoothstep(0.012, 0.20, dir.y);
 
-          // Güneş yönlü aydınlanma + gümüş/altın kenar parıltısı (silver lining)
-          float lightSample = smoothstep(lowThresh - 0.05, lowThresh + 0.34, n1);
-          float silverLining = pow(sunAmt, 5.0) * (1.0 - cloudMask * 0.45) * (0.65 - uNightFactor * 0.4);
-          vec3 cCol = mix(uCloudShadowColor, uCloudLitColor, clamp(lightSample * 0.72 + pow(sunAmt, 2.5) * 0.38, 0.0, 1.0));
-          cCol += uSunColor * silverLining * 0.55;
+          // Güneş yönüne doğru kaydırılmış gölge örneği -> bulutun güneşe bakan kenarı parlar, altı derinleşir!
+          vec2 sunStep = normalize(sunD.xz + vec2(0.0001)) * 0.085;
+          float shadowDensity = fbmClouds(sampleUV + sunStep);
+          float directionalLit = clamp((density - shadowDensity) * 3.2 + 0.55, 0.0, 1.0);
+          float edgeSoft = smoothstep(lowThresh - 0.04, lowThresh + 0.30, n1);
+          float litFactor = clamp(directionalLit * 0.62 + edgeSoft * 0.30 + pow(sunAmt, 2.4) * 0.35, 0.0, 1.0);
 
-          // Ufuk sisinde uzak bulutları ufuk rengiyle harmanla
-          float distFade = smoothstep(0.02, 0.26, dir.y);
+          // Gümüş/altın kenar parıltısı (silver lining) + kalın bulut alt gölgesi
+          float silverLining = pow(sunAmt, 5.5) * (1.0 - cloudMask * 0.52) * (0.72 - uNightFactor * 0.45);
+          vec3 cCol = mix(uCloudShadowColor, uCloudLitColor, litFactor);
+          cCol += uSunColor * silverLining * 0.62;
+
+          // Ufuk sisinde yumuşak atmosferik erime
+          float distFade = smoothstep(0.018, 0.26, dir.y);
           cCol = mix(uHorizonColor, cCol, distFade);
 
-          col = mix(col, cCol, cloudMask * mix(0.76, 0.92, uCloudCoverage));
+          col = mix(col, cCol, cloudMask * mix(0.78, 0.93, uCloudCoverage));
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -293,6 +337,7 @@ export function createEnvironmentSystem(scene) {
     envState.snowIntensity = wMode.snow;
 
     skyUniforms.uTopColor.value.setHex(tMode.skyTop);
+    skyUniforms.uMidColor.value.setHex(tMode.skyMid || tMode.skyTop);
     skyUniforms.uHorizonColor.value.setHex(tMode.skyHorizon);
     skyUniforms.uSunDir.value.copy(envState.sunDir);
     skyUniforms.uSunColor.value.setHex(tMode.sunColor);

@@ -4,7 +4,11 @@ import { onEvent, onWorldImpact, WORLD_EVENTS } from '../core/events.js';
 import {
   getWaterNormalTexture,
   getCityBuildingSurfaceMaps,
-  getTerrainSurfaceMaps
+  getTerrainSurfaceMaps,
+  getStoneWallSurfaceMaps,
+  getWoodPlankSurfaceMaps,
+  getRoofTileSurfaceMaps,
+  getAsphaltSurfaceMaps
 } from '../core/proceduralTextures.js';
 import {
   buildKizKulesiLandmark,
@@ -86,14 +90,26 @@ function createBosphorusTextures() {
   const tCan = document.createElement('canvas');
   tCan.width = tCan.height = 256;
   const tCtx = tCan.getContext('2d');
-  tCtx.fillStyle = '#d4d8d0';
+  tCtx.fillStyle = '#cfd4c8';
   tCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4500; i++) {
+  // Organik toprak / çimen kümeleri (geniş yumuşak lekeler)
+  for (let i = 0; i < 160; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
-    const shade = 185 + Math.floor(Math.random() * 62);
-    tCtx.fillStyle = `rgb(${shade},${shade + 3},${shade - 4})`;
-    tCtx.fillRect(x, y, 2.5, 2.5);
+    const r = 6 + Math.random() * 18;
+    const shade = 186 + Math.floor(Math.random() * 52);
+    tCtx.fillStyle = `rgba(${shade},${shade + 5},${shade - 6},0.28)`;
+    tCtx.beginPath();
+    tCtx.arc(x, y, r, 0, Math.PI * 2);
+    tCtx.fill();
+  }
+  // İnce çakıl ve bitki taneleri
+  for (let i = 0; i < 5200; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const shade = 175 + Math.floor(Math.random() * 72);
+    tCtx.fillStyle = `rgb(${shade},${shade + 4},${shade - 5})`;
+    tCtx.fillRect(x, y, 2.2, 2.2);
   }
   const terrainDetailTex = new THREE.CanvasTexture(tCan);
   terrainDetailTex.wrapS = terrainDetailTex.wrapT = THREE.RepeatWrapping;
@@ -102,7 +118,7 @@ function createBosphorusTextures() {
   const sCan = document.createElement('canvas');
   sCan.width = sCan.height = 256;
   const sCtx = sCan.getContext('2d');
-  sCtx.fillStyle = '#757d88';
+  sCtx.fillStyle = '#535a63';
   sCtx.fillRect(0, 0, 256, 256);
   const rows = 8, cols = 4;
   const bh = 256 / rows, bw = 256 / cols;
@@ -110,13 +126,24 @@ function createBosphorusTextures() {
     for (let c = -1; c <= cols; c++) {
       const bx = c * bw + (r % 2) * (bw * 0.5);
       const by = r * bh;
-      const v = 104 + ((r * 17 + c * 31) & 24);
-      sCtx.fillStyle = `rgb(${v},${v + 4},${v + 9})`;
+      const v = 104 + ((r * 17 + c * 31) & 28);
+      const g = sCtx.createLinearGradient(bx, by, bx, by + bh);
+      g.addColorStop(0, `rgb(${v + 14},${v + 17},${v + 20})`);
+      g.addColorStop(1, `rgb(${v - 8},${v - 5},${v - 2})`);
+      sCtx.fillStyle = g;
       sCtx.fillRect(bx + 2, by + 2, bw - 4, bh - 4);
-      sCtx.strokeStyle = '#3e444c';
-      sCtx.lineWidth = 2;
+      // Üst kenar ince aydınlık pah + alt harç gölgesi
+      sCtx.fillStyle = 'rgba(255,255,255,0.12)';
+      sCtx.fillRect(bx + 3, by + 3, bw - 6, 2);
+      sCtx.strokeStyle = '#363c44';
+      sCtx.lineWidth = 2.2;
       sCtx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
     }
+  }
+  for (let i = 0; i < 2400; i++) {
+    const shade = 80 + Math.floor(Math.random() * 85);
+    sCtx.fillStyle = `rgba(${shade},${shade + 2},${shade + 4},0.16)`;
+    sCtx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
   }
   const stoneTex = new THREE.CanvasTexture(sCan);
   stoneTex.colorSpace = THREE.SRGBColorSpace;
@@ -129,8 +156,12 @@ function createBosphorusTextures() {
   const rCtx = rCan.getContext('2d');
   rCtx.fillStyle = '#252930';
   rCtx.fillRect(0, 0, 512, 256);
-  for (let i = 0; i < 3000; i++) {
-    const g = 30 + Math.floor(Math.random() * 18);
+  // Şerit içi lastik aşınma karartması
+  rCtx.fillStyle = 'rgba(15, 18, 24, 0.35)';
+  rCtx.fillRect(0, 52, 512, 34);
+  rCtx.fillRect(0, 170, 512, 34);
+  for (let i = 0; i < 4200; i++) {
+    const g = 28 + Math.floor(Math.random() * 22);
     rCtx.fillStyle = `rgb(${g},${g + 2},${g + 5})`;
     rCtx.fillRect(Math.random() * 512, Math.random() * 256, 2, 2);
   }
@@ -157,27 +188,51 @@ function createBosphorusTextures() {
   const bCtx = bCan.getContext('2d');
   const eCtx = eCan.getContext('2d');
 
-  bCtx.fillStyle = '#cfc6b8';
+  bCtx.fillStyle = '#d2c8b8';
   bCtx.fillRect(0, 0, 256, 512);
   eCtx.fillStyle = '#000000';
   eCtx.fillRect(0, 0, 256, 512);
 
+  // Sıva dokusu ve hafif dikey mimari cephe tonlaması
+  for (let i = 0; i < 3600; i++) {
+    const shade = 185 + Math.floor(Math.random() * 34);
+    bCtx.fillStyle = `rgba(${shade},${shade - 6},${shade - 15},0.22)`;
+    bCtx.fillRect(Math.random() * 256, Math.random() * 512, 3, 3);
+  }
+
   for (let y = 0; y < 512; y += 32) {
-    bCtx.fillStyle = '#b4aa9a';
+    bCtx.fillStyle = '#b7ab98';
     bCtx.fillRect(0, y, 256, 4);
+    bCtx.fillStyle = 'rgba(65, 55, 45, 0.22)';
+    bCtx.fillRect(0, y + 4, 256, 2);
   }
   for (let row = 0; row < 15; row++) {
     for (let col = 0; col < 6; col++) {
       const wx = 14 + col * 40;
       const wy = 10 + row * 32;
-      bCtx.fillStyle = '#1e293b';
+      // Pervaz çerçevesi
+      bCtx.fillStyle = '#eee6d8';
+      bCtx.fillRect(wx - 2, wy - 2, 26, 22);
+      // Yansıtıcı cam gradyanı
+      const wg = bCtx.createLinearGradient(wx, wy, wx, wy + 18);
+      wg.addColorStop(0, '#172234');
+      wg.addColorStop(0.55, '#25354d');
+      wg.addColorStop(1, '#121a28');
+      bCtx.fillStyle = wg;
       bCtx.fillRect(wx, wy, 22, 18);
+      // Pencere içi ince doğrama çizgileri (mullion)
+      bCtx.fillStyle = '#64748b';
+      bCtx.fillRect(wx + 10, wy, 2, 18);
+      bCtx.fillRect(wx, wy + 8, 22, 1.5);
 
       const litHash = Math.sin(row * 19.3 + col * 47.7) * 43758.5453;
       const frac = litHash - Math.floor(litHash);
       if (frac > 0.42) {
-        eCtx.fillStyle = frac > 0.82 ? '#fef08a' : '#fdba74';
-        eCtx.fillRect(wx + 2, wy + 2, 18, 14);
+        eCtx.fillStyle = frac > 0.82 ? '#fef08a' : frac > 0.62 ? '#fdba74' : '#fde68a';
+        eCtx.fillRect(wx + 2, wy + 2, 8, 6);
+        eCtx.fillRect(wx + 12, wy + 2, 8, 6);
+        eCtx.fillRect(wx + 2, wy + 10, 8, 6);
+        eCtx.fillRect(wx + 12, wy + 10, 8, 6);
       }
     }
   }
@@ -195,10 +250,15 @@ function createBosphorusTextures() {
   wCtx.fillStyle = '#6b442a';
   wCtx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 16) {
-    const shade = 86 + ((y * 7) % 28);
-    wCtx.fillStyle = `rgb(${shade + 22},${shade},${Math.floor(shade * 0.65)})`;
+    const shade = 82 + ((y * 7) % 30);
+    wCtx.fillStyle = `rgb(${shade + 22},${shade},${Math.floor(shade * 0.64)})`;
     wCtx.fillRect(0, y + 1, 256, 14);
-    wCtx.fillStyle = '#2d1a0e';
+    // Yatay ahşap damar lifleri
+    for (let g = 0; g < 6; g++) {
+      wCtx.fillStyle = g % 2 === 0 ? 'rgba(42, 22, 10, 0.16)' : 'rgba(185, 136, 92, 0.12)';
+      wCtx.fillRect(0, y + 2 + g * 2, 256, 1);
+    }
+    wCtx.fillStyle = '#26150a';
     wCtx.fillRect(0, y, 256, 2);
   }
   const woodTex = new THREE.CanvasTexture(wCan);
@@ -245,13 +305,16 @@ export function createBosphorusMap(scene) {
       uniform float uWaveAmp;
       varying vec3 vWorldPos;
       varying float vFogDepth;
+      varying float vWaveH;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         float w1 = sin(wp.x * 0.052 + wp.z * 0.038 + uTime * 2.0) * 0.26;
         float w2 = cos(wp.x * 0.031 - wp.z * 0.064 + uTime * 1.55) * 0.20;
         float w3 = sin((wp.x - wp.z) * 0.088 + uTime * 2.75) * 0.09;
-        wp.y += (w1 + w2 + w3) * uWaveAmp;
+        float waveH = (w1 + w2 + w3) * uWaveAmp;
+        wp.y += waveH;
         vWorldPos = wp.xyz;
+        vWaveH = waveH;
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
@@ -273,6 +336,7 @@ export function createBosphorusMap(scene) {
       uniform vec2 uMaidenPos;
       varying vec3 vWorldPos;
       varying float vFogDepth;
+      varying float vWaveH;
 
       float bosphorusCenter(float z) {
         return sin(z * 0.0022) * 145.0 + cos(z * 0.0011) * 55.0;
@@ -288,19 +352,20 @@ export function createBosphorusMap(scene) {
 
       void main() {
         vec2 p = vWorldPos.xz;
-        float distFade = 1.0 - smoothstep(140.0, 1450.0, vFogDepth);
+        float distFade = 1.0 - smoothstep(130.0, 1400.0, vFogDepth);
+        float nearMicro = 1.0 - smoothstep(45.0, 420.0, vFogDepth);
 
-        // Çift katmanlı zıt yönlü kayan normal haritaları + yakında ince mikro kırışıklık
-        vec2 uvA = p * 0.0085 + vec2(uTime * 0.026, uTime * 0.017);
-        vec2 uvB = p * 0.0175 + vec2(-uTime * 0.019, uTime * 0.029);
-        vec2 uvC = p * 0.042 + vec2(uTime * 0.041, -uTime * 0.032);
+        // Boğaz akıntısına uyumlu 3 katmanlı normal haritası + yakında ince mikro kırışıklık
+        vec2 uvA = p * 0.0082 + vec2(uTime * 0.022, uTime * 0.028);
+        vec2 uvB = p * 0.0185 + vec2(-uTime * 0.021, uTime * 0.031);
+        vec2 uvC = p * 0.0480 + vec2(uTime * 0.038, -uTime * 0.035);
 
         vec3 nA = sampleWaterNormal(uvA);
         vec3 nB = sampleWaterNormal(uvB);
         vec3 nC = sampleWaterNormal(uvC);
 
-        float normalStrength = (0.38 + 0.24 * distFade) * clamp(uWaveAmp, 0.75, 1.55);
-        vec2 combinedXZ = (nA.xz * 0.55 + nB.xz * 0.45 + nC.xz * 0.28 * distFade) * normalStrength;
+        float normalStrength = (0.34 + 0.28 * distFade) * clamp(uWaveAmp, 0.75, 1.55);
+        vec2 combinedXZ = (nA.xz * 0.52 + nB.xz * 0.44 + nC.xz * (0.20 * distFade + 0.16 * nearMicro)) * normalStrength;
         vec3 N = normalize(vec3(combinedXZ.x, 1.0, combinedXZ.y));
 
         vec3 V = normalize(cameraPosition - vWorldPos);
@@ -314,42 +379,62 @@ export function createBosphorusMap(scene) {
         float channelEdge = hw - abs(p.x - cx);
         float maidenEdge = length(p - uMaidenPos) - 18.5;
         float minEdge = min(channelEdge, maidenEdge);
-        float shoreDist = clamp(minEdge / 46.0, 0.0, 1.0);
+        float shoreDist = clamp(minEdge / 48.0, 0.0, 1.0);
 
-        // Sığ turkuaz -> derin Boğaz laciverti + hafif su içi ışık saçılması (SSS)
-        vec3 baseWater = mix(uShallowColor, uDeepColor, pow(shoreDist, 0.72));
-        float waveCrest = clamp(N.x * L.x + N.z * L.z, 0.0, 1.0);
-        baseWater += uShallowColor * waveCrest * 0.24 * (1.0 - uNightFactor * 0.7);
+        // Sığ zümrüt-turkuaz -> derin Boğaz laciverti + dalga tepesinde yarı saydam SSS ışık saçılması
+        vec3 baseWater = mix(uShallowColor, uDeepColor, pow(shoreDist, 0.68));
+        float waveCrest = clamp(vWaveH * 1.45 + 0.45, 0.0, 1.0);
+        float sssDir = pow(clamp(dot(V, normalize(-L + N * 0.48)), 0.0, 1.0), 3.0);
+        float crestSlope = clamp(N.x * L.x + N.z * L.z, 0.0, 1.0);
+        vec3 sssTint = mix(uShallowColor, vec3(0.08, 0.52, 0.54), 0.45);
+        baseWater += sssTint * (waveCrest * sssDir * 0.42 + crestSlope * 0.20) * (1.0 - uNightFactor * 0.82);
 
-        // Güçlü Schlick Fresnel Gökyüzü / Ortam Yansıması (ağır planar reflection olmadan gerçekçi yansıma)
+        // Fiziksel Schlick Fresnel Gökyüzü / Ufuk Yansıması
         float NdotV = max(dot(N, V), 0.0);
-        float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.4);
-        float refElev = clamp(R.y * 1.4, 0.0, 1.0);
-        vec3 skyRefl = mix(uSkyHorizonColor, uSkyTopColor, pow(refElev, 0.62));
+        float fresnel = 0.025 + 0.975 * pow(1.0 - NdotV, 4.6);
+        float refElev = clamp(R.y * 1.35, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizonColor, uSkyTopColor, pow(refElev, 0.58));
         float reflSun = max(dot(R, L), 0.0);
-        skyRefl += uSunColor * (pow(reflSun, 9.0) * 0.35 + pow(reflSun, 42.0) * 0.45) * (1.0 - uNightFactor * 0.55);
+        skyRefl += uSunColor * (pow(reflSun, 7.0) * 0.34 + pow(reflSun, 48.0) * 0.55) * (1.0 - uNightFactor * 0.52);
 
-        vec3 waterCol = mix(baseWater, skyRefl, clamp(fresnel * 0.88, 0.0, 0.92));
+        vec3 waterCol = mix(baseWater, skyRefl, clamp(fresnel * 0.90, 0.0, 0.94));
 
-        // Parlayan Güneş Yolu (Sun Path) — keskin dalga ışıltıları + sıcak geniş parıltı
+        // Çok Katmanlı Güneş Yolu (Gündüz/Gün Batımı) & Gümüş Ay Işığı (Gece)
         float NdotH = max(dot(N, H), 0.0);
-        float sharpGlint = pow(NdotH, 340.0) * 2.45;
-        float broadPath = pow(NdotH, 34.0) * 0.42;
-        float glitterMask = 0.72 + 0.28 * sin(nC.x * 16.0 + uTime * 4.5);
-        waterCol += uSunColor * (sharpGlint * glitterMask + broadPath) * (1.0 - uNightFactor * 0.42);
+        float sharpGlint = pow(NdotH, 420.0) * 2.65;
+        float midGlint = pow(NdotH, 82.0) * 0.58;
+        float broadPath = pow(NdotH, 22.0) * 0.28;
+        float glitterMask = 0.68 + 0.32 * sin(nC.x * 18.0 + nB.z * 11.0 + uTime * 4.8);
+        vec3 specCol = mix(uSunColor, vec3(0.76, 0.88, 1.0), uNightFactor * 0.65);
+        float specStrength = mix(1.0, 0.58, uNightFactor);
+        waterCol += specCol * (sharpGlint * glitterMask + midGlint + broadPath) * specStrength;
 
-        // Katmanlı Kıyı & Kız Kulesi Köpüğü (dalga vurma ritimli)
-        float foamBand = smoothstep(14.0, -1.5, minEdge);
-        float washWave = sin(minEdge * 0.65 - uTime * 2.4 + nA.x * 5.0) * 0.5 + 0.5;
-        float foamTex = smoothstep(0.28, 0.78, (nB.x * 0.5 + 0.5) * 0.6 + washWave * 0.45);
-        float foamAlpha = clamp(foamBand * (0.35 + 0.65 * foamTex) * (0.65 + 0.25 * uWaveAmp), 0.0, 0.88);
-        vec3 foamColor = mix(vec3(0.86, 0.92, 0.97), uSkyHorizonColor * 0.55 + vec3(0.55), 0.35) * (1.0 - uNightFactor * 0.55);
+        // Gece Modunda İstanbul Yalı / Kıyı & Kız Kulesi Şehir Işığı Yansımaları
+        if (uNightFactor > 0.01) {
+          float shoreLightBand = smoothstep(78.0, 2.0, minEdge);
+          float cityCluster = 0.55 + 0.45 * sin(p.y * 0.042 + sin(p.y * 0.013) * 2.5);
+          float rippleStreak = pow(clamp(0.5 + 0.5 * sin(nA.x * 12.0 + nB.z * 9.0 + uTime * 2.2), 0.0, 1.0), 2.4);
+          float maidenLantern = smoothstep(42.0, 0.0, maidenEdge) * 0.85;
+          vec3 cityGold = mix(vec3(1.0, 0.68, 0.28), vec3(1.0, 0.86, 0.55), rippleStreak);
+          float cityMask = (shoreLightBand * cityCluster + maidenLantern) * (0.28 + 0.72 * rippleStreak);
+          waterCol += cityGold * cityMask * uNightFactor * (0.22 + 0.40 * fresnel);
+        }
+
+        // Çift Şeritli Dantelli Kıyı & Kız Kulesi Köpüğü
+        float foamBand = smoothstep(15.5, -1.2, minEdge);
+        float washA = sin(minEdge * 0.68 - uTime * 2.5 + nA.x * 5.5) * 0.5 + 0.5;
+        float washB = sin(minEdge * 1.15 - uTime * 3.1 + nB.z * 4.5) * 0.5 + 0.5;
+        float lace = smoothstep(0.32, 0.80, (nC.x * 0.5 + 0.5) * 0.48 + washA * 0.34 + washB * 0.22);
+        float shoreLip = smoothstep(2.6, -0.4, minEdge) * 0.75;
+        float foamAlpha = clamp((foamBand * (0.24 + 0.76 * lace) + shoreLip) * (0.68 + 0.25 * uWaveAmp), 0.0, 0.90);
+        vec3 foamColor = mix(vec3(0.90, 0.95, 0.99), uSkyHorizonColor * 0.58 + vec3(0.52), 0.38) * (1.0 - uNightFactor * 0.56);
         waterCol = mix(waterCol, foamColor, foamAlpha);
 
-        // Sıcak Güneş Yönlü Atmosferik Sis (Aerial Perspective)
+        // Çift Loblu Güneş Yönlü Atmosferik Sis (postAndAtmosphere.js ile tam uyumlu)
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        float sunScatter = pow(max(dot(-V, L), 0.0), 4.2) * (1.0 - uNightFactor * 0.72);
-        vec3 aerialFog = mix(uFogColor, uSunColor, sunScatter * 0.52);
+        float viewSun = max(dot(-V, L), 0.0);
+        float sunScatter = (pow(viewSun, 2.2) * 0.36 + pow(viewSun, 7.5) * 0.54) * (1.0 - uNightFactor * 0.75);
+        vec3 aerialFog = mix(uFogColor, uSunColor, clamp(sunScatter, 0.0, 0.72));
         waterCol = mix(waterCol, aerialFog, clamp(fogFactor, 0.0, 1.0));
         gl_FragColor = vec4(waterCol, 0.97);
       }
@@ -407,11 +492,11 @@ export function createBosphorusMap(scene) {
   const terrainMat = new THREE.MeshStandardMaterial({
     map: textures.terrainDetailTex,
     normalMap: terrainMaps.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: terrainMaps.roughnessMap,
     vertexColors: true,
     roughness: 1.0,
-    metalness: 0.03
+    metalness: 0.02
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   mapGroup.add(terrainMesh);
@@ -517,17 +602,23 @@ export function createBosphorusMap(scene) {
   }
 
   // --- 3. İSKELELER VE 100M SAHİL YÜRÜYÜŞ YOLLARI ---
+  const stoneMaps = getStoneWallSurfaceMaps();
+  const woodMaps = getWoodPlankSurfaceMaps();
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneTex,
-    bumpMap: textures.stoneTex,
-    bumpScale: 0.25,
-    roughness: 0.78
+    normalMap: stoneMaps.normalMap,
+    normalScale: new THREE.Vector2(0.88, 0.88),
+    roughnessMap: stoneMaps.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.04
   });
   const woodDeckMat = new THREE.MeshStandardMaterial({
     map: textures.woodTex,
-    bumpMap: textures.woodTex,
-    bumpScale: 0.22,
-    roughness: 0.75
+    normalMap: woodMaps.normalMap,
+    normalScale: new THREE.Vector2(0.82, 0.82),
+    roughnessMap: woodMaps.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.04
   });
   const pierPillarMat = new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.65, metalness: 0.3 });
   const lampPostMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 });
@@ -718,10 +809,14 @@ export function createBosphorusMap(scene) {
   const bridges = [];
   const bridgeCars = [];
   const landmarkUpdaters = [];
+  const asphaltMaps = getAsphaltSurfaceMaps();
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.roadTex,
-    roughness: 0.72,
-    metalness: 0.12
+    normalMap: asphaltMaps.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: asphaltMaps.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.08
   });
   const barrierMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5, metalness: 0.45 });
   const cableMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.75 });
@@ -778,7 +873,7 @@ export function createBosphorusMap(scene) {
       }
     });
 
-    const towerMat = new THREE.MeshStandardMaterial({ color: bSpec.color, roughness: 0.44, metalness: 0.38 });
+    const towerMat = new THREE.MeshStandardMaterial({ color: bSpec.color, roughness: 0.38, metalness: 0.52 });
     const towerOffsets = [-(hw + 12), hw + 12];
     const towerHitboxes = [];
 
@@ -957,14 +1052,15 @@ export function createBosphorusMap(scene) {
   }
 
   const cityMaps = getCityBuildingSurfaceMaps();
+  const roofMaps = getRoofTileSurfaceMaps();
   const bldgGeo = new THREE.BoxGeometry(1, 1, 1);
   const bldgMat = new THREE.MeshStandardMaterial({
     map: textures.bldgTex,
     normalMap: cityMaps.normalMap,
-    normalScale: new THREE.Vector2(0.68, 0.68),
+    normalScale: new THREE.Vector2(0.86, 0.86),
     roughnessMap: cityMaps.roughnessMap,
     roughness: 1.0,
-    metalness: 0.22,
+    metalness: 0.28,
     emissive: new THREE.Color(0xffb74d),
     emissiveMap: textures.bldgEmissiveTex,
     emissiveIntensity: curTime.cityEmissive
@@ -978,7 +1074,14 @@ export function createBosphorusMap(scene) {
   );
   const pitchedRoofInst = new THREE.InstancedMesh(
     new THREE.ConeGeometry(0.74, 1, 4),
-    new THREE.MeshStandardMaterial({ color: 0x8b3a2b, roughness: 0.72 }),
+    new THREE.MeshStandardMaterial({
+      color: 0x943d2d,
+      normalMap: roofMaps.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: roofMaps.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.05
+    }),
     Math.max(1, pitchedBuildings.length)
   );
   const pitchedSnowInst = new THREE.InstancedMesh(

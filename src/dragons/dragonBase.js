@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { envState } from '../core/environment.js';
 import { audio, playWingFlap } from '../core/audio.js';
+import { getDragonMetalSurfaceMaps, getDragonHornSurfaceMaps } from '../core/proceduralTextures.js';
 import { attachElementalMorphKits } from './elementalMorphs.js';
 
 export const AIM_LIMITS = {
@@ -18,7 +19,8 @@ const HEAD_AIM_WEIGHT = 0.28;
 const scaleTexCache = new Map();
 
 /**
- * Her ejderha kendi renk paletini vererek prosedürel pul dokusu (diffuse, bump, roughness) üretir.
+ * Her ejderha kendi renk paletini vererek yüksek çözünürlüklü 512px sivri uçlu üst üste binen
+ * sürüngen pul dokusu (diffuse, bump, roughness, normal) üretir.
  */
 export function createDragonScaleTextures(cacheKey, palette) {
   if (scaleTexCache.has(cacheKey)) {
@@ -35,41 +37,84 @@ export function createDragonScaleTextures(cacheKey, palette) {
   const bCtx = bC.getContext('2d');
   const rCtx = rC.getContext('2d');
 
-  dCtx.fillStyle = palette.bg || '#333333';
+  dCtx.fillStyle = palette.bg || '#282828';
   dCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#1e1e1e';
+  bCtx.fillStyle = '#0e0e0e';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = palette.roughBg || '#888888';
+  rCtx.fillStyle = palette.roughBg || '#b4b4b4';
   rCtx.fillRect(0, 0, size, size);
 
-  const rows = 14, cols = 12;
-  const sy = size / rows, sx = size / cols;
-  for (let r = -1; r <= rows; r++) {
-    for (let c = -1; c <= cols; c++) {
+  const rows = 14;
+  const cols = 12;
+  const sy = size / rows;
+  const sx = size / cols;
+
+  // Sivri uçlu kalkan / baklava ejderha pulu path yardımcı çizicisi
+  function traceDragonScalePath(ctx, cx, cy, hw, hh) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - hh * 0.92);
+    ctx.quadraticCurveTo(cx + hw * 1.05, cy - hh * 0.35, cx + hw * 0.88, cy + hh * 0.25);
+    ctx.quadraticCurveTo(cx + hw * 0.45, cy + hh * 0.88, cx, cy + hh * 1.08);
+    ctx.quadraticCurveTo(cx - hw * 0.45, cy + hh * 0.88, cx - hw * 0.88, cy + hh * 0.25);
+    ctx.quadraticCurveTo(cx - hw * 1.05, cy - hh * 0.35, cx, cy - hh * 0.92);
+    ctx.closePath();
+  }
+
+  for (let r = -2; r <= rows + 1; r++) {
+    for (let c = -1; c <= cols + 1; c++) {
       const cx = c * sx + (r % 2) * (sx * 0.5);
       const cy = r * sy;
-      const g = dCtx.createRadialGradient(cx, cy - 3, 2, cx, cy, sx * 0.72);
-      g.addColorStop(0, palette.scaleCenter);
-      g.addColorStop(0.72, palette.scaleMid);
-      g.addColorStop(1, palette.scaleEdge);
+      const hw = sx * 0.58;
+      const hh = sy * 0.72;
 
-      dCtx.fillStyle = g;
-      dCtx.beginPath();
-      dCtx.arc(cx, cy, sx * 0.62, 0, Math.PI * 2);
+      // 1) Alt gölge derzi (pul kenarı doğal ortam kapanması / AO)
+      traceDragonScalePath(dCtx, cx, cy + 2.2, hw * 1.06, hh * 1.05);
+      dCtx.fillStyle = 'rgba(0, 0, 0, 0.48)';
       dCtx.fill();
 
-      const bg = bCtx.createRadialGradient(cx, cy - 2, 1, cx, cy, sx * 0.65);
+      // 2) Pul ana renk gradyanı + keskin kenar vurgusu
+      const g = dCtx.createRadialGradient(cx, cy - hh * 0.12, hw * 0.1, cx, cy + hh * 0.1, hw * 1.25);
+      g.addColorStop(0, palette.scaleCenter);
+      g.addColorStop(0.68, palette.scaleMid);
+      g.addColorStop(0.92, palette.scaleEdge);
+      g.addColorStop(1, palette.bg || '#1a1a1a');
+      traceDragonScalePath(dCtx, cx, cy, hw, hh);
+      dCtx.fillStyle = g;
+      dCtx.fill();
+
+      // Pul ortasında ince parlak omurga sırtı (keel ridge)
+      dCtx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      dCtx.lineWidth = 1.6;
+      dCtx.beginPath();
+      dCtx.moveTo(cx, cy - hh * 0.55);
+      dCtx.lineTo(cx, cy + hh * 0.85);
+      dCtx.stroke();
+
+      // 3) Yükseklik / Bump haritası (ortada keskin kabartmalı omurga, kenarda derin derz)
+      const bg = bCtx.createRadialGradient(cx, cy - hh * 0.08, 2, cx, cy + hh * 0.05, hw * 1.15);
       bg.addColorStop(0, '#ffffff');
-      bg.addColorStop(0.85, '#707070');
-      bg.addColorStop(1, '#101010');
+      bg.addColorStop(0.55, '#bcbcbc');
+      bg.addColorStop(0.88, '#4a4a4a');
+      bg.addColorStop(1, '#0a0a0a');
+      traceDragonScalePath(bCtx, cx, cy, hw, hh);
       bCtx.fillStyle = bg;
-      bCtx.beginPath();
-      bCtx.arc(cx, cy, sx * 0.6, 0, Math.PI * 2);
       bCtx.fill();
 
-      rCtx.fillStyle = palette.roughScale || '#484848';
-      rCtx.beginPath();
-      rCtx.arc(cx, cy, sx * 0.45, 0, Math.PI * 2);
+      // Omurga sırtı keskin kabartması
+      bCtx.strokeStyle = '#ffffff';
+      bCtx.lineWidth = 2.4;
+      bCtx.beginPath();
+      bCtx.moveTo(cx, cy - hh * 0.5);
+      bCtx.lineTo(cx, cy + hh * 0.78);
+      bCtx.stroke();
+
+      // 4) Roughness haritası: pulun ortası/sırtı parlak (düşük roughness), derz kenarları mat
+      const rg = rCtx.createRadialGradient(cx, cy, 2, cx, cy, hw * 1.1);
+      rg.addColorStop(0, palette.roughScale || '#3e3e3e');
+      rg.addColorStop(0.75, palette.roughScale || '#5a5a5a');
+      rg.addColorStop(1, palette.roughBg || '#b0b0b0');
+      traceDragonScalePath(rCtx, cx, cy, hw * 0.94, hh * 0.94);
+      rCtx.fillStyle = rg;
       rCtx.fill();
     }
   }
@@ -78,14 +123,14 @@ export function createDragonScaleTextures(cacheKey, palette) {
   const bump = new THREE.CanvasTexture(bC);
   const roughness = new THREE.CanvasTexture(rC);
 
-  // Pul kabartmasından gerçek tangent-space Normal Haritası üret (güneş + PMREM yansıması için)
+  // Pul kabartmasından yüksek keskinlikli tangent-space Normal Haritası üret (güneş + PMREM yansıması için)
   const bImg = bCtx.getImageData(0, 0, size, size).data;
   const nData = new Uint8Array(size * size * 4);
   const bAt = (x, y) => bImg[((((y + size) % size) * size + ((x + size) % size)) * 4)] / 255.0;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const nx = (bAt(x - 1, y) - bAt(x + 1, y)) * 2.6;
-      const ny = (bAt(x, y - 1) - bAt(x, y + 1)) * 2.6;
+      const nx = (bAt(x - 1, y) - bAt(x + 1, y)) * 3.8;
+      const ny = (bAt(x, y - 1) - bAt(x, y + 1)) * 3.8;
       const nz = 1.0;
       const inv = 1.0 / Math.hypot(nx, ny, nz);
       const o = (y * size + x) * 4;
@@ -121,7 +166,8 @@ function createWingMembraneMaterial(sunDirVec, themeObj) {
     uSubsurfaceColor: { value: new THREE.Color(themeObj.wingSubsurface) },
     uGlowBoost: { value: themeObj.wingGlowBoost || 0.0 },
     uVeinIntensity: { value: themeObj.wingVeinIntensity || 0.0 },
-    uOpacity: { value: themeObj.wingOpacity !== undefined ? themeObj.wingOpacity : 0.88 }
+    uOpacity: { value: themeObj.wingOpacity !== undefined ? themeObj.wingOpacity : 0.88 },
+    uLightLevel: { value: 1.0 }
   };
   const mat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
@@ -147,34 +193,69 @@ function createWingMembraneMaterial(sunDirVec, themeObj) {
       uniform float uGlowBoost;
       uniform float uVeinIntensity;
       uniform float uOpacity;
+      uniform float uLightLevel;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vLocalPos;
+
+      float wHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      float wNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x),
+          mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
       void main() {
         vec3 N = normalize(vWorldNormal);
         if (!gl_FrontFacing) N = -N;
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
+        vec3 H = normalize(L + V);
 
-        // Temel zar aydınlanması
-        float diff = abs(dot(N, L)) * 0.52 + 0.32;
+        // Organik gergin deri mikro-dokusu + kanat parmak kıvrımları
+        vec2 membraneUV = vec2(abs(vLocalPos.x), -vLocalPos.z);
+        float leatherGrain = wNoise(membraneUV * 5.8) * 0.6 + wNoise(membraneUV * 14.5) * 0.4;
+        float ribFolds = 0.5 + 0.5 * sin(membraneUV.x * 2.45 + sin(membraneUV.y * 1.4) * 0.65);
 
-        // Aşama 4: Güneşe karşı arka ışık geçirgenliği (Sahte SSS — Subsurface Scattering)
-        // Zarın ince orta bölgeleri güneşten daha sıcak ve yarı saydam ışık geçirir
-        vec3 sssHalf = normalize(-L + N * 0.38);
-        float sssTrans = pow(clamp(dot(V, sssHalf), 0.0, 1.0), 2.8);
-        float thinMask = clamp(0.45 + 0.55 * sin(abs(vLocalPos.z) * 0.85), 0.35, 1.0);
-        float sssGlow = sssTrans * thinMask * 1.15;
+        // Temel deri zar aydınlanması + gece/karanlıkta doğal kararma (uLightLevel)
+        float diff = (abs(dot(N, L)) * 0.54 + 0.30) * uLightLevel;
+        float spec = pow(max(dot(N, H), 0.0), 26.0) * (0.20 + 0.14 * leatherGrain) * uLightLevel;
 
-        float rim = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+        // Çift katmanlı Güneş Arka Işık Geçirgenliği (SSS — karanlıkta doğal sönümlenir)
+        vec3 sssHalf = normalize(-L + N * 0.35);
+        float sssTrans = pow(clamp(dot(V, sssHalf), 0.0, 1.0), 2.4);
+        float sssAmbient = 0.18 + 0.24 * abs(dot(N, -L));
+        float thinMask = smoothstep(0.15, 1.45, membraneUV.y) * (0.58 + 0.42 * ribFolds);
+        float sssGlow = (sssTrans * 1.25 + sssAmbient * 0.32) * thinMask * uLightLevel;
 
-        // Canlı akışkan element damarları
-        float veinWave = abs(sin(vLocalPos.x * 2.6 + sin(vLocalPos.z * 2.1 - uTime * 1.8) * 1.45));
-        float vein = pow(1.0 - clamp(veinWave, 0.0, 1.0), 7.5) * uVeinIntensity;
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 2.4) * (0.22 + 0.78 * uLightLevel);
 
-        vec3 col = uBaseColor * diff
-          + uSubsurfaceColor * (sssGlow + rim * (0.44 + uGlowBoost * 0.8) + uGlowBoost * 0.42 + vein * 1.2);
-        gl_FragColor = vec4(col, uOpacity);
+        // Çift katmanlı dallanan element damarları (karanlıkta patlamayan ince zar detayı)
+        float warp = wNoise(membraneUV * 1.8 - vec2(uTime * 0.35, 0.0)) * 1.35;
+        float veinA = abs(sin(membraneUV.x * 2.4 + sin(membraneUV.y * 1.9 - uTime * 1.65) * 1.35 + warp));
+        float veinB = abs(sin(membraneUV.y * 3.2 - membraneUV.x * 1.4 + warp * 1.4 - uTime * 1.2));
+        float veins = (pow(1.0 - clamp(veinA, 0.0, 1.0), 8.5) + pow(1.0 - clamp(veinB, 0.0, 1.0), 11.0) * 0.55);
+        float veinLevel = max(uVeinIntensity, 0.14) * (0.28 + 0.72 * uLightLevel);
+        float veinGlow = veins * veinLevel * (0.75 + 0.25 * sin(uTime * 2.6 - membraneUV.x * 1.2));
+
+        vec3 leatherBase = uBaseColor * (0.84 + 0.30 * leatherGrain) * (0.90 + 0.14 * ribFolds);
+        vec3 col = leatherBase * diff
+          + vec3(0.95, 0.92, 0.88) * spec * 0.32
+          + uSubsurfaceColor * (sssGlow + rim * (0.42 + uGlowBoost * 0.65) + uGlowBoost * 0.24 * uLightLevel + veinGlow * 0.85);
+
+        // Kanat arka zar kenarında hafif ince yarı saydamlık
+        float edgeAlpha = mix(uOpacity, min(0.96, uOpacity + 0.08), 1.0 - thinMask * 0.45);
+        gl_FragColor = vec4(col, edgeAlpha);
       }
     `
   });
@@ -549,14 +630,17 @@ export function createDragonSystem(scene, mapManager, decals) {
     roughScale: '#505050'
   };
   const initTex = createDragonScaleTextures('default-init', defaultPalette);
+  const dragonMetalMaps = getDragonMetalSurfaceMaps();
+  const dragonHornMaps = getDragonHornSurfaceMaps();
 
   const dragonScaleMat = new THREE.MeshStandardMaterial({
     map: initTex.diffuse,
     normalMap: initTex.normal,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(1.28, 1.28),
     roughnessMap: initTex.roughness,
     roughness: 0.52,
-    metalness: 0.24
+    metalness: 0.28,
+    envMapIntensity: 1.35
   });
   const dragonCoreMat = dragonScaleMat.clone();
   dragonCoreMat.emissive = new THREE.Color(0x000000);
@@ -564,8 +648,12 @@ export function createDragonSystem(scene, mapManager, decals) {
 
   const dragonGoldMat = new THREE.MeshStandardMaterial({
     color: 0xdca540,
-    roughness: 0.34,
-    metalness: 0.72
+    normalMap: dragonMetalMaps.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: dragonMetalMaps.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.82,
+    envMapIntensity: 1.48
   });
   const dragonChestPlateMat = dragonGoldMat.clone();
   dragonChestPlateMat.emissive = new THREE.Color(0x000000);
@@ -575,21 +663,27 @@ export function createDragonSystem(scene, mapManager, decals) {
     color: 0x38bdf8,
     emissive: new THREE.Color(0x38bdf8),
     emissiveIntensity: 0.0,
-    roughness: 0.2,
-    metalness: 0.15
+    roughness: 0.12,
+    metalness: 0.26,
+    envMapIntensity: 1.6
   });
 
   const magmaGapMat = new THREE.MeshStandardMaterial({
     color: 0x450a0a,
     emissive: new THREE.Color(0xff4500),
     emissiveIntensity: 0.0,
-    roughness: 0.35
+    roughness: 0.28,
+    metalness: 0.18
   });
 
   const dragonHornMat = new THREE.MeshStandardMaterial({
     color: 0x261714,
-    roughness: 0.45,
-    metalness: 0.22
+    normalMap: dragonHornMaps.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: dragonHornMaps.roughnessMap,
+    roughness: 0.95,
+    metalness: 0.24,
+    envMapIntensity: 1.15
   });
   const dragonEyeMat = new THREE.MeshBasicMaterial({ color: 0xffb300 });
 
@@ -597,10 +691,11 @@ export function createDragonSystem(scene, mapManager, decals) {
     color: 0xbfefff,
     emissive: new THREE.Color(0x38bdf8),
     emissiveIntensity: 0.35,
-    roughness: 0.16,
-    metalness: 0.18,
+    roughness: 0.12,
+    metalness: 0.24,
+    envMapIntensity: 1.65,
     transparent: true,
-    opacity: 0.86
+    opacity: 0.88
   });
 
   const { mat: wingMembraneMat, uniforms: wingMembraneUniforms } = createWingMembraneMaterial(
@@ -674,13 +769,15 @@ export function createDragonSystem(scene, mapManager, decals) {
     windStreaks.push({ mesh, mat, baseAngle: angle, rad, offset: Math.random() * 6.0 });
   }
 
-  // Aşama 4: Hıza bağlı 3D daralan şerit kanat ucu rüzgar izi (Contrail Ribbon)
+  // Aşama 4 & 6: Hıza bağlı yumuşak kenarlı 3D aerodinamik kanat ucu rüzgar izi (Contrail Ribbon)
   function createWingTrail() {
     const maxPts = 36;
     const history = Array.from({ length: maxPts }, () => new THREE.Vector3());
     const vertCount = maxPts * 2;
     const positions = new Float32Array(vertCount * 3);
     const alphas = new Float32Array(vertCount);
+    const sides = new Float32Array(vertCount);
+    const alongs = new Float32Array(vertCount);
     const indices = [];
     for (let i = 0; i < maxPts; i++) {
       const t = i / (maxPts - 1);
@@ -688,6 +785,10 @@ export function createDragonSystem(scene, mapManager, decals) {
       const fade = Math.sin(Math.min(1.0, t * 5.0) * Math.PI * 0.5) * Math.pow(1.0 - t, 1.55);
       alphas[i * 2] = fade;
       alphas[i * 2 + 1] = fade;
+      sides[i * 2] = -1.0;
+      sides[i * 2 + 1] = 1.0;
+      alongs[i * 2] = t;
+      alongs[i * 2 + 1] = t;
       if (i < maxPts - 1) {
         const a = i * 2;
         const b = a + 1;
@@ -699,11 +800,14 @@ export function createDragonSystem(scene, mapManager, decals) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+    geo.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
+    geo.setAttribute('aAlong', new THREE.BufferAttribute(alongs, 1));
     geo.setIndex(indices);
 
     const uniforms = {
       uColor: { value: new THREE.Color(0xffe4c4) },
-      uOpacity: { value: 0.45 }
+      uOpacity: { value: 0.45 },
+      uTime: { value: 0.0 }
     };
     const mat = new THREE.ShaderMaterial({
       uniforms,
@@ -713,20 +817,34 @@ export function createDragonSystem(scene, mapManager, decals) {
       blending: THREE.AdditiveBlending,
       vertexShader: `
         attribute float aAlpha;
+        attribute float aSide;
+        attribute float aAlong;
         varying float vAlpha;
+        varying float vSide;
+        varying float vAlong;
         void main() {
           vAlpha = aAlpha;
+          vSide = aSide;
+          vAlong = aAlong;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
         uniform vec3 uColor;
         uniform float uOpacity;
+        uniform float uTime;
         varying float vAlpha;
+        varying float vSide;
+        varying float vAlong;
         void main() {
-          float a = vAlpha * uOpacity;
-          if (a < 0.005) discard;
-          gl_FragColor = vec4(uColor, a);
+          // Yumuşak Gaussian kenar geçişi + akışkan hava girdabı çekirdeği
+          float radial = pow(clamp(1.0 - abs(vSide), 0.0, 1.0), 1.75);
+          float wisp = 0.82 + 0.18 * sin(vAlong * 18.0 - uTime * 9.5 + vSide * 2.4);
+          float core = pow(radial, 2.2) * (1.0 - vAlong * 0.65);
+          float a = vAlpha * radial * wisp * uOpacity;
+          if (a < 0.004) discard;
+          vec3 col = mix(uColor, vec3(1.0, 0.99, 0.96), core * 0.48);
+          gl_FragColor = vec4(col, a);
         }
       `
     });
@@ -1011,23 +1129,42 @@ export function createDragonSystem(scene, mapManager, decals) {
   }
 
   let showcaseRenderedKeys = new Set();
+  let showcaseBusy = false;
   function renderStaticDragonShowcase(dragonDefs) {
+    if (showcaseBusy) return;
     const pending = dragonDefs.filter((def) => !showcaseRenderedKeys.has(def.id));
     if (pending.length === 0) return;
 
+    showcaseBusy = true;
+    const w = 440, h = 304;
+    let pRenderer;
     try {
-      const w = 520, h = 358;
-      const pRenderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+      pRenderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
       pRenderer.setSize(w, h, false);
       pRenderer.setPixelRatio(1);
       pRenderer.toneMapping = THREE.ACESFilmicToneMapping;
       pRenderer.toneMappingExposure = 1.28;
+    } catch (e) {
+      showcaseBusy = false;
+      return;
+    }
 
-      const pCam = new THREE.PerspectiveCamera(40, w / h, 0.5, 120);
-      pCam.position.set(11.4, 7.2, 12.8);
-      pCam.lookAt(0, 0.25, -0.6);
+    const pCam = new THREE.PerspectiveCamera(40, w / h, 0.5, 120);
+    pCam.position.set(11.4, 7.2, 12.8);
+    pCam.lookAt(0, 0.25, -0.6);
 
-      pending.forEach((def) => {
+    let idx = 0;
+    function renderNextCard() {
+      if (idx >= pending.length) {
+        try {
+          pRenderer.dispose();
+        } catch (e) {}
+        showcaseBusy = false;
+        return;
+      }
+
+      const def = pending[idx++];
+      try {
         const theme = def.theme;
         const scaleTex = createDragonScaleTextures(def.id, theme.scalePalette);
         const pScene = new THREE.Scene();
@@ -1121,8 +1258,8 @@ export function createDragonSystem(scene, mapManager, decals) {
         sRig.neckSegments[1].rotation.set(0.08, 0.06, 0);
         sRig.neckSegments[2].rotation.set(0.04, 0.04, 0);
         sRig.jawPivot.rotation.x = 0.12;
-        sRig.tailSegments.forEach((seg, idx) => {
-          seg.rotation.y = Math.sin(idx * 0.42) * 0.09;
+        sRig.tailSegments.forEach((seg, sIdx) => {
+          seg.rotation.y = Math.sin(sIdx * 0.42) * 0.09;
           seg.rotation.x = 0.03;
         });
         [sRig.frontLeftLeg, sRig.frontRightLeg, sRig.backLeftLeg, sRig.backRightLeg].forEach((leg) => {
@@ -1138,23 +1275,36 @@ export function createDragonSystem(scene, mapManager, decals) {
         const targetCanvas = document.getElementById(`preview-${def.id}-canvas`);
         if (targetCanvas) {
           const ctx2d = targetCanvas.getContext('2d');
-          ctx2d.clearRect(0, 0, w, h);
-          ctx2d.drawImage(pRenderer.domElement, 0, 0, w, h);
+          ctx2d.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+          ctx2d.drawImage(pRenderer.domElement, 0, 0, targetCanvas.width, targetCanvas.height);
           showcaseRenderedKeys.add(def.id);
         }
 
-        sMat.dispose();
-        mMat.dispose();
-        ccMat.dispose();
-        gMat.dispose();
-        hMat.dispose();
-        eMat.dispose();
-        crMat.dispose();
-        wMat.dispose();
-      });
+        // Geçici vitrin geometri ve materyallerini bellek sızıntısı bırakmadan temizle
+        const disposedGeos = new Set();
+        const disposedMats = new Set();
+        sRig.model.traverse((obj) => {
+          if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+            obj.geometry.dispose();
+            disposedGeos.add(obj.geometry);
+          }
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach((m) => {
+              if (!disposedMats.has(m)) {
+                m.dispose();
+                disposedMats.add(m);
+              }
+            });
+          }
+        });
+      } catch (e) {}
 
-      pRenderer.dispose();
-    } catch (e) {}
+      // Kareyi bloklamadan bir sonraki animasyon karesinde sıradaki kartı çiz
+      requestAnimationFrame(renderNextCard);
+    }
+
+    requestAnimationFrame(renderNextCard);
   }
 
   function enterGroundContact(supportY, incomingHorizSpeed) {
@@ -1642,9 +1792,8 @@ export function createDragonSystem(scene, mapManager, decals) {
       : 0.0;
     const bowStance = Math.max(fbPullTorso, fbRelTorso);
 
-    const uprightBlend = isBipedal
-      ? Math.max(flight.hoverBlend, flight.mode === 'grounded' && !flight.isSliding ? 1.0 : 0.0)
-      : flight.hoverBlend;
+    // Yerde yürürken tüm ejderhalar dört ayak üstünde doğal yatay durur; dik duruş yalnızca havada hover veya Alev Oku içindir
+    const uprightBlend = flight.hoverBlend;
     const baseUprightX = -uprightBlend * (isBipedal ? 0.88 : 0.76);
     // Okçu duruşunda gövde neredeyse dimdik (-1.22 rad) durur ki kollar tam yatay omuz hattında yay çeksin!
     rig.model.rotation.x = THREE.MathUtils.lerp(baseUprightX, -1.22, bowStance);
@@ -1653,8 +1802,9 @@ export function createDragonSystem(scene, mapManager, decals) {
     const spThrowTwist = visualState.spearThrowTimer > 0
       ? Math.sin((visualState.spearThrowTimer / 0.36) * Math.PI) * 0.34
       : 0.0;
-    // Okçu yan duruşu (Simetrik) + Fare Nişan Takibi: Gövde -1.50 rad yan döner VE fareyle (aimState.currentYaw) birebir sağa-sola döner!
-    const bowAimYawFollow = bowStance * (aimState.currentYaw || 0.0);
+    // Okçu yan duruşu (Simetrik) + Yalnızca Sağ Tık (zoom/nişan) basılıyken fare takibi (serbest bakışta gövde sabit kalır, ok incelenebilir!)
+    const bowAimActive = Boolean(aimState.isZooming);
+    const bowAimYawFollow = bowStance * (bowAimActive ? (aimState.currentYaw || 0.0) : 0.0);
     const targetModelY = -spReadyTorso * 0.24 + spThrowTwist - bowStance * 1.50 + bowAimYawFollow;
     rig.model.rotation.y = THREE.MathUtils.lerp(
       rig.model.rotation.y,
@@ -1856,7 +2006,7 @@ export function createDragonSystem(scene, mapManager, decals) {
       // - frontRightLeg (+X omuz): TAM GERİYE (-Z) bakar! Omuzdan yana açılıp dirsekten bükülerek çene/omuz hizasından KİRİŞ ÇEKEN ARKA KOL!
       // Böylece (drawHand -> frontHand) vektörü DOĞRUDAN 0° HEDEF DOĞRULTUSUNA (+Z) oturur!
       const p = Math.max(fbPull, fbRel * 0.7);
-      const aimPitchOffset = THREE.MathUtils.clamp(aimState.currentPitch || 0.0, -0.55, 0.55);
+      const aimPitchOffset = aimState.isZooming ? THREE.MathUtils.clamp(aimState.currentPitch || 0.0, -0.55, 0.55) : 0.0;
 
       // Saldırı anında kolları belirgin okçu oranına hafifçe uzat
       const bowArmScale = THREE.MathUtils.lerp(1.32, 1.56, p);
@@ -2004,9 +2154,8 @@ export function createDragonSystem(scene, mapManager, decals) {
       rig.frontRightLeg.rotation.z = isBipedal ? -0.24 : 0;
     }
 
-    // --- GÖVDE VE GÖĞÜS PARILTI KATMANI + GECE MODU UYUMU ---
-    const nightGlow = envState.isNight && activeTheme && activeTheme.nightGlowIntensity ? activeTheme.nightGlowIntensity : 0.0;
-    const targetBodyGlow = Math.max(visualState.bodyGlowIntensity, nightGlow);
+    // --- GÖVDE VE GÖĞÜS PARILTI KATMANI (Yalnızca yetenek şarjında parlar; gece/karanlıkta yapay gövde parlaması yok) ---
+    const targetBodyGlow = visualState.bodyGlowIntensity;
     smoothBodyGlow = THREE.MathUtils.lerp(smoothBodyGlow, targetBodyGlow, safeDt * 7.5);
 
     if (smoothBodyGlow > 0.01 && activeTheme) {
@@ -2030,21 +2179,24 @@ export function createDragonSystem(scene, mapManager, decals) {
     }
 
     if (rig.chestCore.visible) {
-      const cEmissive = Math.max(visualState.chestEmissive, envState.isNight ? 0.32 : 0.08);
+      const cEmissive = Math.max(visualState.chestEmissive, 0.06);
       if (visualState.chestEmissiveColor !== null) {
         chestCoreMat.emissive.setHex(visualState.chestEmissiveColor);
       }
       chestCoreMat.emissiveIntensity = cEmissive * 2.4;
       wingMembraneUniforms.uGlowBoost.value =
-        (activeTheme ? activeTheme.wingGlowBoost || 0 : 0) +
-        visualState.chestEmissive * 0.28 +
-        (envState.isNight ? 0.14 : 0);
+        (activeTheme ? activeTheme.wingGlowBoost || 0 : 0) + visualState.chestEmissive * 0.28;
     } else if (activeTheme) {
-      wingMembraneUniforms.uGlowBoost.value =
-        (activeTheme.wingGlowBoost || 0) + (envState.isNight && activeTheme.nightGlowIntensity ? 0.16 : 0);
+      wingMembraneUniforms.uGlowBoost.value = activeTheme.wingGlowBoost || 0;
     }
 
-    // Aşama 4: Kanat zar SSS güneş yönü + canlı damar akışı + özgün element parça animasyonları
+    // Aşama 4 & 6: Kanat zar SSS güneş yönü + gece/karanlık doğal ışık seviyesi + özgün element parça animasyonları
+    const targetWingLight = envState.isNight ? 0.34 : 1.0;
+    wingMembraneUniforms.uLightLevel.value = THREE.MathUtils.lerp(
+      wingMembraneUniforms.uLightLevel.value,
+      targetWingLight,
+      safeDt * 4.0
+    );
     wingMembraneUniforms.uTime.value = elapsed;
     wingMembraneUniforms.uSunDir.value.copy(envState.sunDir);
     morphKits.update(elapsed, activeDragonId, flight.speed);
@@ -2089,6 +2241,7 @@ export function createDragonSystem(scene, mapManager, decals) {
       }
       tr.geo.attributes.position.needsUpdate = true;
       tr.uniforms.uOpacity.value = ribbonOpacity;
+      tr.uniforms.uTime.value = elapsed;
     });
   }
 

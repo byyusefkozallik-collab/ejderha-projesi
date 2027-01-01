@@ -152,14 +152,68 @@ export const venomDragonDef = {
     });
 
     // --- ZEHİRLİ GAZ DÜĞÜMLERİ (gasNodes[]), TOKSİK KOZALAR (cocoons[]) & BULAŞICI SIVI (acidOrbs[]) ---
+    const venomSharedTime = { value: 0.0 };
     const gasNodes = [];
     const cocoons = [];
     const acidOrbs = [];
-    const gasGeo = new THREE.DodecahedronGeometry(1.0, 1);
-    const cocoonGeo = new THREE.IcosahedronGeometry(1.15, 1);
-    const acidCoreGeo = new THREE.SphereGeometry(1.0, 14, 12);
+    const gasGeo = new THREE.IcosahedronGeometry(1.0, 2);
+    const cocoonGeo = new THREE.IcosahedronGeometry(1.15, 2);
+    const acidCoreGeo = new THREE.SphereGeometry(1.0, 16, 14);
     const acidAuraRingGeo = new THREE.TorusGeometry(1.0, 0.05, 6, 24);
     acidAuraRingGeo.rotateX(Math.PI / 2);
+
+    // Zehirli Gaz Bulutu için hacimli Fresnel + dalgalanan miasma GLSL shader'ı
+    function createToxicGasMaterial(baseColorHex, opacity, seed) {
+      const uniforms = {
+        uTime: venomSharedTime,
+        uColor: { value: new THREE.Color(baseColorHex) },
+        uOpacity: { value: opacity },
+        uSeed: { value: seed }
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        vertexShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uSeed;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            vec3 p = position;
+            float puff = sin(p.x * 3.5 + uTime * 2.2 + uSeed) * cos(p.y * 3.2 - uTime * 1.9 + p.z * 2.8) * 0.14;
+            p += normal * puff;
+            vObjPos = p;
+            vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uSeed;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+            float swirl = 0.5 + 0.5 * sin(vObjPos.x * 4.2 + uTime * 2.6 + cos(vObjPos.y * 3.8 - uTime * 2.1 + uSeed));
+            vec3 darkCore = uColor * 0.42;
+            vec3 toxicRim = mix(uColor, vec3(0.55, 0.96, 0.25), 0.38);
+            vec3 col = mix(darkCore, toxicRim, smoothstep(0.18, 0.85, swirl * 0.65 + (1.0 - ndv) * 0.5));
+            // Yumuşak bulut kenarları (keskin poligon küre hissi yok!)
+            float softBall = pow(ndv, 0.72) * (0.72 + 0.28 * swirl);
+            gl_FragColor = vec4(col, softBall * uOpacity);
+          }
+        `
+      });
+      mat.color = uniforms.uColor.value;
+      return { mat, uniforms };
+    }
 
     // Yetenek 4 özgün yukarı tüten asit buharı havuzu (%35 daha kalın, 2 kat uzun iz!)
     const ACID_VAPOR_POOL = 150;
@@ -226,12 +280,13 @@ export const venomDragonDef = {
       }
 
       const isRainy = envState.rainIntensity > 0;
-      const mat = new THREE.MeshBasicMaterial({
-        color: isRainy ? 0x15803d : 0x22c55e,
-        transparent: true,
-        opacity: isRainy ? 0.58 : 0.46,
-        depthWrite: false
-      });
+      const seed = Math.random() * 20;
+      const gasMatObj = createToxicGasMaterial(
+        isRainy ? 0x15803d : 0x22c55e,
+        isRainy ? 0.66 : 0.54,
+        seed
+      );
+      const mat = gasMatObj.mat;
       const mesh = new THREE.Mesh(gasGeo, mat);
       const spawnPos = origin.clone().addScaledVector(dir, 3.2);
       spawnPos.x += (Math.random() - 0.5) * 1.6;
@@ -253,16 +308,17 @@ export const venomDragonDef = {
       gasNodes.push({
         mesh,
         mat,
+        matUniforms: gasMatObj.uniforms,
         pos: spawnPos,
         vel: jetVel,
         y0: spawnPos.y,
         radius,
         age: 0,
         maxLife: 14.0,
-        baseOpacity: isRainy ? 0.58 : 0.46,
+        baseOpacity: isRainy ? 0.66 : 0.54,
         ignited: false,
         igniteTimer: 0,
-        seed: Math.random() * 20
+        seed
       });
     }
 
@@ -529,15 +585,17 @@ export const venomDragonDef = {
       if (groundH <= 0.1 && origin.y < 8.5) {
         spawnWaterSteam(new THREE.Vector3(origin.x, 0.25, origin.z), 1.2, 4, 0x166534, false);
       } else if (origin.y - groundH <= 9.5) {
-        const onFlat = groundH > 34 || Math.abs(groundH - 2.45) < 0.35;
+        const isBosphorusFlat =
+          !mapManager.usesCustomAtmosphere() &&
+          (Math.abs(groundH - 38.0) < 1.2 || Math.abs(groundH - 2.45) < 0.35);
         emitWorldImpact({
           pos: { x: origin.x, y: groundH, z: origin.z },
           radius: node.radius * 1.45,
           element: 'venom',
           intensity: 0.95,
           kind: 'chain',
-          hitType: onFlat ? 'bridge' : 'terrain',
-          onFlatSurface: onFlat
+          hitType: isBosphorusFlat ? 'bridge' : 'terrain',
+          onFlatSurface: isBosphorusFlat
         });
       }
     }
@@ -585,15 +643,17 @@ export const venomDragonDef = {
       if (groundH <= 0.1 && origin.y < radius * 1.1) {
         spawnWaterSteam(new THREE.Vector3(origin.x, 0.25, origin.z), radius * 0.12, 14, 0x14532d, false);
       } else if (origin.y - groundH <= radius * 1.25) {
-        const onFlat = groundH > 34 || Math.abs(groundH - 2.45) < 0.35;
+        const isBosphorusFlat =
+          !mapManager.usesCustomAtmosphere() &&
+          (Math.abs(groundH - 38.0) < 1.2 || Math.abs(groundH - 2.45) < 0.35);
         emitWorldImpact({
           pos: { x: origin.x, y: groundH, z: origin.z },
           radius,
           element: 'venom',
           intensity: grounded ? 1.25 : 1.65,
           kind: 'nova',
-          hitType: onFlat ? 'bridge' : 'terrain',
-          onFlatSurface: onFlat
+          hitType: isBosphorusFlat ? 'bridge' : 'terrain',
+          onFlatSurface: isBosphorusFlat
         });
       }
 
@@ -680,13 +740,43 @@ export const venomDragonDef = {
       coreMesh.scale.setScalar(0.55);
       grp.add(coreMesh);
 
-      const outerMat = new THREE.MeshStandardMaterial({
-        color: 0x39ff14,          // Parlak neon yeşili (4. yetenekten net ayrışır!)
-        emissive: new THREE.Color(0x39ff14),
-        emissiveIntensity: 1.25,
-        roughness: 0.25,
+      const outerMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: venomSharedTime },
         transparent: true,
-        opacity: 0.88
+        opacity: 0.92,
+        vertexShader: /* glsl */ `
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            vec3 p = position;
+            float pulse = 1.0 + sin(uTime * 5.2 + p.y * 3.0) * 0.06;
+            p *= pulse;
+            vObjPos = p;
+            vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            float fres = pow(1.0 - max(dot(normalize(vNormalV), normalize(vViewDir)), 0.0), 1.9);
+            float vein = 0.5 + 0.5 * sin(vObjPos.x * 6.5 + cos(vObjPos.y * 6.0 - uTime * 3.8 + vObjPos.z * 5.5));
+            // Parlak NEON YEŞİL koza (4. yetenekten keskin biçimde ayrışır!)
+            vec3 sacDark = vec3(0.06, 0.38, 0.04);
+            vec3 neonGreen = vec3(0.24, 1.18, 0.09);
+            vec3 hotVein = vec3(0.88, 1.28, 0.42);
+            vec3 col = mix(sacDark, neonGreen, smoothstep(0.22, 0.78, vein * 0.7 + fres * 0.6));
+            col = mix(col, hotVein, smoothstep(0.76, 0.98, vein * fres * 1.4));
+            gl_FragColor = vec4(col, 0.92);
+          }
+        `
       });
       const outerMesh = new THREE.Mesh(cocoonGeo, outerMat);
       grp.add(outerMesh);
@@ -737,14 +827,42 @@ export const venomDragonDef = {
       const grp = new THREE.Group();
       grp.position.copy(spawnPos).addScaledVector(aimDir, 2.8);
 
-      // Daha opak, hafif koyulaştırılmış açık asit yeşili küre (neon yeşilden net farklı!)
-      const coreMat = new THREE.MeshStandardMaterial({
-        color: 0x4f9446,
-        emissive: new THREE.Color(0x3f7a38),
-        emissiveIntensity: 0.65,
-        roughness: 0.35,
+      // Daha opak, hafif koyulaştırılmış açık asit yeşili kaynayan sıvı/gaz küresi (neon yeşilden net farklı!)
+      const coreMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: venomSharedTime },
         transparent: true,
-        opacity: 0.92
+        vertexShader: /* glsl */ `
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            vec3 p = position;
+            float boil = sin(p.x * 5.5 + uTime * 6.5) * cos(p.y * 5.5 - uTime * 5.2 + p.z * 5.0) * 0.07;
+            p += normal * boil;
+            vObjPos = p;
+            vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vObjPos;
+          void main() {
+            float fres = pow(1.0 - max(dot(normalize(vNormalV), normalize(vViewDir)), 0.0), 1.8);
+            float churn = 0.5 + 0.5 * sin(vObjPos.x * 5.2 - uTime * 4.8 + cos(vObjPos.z * 5.0 + uTime * 4.2 + vObjPos.y * 4.5));
+            vec3 acidDark = vec3(0.22, 0.44, 0.20);
+            vec3 acidMid = vec3(0.38, 0.64, 0.30);
+            vec3 acidSteam = vec3(0.66, 0.84, 0.50);
+            vec3 col = mix(acidDark, acidMid, smoothstep(0.18, 0.78, churn));
+            col = mix(col, acidSteam, clamp(fres * 0.72 + smoothstep(0.75, 0.98, churn) * 0.35, 0.0, 1.0));
+            gl_FragColor = vec4(col, 0.94);
+          }
+        `
       });
       const coreMesh = new THREE.Mesh(acidCoreGeo, coreMat);
       coreMesh.scale.setScalar(cfg.acidOrbRadius);
@@ -957,6 +1075,7 @@ export const venomDragonDef = {
     const ringBaseCol = new THREE.Color(0x22c55e);
 
     function update(dt, elapsed, keys, activeAbility) {
+      venomSharedTime.value = elapsed;
       getMouthWorldPosition(tmpMouthPos);
       getDragonAimDirection(tmpAimDir);
 
@@ -1288,7 +1407,7 @@ export const venomDragonDef = {
         node.mesh.scale.setScalar(node.radius * (0.45 + grow * 0.55));
 
         const fade = THREE.MathUtils.clamp((14.0 - node.age) / 2.0, 0, 1);
-        node.mat.opacity = node.baseOpacity * fade;
+        node.matUniforms.uOpacity.value = node.baseOpacity * fade;
       }
 
       // ============================================================
