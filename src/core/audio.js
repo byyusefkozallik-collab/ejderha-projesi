@@ -73,6 +73,24 @@ export const audio = {
   lightningBeamOsc: null,
   lightningBeamFilter: null,
   lightningBeamGain: null,
+  lightningSfxBuffers: {
+    spearImpact: null,
+    giantSpearImpact: null,
+    beamChargeRoar: null,
+    beamMain: null,
+    beamTail: null
+  },
+  lightningSfxLoading: false,
+  lightningChargeRoarActive: false,
+  lightningChargeRoarNode: null,
+  lightningChargeRoarGain: null,
+  lightningBeamSfxActive: false,
+  lightningBeamMainNode: null,
+  lightningBeamMainGain: null,
+  lightningBeamTailNode: null,
+  lightningBeamTailGain: null,
+  activeSpearImpactNode: null,
+  activeSpearImpactGain: null,
 
   // Buz Ejderhası sürekli düğümleri
   frostHumFilter: null,
@@ -462,8 +480,9 @@ export function initAudio() {
     audio.waterVortexSubOsc = waterVortexSubOsc;
     audio.waterVortexGain = waterVortexGain;
 
-    // Alev Ejderhası harici SFX dosyalarını arka planda asenkron yükle (oyunu bloklamaz)
+    // Alev ve Yıldırım Ejderhası harici SFX dosyalarını arka planda asenkron yükle (oyunu bloklamaz)
     preloadFireSfx(ctx);
+    preloadLightningSfx(ctx);
   } catch (e) {
     // Tarayıcı ses kısıtlamalarında oyunu durdurma
   }
@@ -477,6 +496,14 @@ export const FIRE_SFX_TRIM = {
   swoosh: { start: 0.1, end: 1.05 },
   charge: { start: 3.25, end: 12.45 },
   arrowCharge: { start: 0.5, loopStart: 3.1, end: 3.6 }
+};
+
+export const LIGHTNING_SFX_TRIM = {
+  spearImpact: { start: 0.4, end: 2.2 },
+  giantSpearImpact: { start: 0.0, end: 2.3 },
+  beamChargeRoar: { start: 0.9, end: 3.5, triggerBeforeFull: 2.5 },
+  beamMain: { start: 0.0, end: 2.25 },
+  beamTail: { start: 0.0, end: 0.92, enterAt: 2.1 }
 };
 
 const SPEED_OF_SOUND = 343.0;
@@ -682,6 +709,32 @@ function preloadFireSfx(ctx) {
   });
 }
 
+function preloadLightningSfx(ctx) {
+  if (audio.lightningSfxLoading || typeof fetch !== 'function') return;
+  audio.lightningSfxLoading = true;
+
+  const files = {
+    spearImpact: './sfx/lightning/spear_impact.mp3',
+    giantSpearImpact: './sfx/lightning/giant_spear_impact.mp3',
+    beamChargeRoar: './sfx/lightning/beam_charge_roar.mp3',
+    beamMain: './sfx/lightning/beam_main.mp3',
+    beamTail: './sfx/lightning/beam_tail.mp3'
+  };
+
+  Object.entries(files).forEach(([key, url]) => {
+    fetch(url)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((ab) => (ab && audio.ctx === ctx ? ctx.decodeAudioData(ab) : null))
+      .then((buf) => {
+        if (!buf || audio.ctx !== ctx) return;
+        audio.lightningSfxBuffers[key] = buf;
+      })
+      .catch(() => {
+        // Dosya yüklenemezse prosedürel Web Audio yedeği kesintisiz devam eder
+      });
+  });
+}
+
 function playSfxSample(
   buf,
   {
@@ -692,6 +745,8 @@ function playSfxSample(
     lowpassHz = null,
     destination = null,
     startTime = null,
+    fadeIn = 0.0,
+    fadeInFrom = 0.0001,
     fadeOut = 0.04
   } = {}
 ) {
@@ -706,7 +761,6 @@ function playSfxSample(
   src.playbackRate.setValueAtTime(clampedRate, t);
 
   const g = ctx.createGain();
-  g.gain.setValueAtTime(gain, t);
 
   if (lowpassHz) {
     const flt = ctx.createBiquadFilter();
@@ -720,10 +774,20 @@ function playSfxSample(
   const safeOffset = Math.min(Math.max(0, offset), Math.max(0, buf.duration - 0.05));
   const avail = Math.max(0.05, buf.duration - safeOffset);
   const playDur = duration && duration > 0.05 ? Math.min(duration, avail) : avail;
+  const realPlaySec = playDur / clampedRate;
+
+  const startGain = fadeIn > 0 ? Math.max(0.0001, gain * fadeInFrom) : gain;
+  g.gain.setValueAtTime(startGain, t);
+  let rampEndT = t;
+  if (fadeIn > 0) {
+    const rampDur = Math.min(fadeIn, Math.max(0.01, realPlaySec - fadeOut - 0.01));
+    rampEndT = t + rampDur;
+    g.gain.linearRampToValueAtTime(gain, rampEndT);
+  }
 
   if (fadeOut > 0 && playDur > fadeOut + 0.05) {
-    const realPlaySec = playDur / clampedRate;
-    g.gain.setValueAtTime(gain, t + Math.max(0.01, realPlaySec - fadeOut));
+    const holdEnd = Math.max(rampEndT, t + realPlaySec - fadeOut);
+    g.gain.setValueAtTime(gain, holdEnd);
     g.gain.linearRampToValueAtTime(0.0001, t + realPlaySec);
   }
 
@@ -763,6 +827,9 @@ export function silenceAllAudio() {
   stopFireBreathSfx();
   stopFireCrackleSfx();
   stopFireArrowLaunch();
+  stopLightningBeamChargeSfx(0.04);
+  stopLightningBeamSfx(0.04);
+  stopLightningSpearImpact(0.04);
 }
 
 // --- ORTAK TEK SEFERLİK SES EFEKTLERİ ---
@@ -1303,6 +1370,257 @@ export function playThunderStrike() {
   src.stop(t + 1.25);
 
   playTeslaCrackle(0.11);
+}
+
+export function stopLightningSpearImpact(fadeSec = 0.035, atTime = null) {
+  if (audio.activeSpearImpactNode) {
+    fadeAndStopNode(audio.activeSpearImpactNode, audio.activeSpearImpactGain, fadeSec, atTime);
+    audio.activeSpearImpactNode = null;
+    audio.activeSpearImpactGain = null;
+  }
+}
+
+export function playLightningSpearImpact(worldPos = null, worldVel = null) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const buf = audio.lightningSfxBuffers.spearImpact;
+  if (!buf) {
+    playThunderStrike();
+    return;
+  }
+  const spatial = createSpatialOutput(worldPos, worldVel, {
+    refDistance: 26.0,
+    maxDistance: 460.0,
+    rolloffFactor: 1.05
+  });
+  if (!spatial || !spatial.input) return;
+
+  // Birden çok atış ardışık çarparsa önceki mızrak çarpma sesini sustur, en son çarpma tam çalsın
+  stopLightningSpearImpact(0.035, spatial.startTime);
+
+  const trim = LIGHTNING_SFX_TRIM.spearImpact;
+  const rateJitter = 0.96 + Math.random() * 0.09;
+  const played = playSfxSample(buf, {
+    gain: 0.44,
+    rate: rateJitter * spatial.acoustics.dopplerRate,
+    offset: trim.start,
+    duration: Math.max(0.2, trim.end - trim.start),
+    destination: spatial.input,
+    startTime: spatial.startTime,
+    fadeIn: 0.02,
+    fadeInFrom: 0.35,
+    fadeOut: 0.14
+  });
+  if (played) {
+    audio.activeSpearImpactNode = played.src;
+    audio.activeSpearImpactGain = played.gainNode;
+    played.src.onended = () => {
+      if (audio.activeSpearImpactNode === played.src) {
+        audio.activeSpearImpactNode = null;
+        audio.activeSpearImpactGain = null;
+      }
+    };
+  }
+}
+
+export function playGiantSpearImpact(worldPos = null, worldVel = null) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const buf = audio.lightningSfxBuffers.giantSpearImpact;
+  if (!buf) {
+    playThunderStrike();
+    return;
+  }
+  const spatial = createSpatialOutput(worldPos, worldVel, {
+    refDistance: 40.0,
+    maxDistance: 560.0,
+    rolloffFactor: 0.95
+  });
+  if (!spatial || !spatial.input) return;
+
+  const t = spatial.startTime;
+  const trim = LIGHTNING_SFX_TRIM.giantSpearImpact;
+  playSfxSample(buf, {
+    gain: 0.62,
+    rate: (0.98 + Math.random() * 0.04) * spatial.acoustics.dopplerRate,
+    offset: trim.start,
+    duration: Math.max(0.4, trim.end - trim.start),
+    destination: spatial.input,
+    startTime: t,
+    fadeOut: 0.25
+  });
+
+  // Dev mızrak çarpmasını derinleştiren hafif 3D alt-bas katmanı
+  const ctx = audio.ctx;
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(96 * spatial.acoustics.dopplerRate, t);
+  osc.frequency.exponentialRampToValueAtTime(26, t + 0.62);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.14, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.68);
+  osc.connect(og).connect(spatial.input);
+  osc.start(t);
+  osc.stop(t + 0.7);
+}
+
+function fadeAndStopNode(node, gainNode, fadeSec = 0.1, atTime = null) {
+  if (!node || !audio.ctx) return;
+  const now = audio.ctx.currentTime;
+  const t = atTime !== null ? Math.max(now, atTime) : now;
+  const fade = Math.max(0.02, fadeSec);
+  try {
+    if (gainNode) {
+      gainNode.gain.cancelScheduledValues(t);
+      const current = Math.max(0.0001, gainNode.gain.value || 0.0001);
+      gainNode.gain.setValueAtTime(current, t);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, t + fade);
+    }
+    node.stop(t + fade + 0.02);
+  } catch (_) {}
+}
+
+export function stopLightningBeamChargeSfx(fadeSec = 0.1) {
+  audio.lightningChargeRoarActive = false;
+  if (audio.lightningChargeRoarNode) {
+    fadeAndStopNode(audio.lightningChargeRoarNode, audio.lightningChargeRoarGain, fadeSec);
+    audio.lightningChargeRoarNode = null;
+    audio.lightningChargeRoarGain = null;
+  }
+}
+
+export function startLightningBeamChargeSfx() {
+  if (!audio.started || audio.muted || !audio.ctx || audio.lightningChargeRoarActive) return;
+  const buf = audio.lightningSfxBuffers.beamChargeRoar;
+  if (!buf) return;
+  audio.lightningChargeRoarActive = true;
+  const trim = LIGHTNING_SFX_TRIM.beamChargeRoar;
+  const played = playSfxSample(buf, {
+    gain: 0.29,
+    rate: 1.0,
+    offset: trim.start,
+    duration: Math.max(0.3, trim.end - trim.start),
+    fadeIn: 0.55,
+    fadeInFrom: 0.48,
+    fadeOut: 0.18
+  });
+  if (played) {
+    audio.lightningChargeRoarNode = played.src;
+    audio.lightningChargeRoarGain = played.gainNode;
+    played.src.onended = () => {
+      if (audio.lightningChargeRoarNode === played.src) {
+        audio.lightningChargeRoarNode = null;
+        audio.lightningChargeRoarGain = null;
+      }
+    };
+  }
+}
+
+export function stopLightningBeamSfx(fadeSec = 0.08) {
+  audio.lightningBeamSfxActive = false;
+  if (audio.lightningBeamMainNode) {
+    fadeAndStopNode(audio.lightningBeamMainNode, audio.lightningBeamMainGain, fadeSec);
+    audio.lightningBeamMainNode = null;
+    audio.lightningBeamMainGain = null;
+  }
+  if (audio.lightningBeamTailNode) {
+    fadeAndStopNode(audio.lightningBeamTailNode, audio.lightningBeamTailGain, fadeSec);
+    audio.lightningBeamTailNode = null;
+    audio.lightningBeamTailGain = null;
+  }
+}
+
+function scheduleLightningBeamChain(destination, startTime, dopplerRate = 1.0, gainScale = 1.0) {
+  const mainBuf = audio.lightningSfxBuffers.beamMain;
+  const tailBuf = audio.lightningSfxBuffers.beamTail;
+  const mainTrim = LIGHTNING_SFX_TRIM.beamMain;
+  const tailTrim = LIGHTNING_SFX_TRIM.beamTail;
+
+  let mainPlayed = null;
+  if (mainBuf) {
+    mainPlayed = playSfxSample(mainBuf, {
+      gain: 0.48 * gainScale,
+      rate: dopplerRate,
+      offset: mainTrim.start,
+      duration: Math.max(0.3, mainTrim.end - mainTrim.start),
+      destination,
+      startTime,
+      fadeIn: 0.28,
+      fadeInFrom: 0.5,
+      fadeOut: 0.2
+    });
+  }
+
+  let tailPlayed = null;
+  if (tailBuf) {
+    const enterDelay = tailTrim.enterAt / Math.max(0.5, Math.min(2.0, dopplerRate));
+    tailPlayed = playSfxSample(tailBuf, {
+      gain: 0.46 * gainScale,
+      rate: dopplerRate,
+      offset: tailTrim.start,
+      duration: Math.max(0.25, tailTrim.end - tailTrim.start),
+      destination,
+      startTime: startTime + enterDelay,
+      fadeIn: 0.22,
+      fadeInFrom: 0.45,
+      fadeOut: 0.24
+    });
+  }
+
+  return { mainPlayed, tailPlayed };
+}
+
+export function startLightningBeamSfx(worldPos = null) {
+  void worldPos;
+  if (!audio.started || audio.muted || !audio.ctx) return false;
+  stopLightningBeamChargeSfx(0.14);
+  stopLightningBeamSfx(0.05);
+  if (!audio.lightningSfxBuffers.beamMain && !audio.lightningSfxBuffers.beamTail) {
+    return false;
+  }
+
+  // Kendi ejderhamızın ışını 3 sn boyunca ağzımıza bağlıdır: ileri uçarken hem Doppler hızlanmasının
+  // (~1.12x -> 3.02 sn'yi ~2.69 sn'ye düşürüp ~0.3 sn boşluk açması) hem sabit panner mesafe düşüşünün önüne geçilir.
+  const ctx = audio.ctx;
+  const { mainPlayed, tailPlayed } = scheduleLightningBeamChain(
+    ctx.destination,
+    ctx.currentTime,
+    1.0,
+    1.0
+  );
+  audio.lightningBeamSfxActive = !!(mainPlayed || tailPlayed);
+  if (mainPlayed) {
+    audio.lightningBeamMainNode = mainPlayed.src;
+    audio.lightningBeamMainGain = mainPlayed.gainNode;
+    mainPlayed.src.onended = () => {
+      if (audio.lightningBeamMainNode === mainPlayed.src) {
+        audio.lightningBeamMainNode = null;
+        audio.lightningBeamMainGain = null;
+      }
+    };
+  }
+  if (tailPlayed) {
+    audio.lightningBeamTailNode = tailPlayed.src;
+    audio.lightningBeamTailGain = tailPlayed.gainNode;
+    tailPlayed.src.onended = () => {
+      if (audio.lightningBeamTailNode === tailPlayed.src) {
+        audio.lightningBeamTailNode = null;
+        audio.lightningBeamTailGain = null;
+        audio.lightningBeamSfxActive = false;
+      }
+    };
+  }
+  return audio.lightningBeamSfxActive;
+}
+
+export function playRemoteLightningBeamBurst(worldPos = null) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  if (!audio.lightningSfxBuffers.beamMain && !audio.lightningSfxBuffers.beamTail) return;
+  const spatial = createSpatialOutput(worldPos, null, {
+    refDistance: 26.0,
+    maxDistance: 360.0,
+    rolloffFactor: 1.05
+  });
+  if (!spatial || !spatial.input) return;
+  scheduleLightningBeamChain(spatial.input, spatial.startTime, spatial.acoustics.dopplerRate, 0.85);
 }
 
 // --- BUZ EJDERHASI EFEKTLERİ ---

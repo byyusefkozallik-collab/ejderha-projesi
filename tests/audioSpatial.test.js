@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   audio,
   FIRE_SFX_TRIM,
+  LIGHTNING_SFX_TRIM,
   computeSpatialAcoustics,
   updateAudioListener
 } from '../src/core/audio.js';
@@ -71,5 +72,22 @@ describe('3D Mekansal Ses, Ses Hızı Gecikmesi, Doppler ve Kırpma Doğrulamas�
     expect(FIRE_SFX_TRIM.arrowCharge.start).toBe(0.5);
     expect(FIRE_SFX_TRIM.arrowCharge.loopStart).toBe(3.1);
     expect(FIRE_SFX_TRIM.arrowCharge.end).toBe(3.6);
+  });
+
+  it('LIGHTNING_SFX_TRIM aralıkları ve 3 parçalı Mor Yıldırım geçiş zamanlaması geçerli olmalı', () => {
+    expect(LIGHTNING_SFX_TRIM.spearImpact.start).toBe(0.4);
+    expect(LIGHTNING_SFX_TRIM.spearImpact.end).toBe(2.2);
+    expect(LIGHTNING_SFX_TRIM.giantSpearImpact.start).toBe(0.0);
+    expect(LIGHTNING_SFX_TRIM.giantSpearImpact.end).toBe(2.3);
+    expect(LIGHTNING_SFX_TRIM.beamChargeRoar.start).toBe(0.9);
+    expect(LIGHTNING_SFX_TRIM.beamChargeRoar.end).toBe(3.5);
+    expect(LIGHTNING_SFX_TRIM.beamChargeRoar.triggerBeforeFull).toBe(2.5);
+    expect(LIGHTNING_SFX_TRIM.beamMain.start).toBe(0.0);
+    expect(LIGHTNING_SFX_TRIM.beamMain.end).toBe(2.25);
+    expect(LIGHTNING_SFX_TRIM.beamTail.start).toBe(0.0);
+    expect(LIGHTNING_SFX_TRIM.beamTail.end).toBeGreaterThan(LIGHTNING_SFX_TRIM.beamTail.start);
+    // Kuyruk, ana ışın bitmeden önce yumuşak crossfade ile başlamalı
+    expect(LIGHTNING_SFX_TRIM.beamTail.enterAt).toBeLessThan(LIGHTNING_SFX_TRIM.beamMain.end);
+    expect(LIGHTNING_SFX_TRIM.beamTail.enterAt + (LIGHTNING_SFX_TRIM.beamTail.end - LIGHTNING_SFX_TRIM.beamTail.start)).toBeCloseTo(3.02, 2);
   });
 });

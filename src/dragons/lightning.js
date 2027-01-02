@@ -2,9 +2,15 @@ import * as THREE from 'three';
 import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import {
   audio,
+  LIGHTNING_SFX_TRIM,
   playTeslaCrackle,
-  playLightningSpearLaunch,
   playThunderStrike,
+  playLightningSpearImpact,
+  playGiantSpearImpact,
+  startLightningBeamChargeSfx,
+  stopLightningBeamChargeSfx,
+  startLightningBeamSfx,
+  stopLightningBeamSfx,
   playLightningReadyChime,
   playGiantSpearThrow,
   playGiantSpearBackfire,
@@ -59,7 +65,7 @@ export const lightningDragonDef = {
     slot2: {
       icon: '🌩️',
       name: 'Mor Yıldırım',
-      title: '2 sn tam şarj: 3 sn 120m ışın (Yüklü\'ye x1.40 + 1.5sn Çarpılma kontrol kilidi · 10sn hedef bekleme)'
+      title: '3 sn tam şarj: 3 sn 120m ışın (Yüklü\'ye x1.40 + 1.5sn Çarpılma kontrol kilidi · 10sn hedef bekleme)'
     },
     slot3: {
       icon: '⚡',
@@ -100,7 +106,7 @@ export const lightningDragonDef = {
     const state = {
       isCharging: false,
       chargeTime: 0.0,
-      maxChargeTime: 2.0,         // Yetenek 2 lazer şarj süresi
+      maxChargeTime: 3.0,         // Yetenek 2 lazer şarj süresi (son 2.5 sn Ejderha Yıldırım Kükremesi)
       lastTierBeep: 0,
       spearCooldown: 0.0,
       spearCooldownTotal: 1.1,
@@ -1168,7 +1174,6 @@ export const lightningDragonDef = {
       }
 
       visualState.spitAnimTimer = 0.24;
-      playLightningSpearLaunch();
     }
 
     function hideBeamVisuals() {
@@ -1179,6 +1184,8 @@ export const lightningDragonDef = {
     }
 
     function stopLightningAudio() {
+      stopLightningBeamChargeSfx(0.08);
+      stopLightningBeamSfx(0.08);
       if (!audio.started || !audio.ctx) return;
       const t = audio.ctx.currentTime;
       if (audio.teslaGain) audio.teslaGain.gain.setTargetAtTime(0, t, 0.05);
@@ -1297,7 +1304,10 @@ export const lightningDragonDef = {
         if (isFullyCharged) {
           state.beamRemaining = state.beamDuration;
           beamMarkTracker.active = false;
-          playLightningSpearLaunch();
+          getMouthWorldPosition(tmpMouthPos);
+          startLightningBeamSfx(tmpMouthPos);
+        } else {
+          stopLightningBeamChargeSfx(0.08);
         }
       } else if (activeAbility === 3) {
         const ratio = THREE.MathUtils.clamp(state.chargeTime / cfg.dashChargeTime, 0, 1);
@@ -1423,6 +1433,10 @@ export const lightningDragonDef = {
           showChargeBar = true;
           chargeLabel = isMaxed ? 'HAZIR (BIRAK)' : 'YILDIRIM ŞARJI';
           chargeValueText = `${Math.round(chargeRatio * 100)}%`;
+          const remainingCharge = state.maxChargeTime - state.chargeTime;
+          if (remainingCharge <= LIGHTNING_SFX_TRIM.beamChargeRoar.triggerBeforeFull) {
+            startLightningBeamChargeSfx();
+          }
         } else if (activeAbility === 3) {
           state.chargeTime = Math.min(lCfg.dashChargeTime, state.chargeTime + dt);
           chargeRatio = state.chargeTime / lCfg.dashChargeTime;
@@ -1482,12 +1496,19 @@ export const lightningDragonDef = {
 
         if (audio.started && !audio.muted && audio.ctx) {
           const t = audio.ctx.currentTime;
-          audio.teslaOsc1.frequency.setTargetAtTime(110 + chargeRatio * 110, t, 0.05);
-          audio.teslaOsc2.frequency.setTargetAtTime(165 + chargeRatio * 165, t, 0.05);
-          audio.teslaFilter.frequency.setTargetAtTime(620 + chargeRatio * 980, t, 0.05);
-          audio.teslaGain.gain.setTargetAtTime(0.03 + chargeRatio * 0.05, t, 0.05);
+          if (activeAbility === 2 && audio.lightningChargeRoarActive && audio.lightningSfxBuffers.beamChargeRoar) {
+            audio.teslaGain.gain.setTargetAtTime(0, t, 0.05);
+          } else {
+            audio.teslaOsc1.frequency.setTargetAtTime(110 + chargeRatio * 110, t, 0.05);
+            audio.teslaOsc2.frequency.setTargetAtTime(165 + chargeRatio * 165, t, 0.05);
+            audio.teslaFilter.frequency.setTargetAtTime(620 + chargeRatio * 980, t, 0.05);
+            audio.teslaGain.gain.setTargetAtTime(0.03 + chargeRatio * 0.05, t, 0.05);
+          }
         }
       } else {
+        if (audio.lightningChargeRoarActive) {
+          stopLightningBeamChargeSfx(0.08);
+        }
         visualState.wingFoldAmount = THREE.MathUtils.lerp(visualState.wingFoldAmount, 0.0, dt * 8);
         visualState.neckTuckAmount = THREE.MathUtils.lerp(visualState.neckTuckAmount, 0.0, dt * 8);
         visualState.tailCurlAmount = THREE.MathUtils.lerp(visualState.tailCurlAmount, 0.0, dt * 8);
@@ -1766,9 +1787,13 @@ export const lightningDragonDef = {
 
         if (audio.started && !audio.muted && audio.ctx) {
           const t = audio.ctx.currentTime;
-          audio.lightningBeamOsc.frequency.setTargetAtTime(94 + Math.sin(elapsed * 32) * 14, t, 0.04);
-          audio.lightningBeamFilter.frequency.setTargetAtTime(1150 + Math.sin(elapsed * 26) * 280, t, 0.04);
-          audio.lightningBeamGain.gain.setTargetAtTime(0.11, t, 0.04);
+          if (audio.lightningSfxBuffers.beamMain || audio.lightningSfxBuffers.beamTail) {
+            audio.lightningBeamGain.gain.setTargetAtTime(0, t, 0.03);
+          } else {
+            audio.lightningBeamOsc.frequency.setTargetAtTime(94 + Math.sin(elapsed * 32) * 14, t, 0.04);
+            audio.lightningBeamFilter.frequency.setTargetAtTime(1150 + Math.sin(elapsed * 26) * 280, t, 0.04);
+            audio.lightningBeamGain.gain.setTargetAtTime(0.11, t, 0.04);
+          }
         }
 
         const maxBeamRange = 120.0;
@@ -1961,14 +1986,14 @@ export const lightningDragonDef = {
               }
             }
             spawnLightningStrike(sp.pos.clone(), 'target', sp.oid);
-            playThunderStrike();
+            playLightningSpearImpact(sp.pos, sp.vel);
             hitTriggered = true;
             break;
           }
           const hit = mapManager.checkAttackSurfaceHit(sp.pos.x, sp.pos.y, sp.pos.z, 1.0);
           if (hit.hit) {
             spawnLightningStrike(new THREE.Vector3(sp.pos.x, hit.y, sp.pos.z), hit.type, sp.oid);
-            playThunderStrike();
+            playLightningSpearImpact(sp.pos, sp.vel);
             hitTriggered = true;
             break;
           }
@@ -2018,7 +2043,7 @@ export const lightningDragonDef = {
             const impactPos = new THREE.Vector3(gs.pos.x, hit.y, gs.pos.z);
             // 1. yetenek gibi gökten değil -> kendi enerjisini 8 ince mor-mavi yıldırımla etrafa saçar!
             spawnGiantSpearDischarge(impactPos, hit.type, gs.oid);
-            playThunderStrike();
+            playGiantSpearImpact(impactPos, gs.vel);
 
             if (dealEntityDamage) {
               const cfg = COMBAT_CONFIG.dragons.lightning;

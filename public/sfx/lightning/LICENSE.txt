@@ -1,0 +1,7 @@
+Pixabay Content License (https://pixabay.com/service/license-summary/)
+Free for commercial and video game use. No standalone redistribution.
+- spear_impact.mp3        -> Pixabay #228344 "Cinematic Electricity Explosive Stinger - Energy Burst 1" (RescopicSound) [trim: 0.40s - 2.20s]
+- beam_charge_roar.mp3    -> Pixabay #503869 "Thunder Dragon Voice - Electric Roar!" (PhatPhrogStudio) [trim: 0.90s - 3.50s]
+- beam_main.mp3           -> Pixabay #161022 "Thunder For Anime" (LordSonny) [trim: 0.00s - 2.25s]
+- beam_tail.mp3           -> Pixabay #448567 "Elemental Spell Impact (Electric)" (DRAGON-STUDIO) [trim: 0.00s - 0.90s]
+- giant_spear_impact.mp3  -> Pixabay #341618 "Scary Loud Lightning Thunder Cinematic Boom Blast" (kalsstockmedia) [trim: 0.00s - 2.30s]

@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {
   playFireballExplosion,
   playFireArrowLaunch,
-  playRemoteFireBreathBurst
+  playRemoteFireBreathBurst,
+  playLightningSpearImpact,
+  playGiantSpearImpact,
+  playRemoteLightningBeamBurst
 } from '../core/audio.js';
 
 // ============================================================================
@@ -48,6 +51,8 @@ export function createRemoteVfxSystem(scene) {
   const tmpAudioPos = new THREE.Vector3();
   let lastRemoteFireBurstMs = 0;
   let lastRemoteFireBreathMs = 0;
+  let lastRemoteLightBurstMs = 0;
+  let lastRemoteLightBeamMs = 0;
 
   function removeEffectAt(idx) {
     const fx = activeEffects[idx];
@@ -114,6 +119,18 @@ export function createRemoteVfxSystem(scene) {
           lastRemoteFireBurstMs = nowMs;
           tmpAudioPos.set(ox, oy, oz);
           playFireballExplosion(power, tmpAudioPos);
+        }
+      } else if (elem === 'lightning' && kind === 'burst') {
+        const nowMs = performance.now();
+        if (nowMs - lastRemoteLightBurstMs > 70) {
+          lastRemoteLightBurstMs = nowMs;
+          tmpAudioPos.set(ox, oy, oz);
+          const rad = payload.rad || 6;
+          if (rad >= 11 || power >= 1.6) {
+            playGiantSpearImpact(tmpAudioPos);
+          } else {
+            playLightningSpearImpact(tmpAudioPos);
+          }
         }
       }
       const grp = new THREE.Group();
@@ -306,6 +323,12 @@ export function createRemoteVfxSystem(scene) {
 
     // 5) YILDIRIM 2: MOR YILDIRIM LAZER IŞINI
     if (kind === 'light_beam') {
+      const nowMs = performance.now();
+      if (nowMs - lastRemoteLightBeamMs > 2800) {
+        lastRemoteLightBeamMs = nowMs;
+        tmpAudioPos.set(ox, oy, oz);
+        playRemoteLightningBeamBurst(tmpAudioPos);
+      }
       const len = payload.len || 120.0;
       const rad = payload.rad || 1.45;
       const grp = new THREE.Group();

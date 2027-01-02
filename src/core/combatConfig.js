@@ -146,7 +146,7 @@ export const COMBAT_CONFIG = {
       spearBurstInterval: 0.16,       // Ardışık atış aralığı (sn)
       spearShockFill: 30,             // Her top tam %30 Çarpılma Barı doldurur
       conductiveDuration: 6.5,
-      // Yetenek 2: Yıldırım Lazeri (%100 2 sn şarj şartlı -> Yüklü'ye x1.40 + Çarpılma!)
+      // Yetenek 2: Yıldırım Lazeri (%100 3 sn şarj şartlı -> son 2.5 sn kükreme, 3 sn ışın, Yüklü'ye x1.40 + Çarpılma!)
       laserDps: 118,
       laserShockRatePerSec: 56,       // Yüklü hedefte +%35 daha hızlı dolar (~1.3 sn)
       shockThreshold: 100,
