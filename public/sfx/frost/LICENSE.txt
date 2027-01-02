@@ -1,0 +1,4 @@
+Pixabay Content License (https://pixabay.com/service/license-summary/)
+Free for commercial and video game use. No standalone redistribution.
+- blade_slash.mp3    -> Pixabay #605633 "Freeze Spell Magic Ice Frost Effect" (TommasoMotteran) [trim: 0.00s - 1.65s]
+- glacier_launch.mp3 -> Pixabay #272426 "Snow Storm Wind Ambience" (Homemade_SFX) [trim: 0.00s - 6.40s]

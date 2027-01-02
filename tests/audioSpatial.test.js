@@ -3,8 +3,11 @@ import {
   audio,
   FIRE_SFX_TRIM,
   LIGHTNING_SFX_TRIM,
+  FROST_SFX_TRIM,
   computeSpatialAcoustics,
-  updateAudioListener
+  updateAudioListener,
+  playFrostBladeSlash,
+  stopFrostBladeSlash
 } from '../src/core/audio.js';
 
 function makeMockCamera(x, y, z) {
@@ -89,5 +92,85 @@ describe('3D Mekansal Ses, Ses Hızı Gecikmesi, Doppler ve Kırpma Doğrulamas�
     // Kuyruk, ana ışın bitmeden önce yumuşak crossfade ile başlamalı
     expect(LIGHTNING_SFX_TRIM.beamTail.enterAt).toBeLessThan(LIGHTNING_SFX_TRIM.beamMain.end);
     expect(LIGHTNING_SFX_TRIM.beamTail.enterAt + (LIGHTNING_SFX_TRIM.beamTail.end - LIGHTNING_SFX_TRIM.beamTail.start)).toBeCloseTo(3.02, 2);
+  });
+
+  it('FROST_SFX_TRIM aralıkları geçerli ve Buzul Kılıcı ardışık saldırıda öncekini kesmeli (last-hit-wins)', () => {
+    expect(FROST_SFX_TRIM.bladeSlash.start).toBe(0.0);
+    expect(FROST_SFX_TRIM.bladeSlash.end).toBe(1.65);
+    expect(FROST_SFX_TRIM.glacierLaunch.start).toBe(0.0);
+    expect(FROST_SFX_TRIM.glacierLaunch.end).toBe(6.4);
+
+    const makeMockParam = (initial = 1.0) => ({
+      value: initial,
+      setValueAtTime(v) { this.value = v; },
+      linearRampToValueAtTime(v) { this.value = v; },
+      exponentialRampToValueAtTime(v) { this.value = v; },
+      cancelScheduledValues() {}
+    });
+    const createdSrcs = [];
+    const mockCtx = {
+      currentTime: 0,
+      destination: {},
+      createBufferSource() {
+        const src = {
+          buffer: null,
+          playbackRate: makeMockParam(1.0),
+          stoppedAt: null,
+          onended: null,
+          connect() { return this; },
+          start() {},
+          stop(t) { this.stoppedAt = t; }
+        };
+        createdSrcs.push(src);
+        return src;
+      },
+      createGain() {
+        return {
+          gain: makeMockParam(1.0),
+          connect() { return this; }
+        };
+      }
+    };
+
+    const prevCtx = audio.ctx;
+    const prevStarted = audio.started;
+    const prevMuted = audio.muted;
+    const prevBuf = audio.frostSfxBuffers.bladeSlash;
+
+    try {
+      audio.ctx = mockCtx;
+      audio.started = true;
+      audio.muted = false;
+      audio.frostSfxBuffers.bladeSlash = { duration: 3.03 };
+
+      playFrostBladeSlash(1);
+      expect(createdSrcs).toHaveLength(1);
+      expect(createdSrcs[0].stoppedAt).toBeNull();
+      expect(createdSrcs[0].playbackRate.value).toBeCloseTo(1.0, 2);
+
+      mockCtx.currentTime = 0.35;
+      playFrostBladeSlash(2);
+      expect(createdSrcs).toHaveLength(2);
+      expect(createdSrcs[0].stoppedAt).not.toBeNull();
+      expect(createdSrcs[1].stoppedAt).toBeNull();
+      expect(createdSrcs[1].playbackRate.value).toBeCloseTo(1.06, 2);
+
+      mockCtx.currentTime = 0.7;
+      playFrostBladeSlash(3);
+      expect(createdSrcs).toHaveLength(3);
+      expect(createdSrcs[1].stoppedAt).not.toBeNull();
+      expect(createdSrcs[2].stoppedAt).toBeNull();
+      expect(createdSrcs[2].playbackRate.value).toBeCloseTo(0.92, 2);
+
+      stopFrostBladeSlash(0.035);
+      expect(createdSrcs[2].stoppedAt).not.toBeNull();
+    } finally {
+      audio.activeFrostBladeNode = null;
+      audio.activeFrostBladeGain = null;
+      audio.frostSfxBuffers.bladeSlash = prevBuf;
+      audio.ctx = prevCtx;
+      audio.started = prevStarted;
+      audio.muted = prevMuted;
+    }
   });
 });

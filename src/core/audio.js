@@ -97,6 +97,15 @@ export const audio = {
   frostHumGain: null,
   frostVacuumFilter: null,
   frostVacuumGain: null,
+  frostSfxBuffers: {
+    bladeSlash: null,
+    glacierLaunch: null
+  },
+  frostSfxLoading: false,
+  activeFrostBladeNode: null,
+  activeFrostBladeGain: null,
+  activeFrostGlacierNode: null,
+  activeFrostGlacierGain: null,
 
   // Zehir Ejderhası sürekli düğümleri
   venomGasFilter: null,
@@ -480,9 +489,10 @@ export function initAudio() {
     audio.waterVortexSubOsc = waterVortexSubOsc;
     audio.waterVortexGain = waterVortexGain;
 
-    // Alev ve Yıldırım Ejderhası harici SFX dosyalarını arka planda asenkron yükle (oyunu bloklamaz)
+    // Alev, Yıldırım ve Buz Ejderhası harici SFX dosyalarını arka planda asenkron yükle (oyunu bloklamaz)
     preloadFireSfx(ctx);
     preloadLightningSfx(ctx);
+    preloadFrostSfx(ctx);
   } catch (e) {
     // Tarayıcı ses kısıtlamalarında oyunu durdurma
   }
@@ -504,6 +514,11 @@ export const LIGHTNING_SFX_TRIM = {
   beamChargeRoar: { start: 0.9, end: 3.5, triggerBeforeFull: 2.5 },
   beamMain: { start: 0.0, end: 2.25 },
   beamTail: { start: 0.0, end: 0.92, enterAt: 2.1 }
+};
+
+export const FROST_SFX_TRIM = {
+  bladeSlash: { start: 0.0, end: 1.65 },
+  glacierLaunch: { start: 0.0, end: 6.4 }
 };
 
 const SPEED_OF_SOUND = 343.0;
@@ -735,6 +750,29 @@ function preloadLightningSfx(ctx) {
   });
 }
 
+function preloadFrostSfx(ctx) {
+  if (audio.frostSfxLoading || typeof fetch !== 'function') return;
+  audio.frostSfxLoading = true;
+
+  const files = {
+    bladeSlash: './sfx/frost/blade_slash.mp3',
+    glacierLaunch: './sfx/frost/glacier_launch.mp3'
+  };
+
+  Object.entries(files).forEach(([key, url]) => {
+    fetch(url)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((ab) => (ab && audio.ctx === ctx ? ctx.decodeAudioData(ab) : null))
+      .then((buf) => {
+        if (!buf || audio.ctx !== ctx) return;
+        audio.frostSfxBuffers[key] = buf;
+      })
+      .catch(() => {
+        // Dosya yüklenemezse prosedürel Web Audio yedeği kesintisiz devam eder
+      });
+  });
+}
+
 function playSfxSample(
   buf,
   {
@@ -830,6 +868,8 @@ export function silenceAllAudio() {
   stopLightningBeamChargeSfx(0.04);
   stopLightningBeamSfx(0.04);
   stopLightningSpearImpact(0.04);
+  stopFrostBladeSlash(0.04);
+  stopFrostGlacierLaunch(0.06);
 }
 
 // --- ORTAK TEK SEFERLİK SES EFEKTLERİ ---
@@ -2095,8 +2135,74 @@ export function playVenomAcidPop() {
 }
 
 // --- BUZ EJDERHASI YENİ YETENEK SESLERİ (Buzul Kılıcı, Buz Nefesi, Yatay Buzul Hortumu) ---
-export function playFrostBladeSlash(comboStep = 1) {
-  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+export function stopFrostBladeSlash(fadeSec = 0.035, atTime = null) {
+  if (audio.activeFrostBladeNode) {
+    fadeAndStopNode(audio.activeFrostBladeNode, audio.activeFrostBladeGain, fadeSec, atTime);
+    audio.activeFrostBladeNode = null;
+    audio.activeFrostBladeGain = null;
+  }
+}
+
+export function stopFrostGlacierLaunch(fadeSec = 0.08, atTime = null) {
+  if (audio.activeFrostGlacierNode) {
+    fadeAndStopNode(audio.activeFrostGlacierNode, audio.activeFrostGlacierGain, fadeSec, atTime);
+    audio.activeFrostGlacierNode = null;
+    audio.activeFrostGlacierGain = null;
+  }
+}
+
+export function playFrostBladeSlash(comboStep = 1, worldPos = null, worldVel = null) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const buf = audio.frostSfxBuffers.bladeSlash;
+  if (buf) {
+    const ctx = audio.ctx;
+    let destination = ctx.destination;
+    let startTime = ctx.currentTime;
+    let dopplerRate = 1.0;
+
+    if (worldPos) {
+      const spatial = createSpatialOutput(worldPos, worldVel, {
+        refDistance: 28.0,
+        maxDistance: 460.0,
+        rolloffFactor: 1.05
+      });
+      if (!spatial || !spatial.input) return;
+      destination = spatial.input;
+      startTime = spatial.startTime;
+      dopplerRate = spatial.acoustics.dopplerRate;
+    }
+
+    // Ardışık 3'lü kombo kesmelerde önceki kesme sesini sustur, en son saldırının sesi tam çalsın
+    stopFrostBladeSlash(0.035, startTime);
+
+    const trim = FROST_SFX_TRIM.bladeSlash;
+    const isFinisher = comboStep >= 3;
+    const stepRate = comboStep === 1 ? 1.0 : (comboStep === 2 ? 1.06 : 0.92);
+    const played = playSfxSample(buf, {
+      gain: isFinisher ? 0.54 : 0.44,
+      rate: stepRate * dopplerRate,
+      offset: trim.start,
+      duration: Math.max(0.2, trim.end - trim.start),
+      destination,
+      startTime,
+      fadeIn: 0.015,
+      fadeInFrom: 0.35,
+      fadeOut: 0.14
+    });
+    if (played) {
+      audio.activeFrostBladeNode = played.src;
+      audio.activeFrostBladeGain = played.gainNode;
+      played.src.onended = () => {
+        if (audio.activeFrostBladeNode === played.src) {
+          audio.activeFrostBladeNode = null;
+          audio.activeFrostBladeGain = null;
+        }
+      };
+    }
+    return;
+  }
+
+  if (!audio.noiseBuffer) return;
   const ctx = audio.ctx;
   const t = ctx.currentTime;
   const isFinisher = comboStep >= 3;
@@ -2146,8 +2252,56 @@ export function playFrostBladeSlash(comboStep = 1) {
   src.stop(t + 0.46);
 }
 
-export function playFrostGlacierLaunch() {
-  if (!audio.started || audio.muted || !audio.ctx || !audio.noiseBuffer) return;
+export function playFrostGlacierLaunch(worldPos = null, worldVel = null) {
+  if (!audio.started || audio.muted || !audio.ctx) return;
+  const buf = audio.frostSfxBuffers.glacierLaunch;
+  if (buf) {
+    const ctx = audio.ctx;
+    let destination = ctx.destination;
+    let startTime = ctx.currentTime;
+    let dopplerRate = 1.0;
+
+    if (worldPos) {
+      const spatial = createSpatialOutput(worldPos, worldVel, {
+        refDistance: 42.0,
+        maxDistance: 560.0,
+        rolloffFactor: 0.95
+      });
+      if (!spatial || !spatial.input) return;
+      destination = spatial.input;
+      startTime = spatial.startTime;
+      dopplerRate = spatial.acoustics.dopplerRate;
+    }
+
+    // Önceki aktif buzul hortumu sesi varsa yumuşakça kesip taze başlat
+    stopFrostGlacierLaunch(0.08, startTime);
+
+    const trim = FROST_SFX_TRIM.glacierLaunch;
+    const played = playSfxSample(buf, {
+      gain: 0.52,
+      rate: 1.0 * dopplerRate,
+      offset: trim.start,
+      duration: Math.max(0.5, trim.end - trim.start),
+      destination,
+      startTime,
+      fadeIn: 0.12,
+      fadeInFrom: 0.25,
+      fadeOut: 0.55
+    });
+    if (played) {
+      audio.activeFrostGlacierNode = played.src;
+      audio.activeFrostGlacierGain = played.gainNode;
+      played.src.onended = () => {
+        if (audio.activeFrostGlacierNode === played.src) {
+          audio.activeFrostGlacierNode = null;
+          audio.activeFrostGlacierGain = null;
+        }
+      };
+    }
+    return;
+  }
+
+  if (!audio.noiseBuffer) return;
   const ctx = audio.ctx;
   const t = ctx.currentTime;
 

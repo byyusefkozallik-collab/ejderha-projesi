@@ -5,7 +5,9 @@ import {
   playRemoteFireBreathBurst,
   playLightningSpearImpact,
   playGiantSpearImpact,
-  playRemoteLightningBeamBurst
+  playRemoteLightningBeamBurst,
+  playFrostBladeSlash,
+  playFrostGlacierLaunch
 } from '../core/audio.js';
 
 // ============================================================================
@@ -53,6 +55,8 @@ export function createRemoteVfxSystem(scene) {
   let lastRemoteFireBreathMs = 0;
   let lastRemoteLightBurstMs = 0;
   let lastRemoteLightBeamMs = 0;
+  let lastRemoteFrostSlashMs = 0;
+  let lastRemoteGlacierMs = 0;
 
   function removeEffectAt(idx) {
     const fx = activeEffects[idx];
@@ -531,6 +535,12 @@ export function createRemoteVfxSystem(scene) {
 
     // 7) BUZ 1: ADULA BUZUL KILICI YAY DALGASI (Kar beyazı + buz mavisi kavisli hilal!)
     if (kind === 'frost_slash') {
+      const nowMs = performance.now();
+      if (nowMs - lastRemoteFrostSlashMs > 70) {
+        lastRemoteFrostSlashMs = nowMs;
+        tmpAudioPos.set(ox, oy, oz);
+        playFrostBladeSlash(payload.step || 1, tmpAudioPos);
+      }
       const grp = new THREE.Group();
       grp.position.set(ox, oy, oz);
       grp.lookAt(ox + tmpDir.x * 20, oy + tmpDir.y * 20, oz + tmpDir.z * 20);
@@ -574,6 +584,12 @@ export function createRemoteVfxSystem(scene) {
 
     // 8) BUZ 4: POMPALI GİBİ GENİŞLEYEN 4 RENKLİ YATAY BUZUL HORTUMU!
     if (kind === 'glacier_tornado') {
+      const nowMs = performance.now();
+      if (nowMs - lastRemoteGlacierMs > 800) {
+        lastRemoteGlacierMs = nowMs;
+        tmpAudioPos.set(ox, oy, oz);
+        playFrostGlacierLaunch(tmpAudioPos);
+      }
       const grp = new THREE.Group();
       grp.position.set(ox, oy, oz);
       grp.lookAt(ox + tmpDir.x * 20, oy + tmpDir.y * 20, oz + tmpDir.z * 20);

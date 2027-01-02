@@ -2,8 +2,9 @@
 
 > **Durum:**
 > - **Alev Ejderhası (`fire`) tamamlandı:** Commit `a944f54` (`origin/main`).
-> - **Yıldırım Ejderhası (`lightning`) Aşama 1 tamamlandı & GitHub'a push edildi:** **7 test paketi / 54 test geçti**, Vite derlemesi temiz (`public/sfx/lightning/`). *(Yetenek 3 ve 1–2 bar dolumları kullanıcı kararıyla ertelendi.)*
-> - **Sıradaki Hedef:** **Buz Ejderhası (`frost`)** ses efektleri (yeni sohbette aynı sistem ve kriterlerle yapılacak).
+> - **Yıldırım Ejderhası (`lightning`) Aşama 1 tamamlandı & GitHub'a push edildi:** `public/sfx/lightning/`. *(Yetenek 3 ve 1–2 bar dolumları kullanıcı kararıyla ertelendi.)*
+> - **Buz Ejderhası (`frost`) Aşama 1 tamamlandı:** **7 test paketi / 55 test geçti**, Vite derlemesi temiz (`public/sfx/frost/`). *(Yetenek 1 `blade_slash.mp3` last-hit-wins + Yetenek 4 `glacier_launch.mp3`; Yetenek 2/3, kırılma ve bar dolumları sonraki aşamada.)*
+> - **Sıradaki Hedef:** Buz Ejderhası Aşama 2 veya sıradaki ejderha ses efektleri (aynı sistem ve kriterlerle).
 
 ---
 
@@ -28,6 +29,13 @@
 | `beam_main.mp3` | Pixabay `#161022` (*Thunder For Anime*, 44.1 kHz) | Slot 2 **Mor Yıldırım ana ışın** (`0.00 – 2.25 sn`, yerel oyuncuda `rate: 1.0`) | `0.00 – 2.25 sn`, `%50 → %100` (`fadeIn: 0.28`, `fadeOut: 0.20`) |
 | `beam_tail.mp3` | Pixabay `#448567` (*Elemental Spell Impact (Electric)*, 48 kHz) | Slot 2 **Mor Yıldırım kuyruk** (`2.10 – 3.02 sn`, `0.15 sn` crossfade) | `0.00 – 0.92 sn`, `%45 → %100` (`fadeIn: 0.22`, `fadeOut: 0.24`) |
 | `giant_spear_impact.mp3` | Pixabay `#341618` (*Scary Loud Lightning Thunder Cinematic Boom Blast*, 44.1 kHz) | Slot 4 **Büyük Şimşek Mızrağı** çarpması (3D + Doppler + hafif sub-bass) | `0.00 – 2.30 sn`, `fadeOut: 0.25` |
+| `LICENSE.txt` | Pixabay Content License kayıtları | Telif/lisans kaydı | — |
+
+### C. Buz Ejderhası Aşama 1 Seti (`public/sfx/frost/`)
+| Dosya | Kaynak / ID | Oyun İçi Kullanım | Kırpma & Geçiş (`FROST_SFX_TRIM`) |
+|---|---|---|---|
+| `blade_slash.mp3` | Pixabay `#605633` (*Freeze Spell Magic Ice Frost Effect*, 44.1 kHz, 256 kbps) | Slot 1 **Buzul Kılıcı** 3'lü kombo (**monofonik / last-hit-wins**: yeni kesme öncekini keser, son vuruş tam çalar; pitch: `1.0 / 1.06 / 0.92`, yerelde `ctx.destination`, uzakta 3D) | `0.00 – 1.65 sn`, `fadeIn: 0.015`, `fadeOut: 0.14` |
+| `glacier_launch.mp3` | Pixabay `#272426` (*Snow Storm Wind Ambience*, 44.1 kHz, 256 kbps) | Slot 4 **Yatay Buzul Hortumu** ulti akışı (yerelde `rate: 1.0`, `ctx.destination`; uzakta 3D + Doppler) | `0.00 – 6.40 sn`, `fadeIn: 0.12`, `fadeOut: 0.55` |
 | `LICENSE.txt` | Pixabay Content License kayıtları | Telif/lisans kaydı | — |
 
 ### Güncellenen Çekirdek Dosyalar

@@ -7,7 +7,9 @@ import {
   playFrostShatter,
   playBlizzardBurst,
   playFrostBladeSlash,
-  playFrostGlacierLaunch
+  stopFrostBladeSlash,
+  playFrostGlacierLaunch,
+  stopFrostGlacierLaunch
 } from '../core/audio.js';
 
 const DRAGON_REF_RADIUS = 11.0; // Ejderha kanat yarıçapı referansı (3x = 33m, 4x = 44m)
@@ -1129,6 +1131,8 @@ export const frostDragonDef = {
       const t = audio.ctx.currentTime;
       if (audio.frostHumGain) audio.frostHumGain.gain.setTargetAtTime(0, t, 0.06);
       if (audio.frostVacuumGain) audio.frostVacuumGain.gain.setTargetAtTime(0, t, 0.06);
+      stopFrostBladeSlash(0.06);
+      stopFrostGlacierLaunch(0.08);
     }
 
     function onSelect() {
