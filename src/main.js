@@ -254,6 +254,8 @@ function syncCrosshairUi() {
   const shouldShow = !isPaused && userSettings.crosshairEnabled;
   crosshairEl.classList.toggle('visible', shouldShow);
   crosshairEl.classList.toggle('aiming', shouldShow && isAiming);
+  const chargeBarEl = document.getElementById('dragon-charge-bar');
+  if (chargeBarEl) chargeBarEl.classList.toggle('aiming', isAiming);
 }
 
 function syncEnvAndSettingsUi() {
