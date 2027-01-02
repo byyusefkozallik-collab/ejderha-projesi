@@ -9,7 +9,8 @@ import {
   playFrostBladeSlash,
   stopFrostBladeSlash,
   playFrostGlacierLaunch,
-  stopFrostGlacierLaunch
+  stopFrostGlacierLaunch,
+  updateFrostGlacierAudio
 } from '../core/audio.js';
 
 const DRAGON_REF_RADIUS = 11.0; // Ejderha kanat yarıçapı referansı (3x = 33m, 4x = 44m)
@@ -1760,6 +1761,8 @@ export const frostDragonDef = {
       // AKTİF YATAY BUZUL HORTUMLARI (Pompalı Gibi Genişleyerek Saçılır!)
       // ========================================================================
       let loudestGlacier = 0.0;
+      let activeGlacierPos = null;
+      let activeGlacierFade = 0.0;
       for (let i = 0; i < MAX_GLACIER_TORNADOES; i++) {
         const gt = glacierTornadoes[i];
         if (!gt.active) continue;
@@ -1772,11 +1775,26 @@ export const frostDragonDef = {
 
         const prog = 1.0 - gt.life / gt.maxLife; // 0 -> 1
         const fadeOut = THREE.MathUtils.smoothstep(gt.life / gt.maxLife, 0.0, 0.25);
-        loudestGlacier = Math.max(loudestGlacier, fadeOut);
 
         const moveStep = (cfg.glacierSpeed || 64.0) * safeDt;
         gt.pos.addScaledVector(gt.dir, moveStep);
         gt.grp.position.copy(gt.pos);
+
+        // Duvar / dağ / zemin temasında hortum parçalanıp yok olur — sesi de onunla beraber kesilir
+        const wallHit = mapManager.checkAttackSurfaceHit(gt.pos.x, gt.pos.y, gt.pos.z, 2.0);
+        if (wallHit.hit) {
+          spawnSurfaceParticles(gt.pos, 18, 0x7dd3fc, 1.3, 22.0);
+          playFrostShatter();
+          gt.active = false;
+          gt.grp.visible = false;
+          continue;
+        }
+
+        if (fadeOut >= loudestGlacier) {
+          loudestGlacier = fadeOut;
+          activeGlacierPos = gt.pos;
+          activeGlacierFade = fadeOut;
+        }
 
         // Pompalı tüfek gibi ileri gittikçe genişleyen yatay 4 renkli final kasırgası!
         const startR = cfg.glacierStartRadius || 6.8;
@@ -1865,9 +1883,11 @@ export const frostDragonDef = {
       }
 
       // Ses güncellemesi (Buz Nefesi / Kar Fırtınası / Yatay Buzul Hortumu)
+      updateFrostGlacierAudio(activeGlacierPos !== null, activeGlacierPos, activeGlacierFade);
       if (audio.started && !audio.muted && audio.ctx && audio.frostVacuumGain) {
-        const finalGain = Math.max(vacuumTargetGain, loudestGlacier * 0.11);
-        const finalFreq = loudestGlacier > 0.05 ? 320 + loudestGlacier * 360 : vacuumTargetFreq;
+        const proceduralGlacierGain = audio.frostSfxBuffers.glacierLaunch ? 0.0 : loudestGlacier * 0.11;
+        const finalGain = Math.max(vacuumTargetGain, proceduralGlacierGain);
+        const finalFreq = proceduralGlacierGain > 0.005 ? 320 + loudestGlacier * 360 : vacuumTargetFreq;
         audio.frostVacuumFilter.frequency.setTargetAtTime(finalFreq, audio.ctx.currentTime, 0.06);
         audio.frostVacuumGain.gain.setTargetAtTime(finalGain, audio.ctx.currentTime, 0.06);
       }

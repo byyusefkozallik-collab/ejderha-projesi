@@ -3,7 +3,7 @@
 > **Durum:**
 > - **Alev Ejderhası (`fire`) tamamlandı:** Commit `a944f54` (`origin/main`).
 > - **Yıldırım Ejderhası (`lightning`) Aşama 1 tamamlandı & GitHub'a push edildi:** `public/sfx/lightning/`. *(Yetenek 3 ve 1–2 bar dolumları kullanıcı kararıyla ertelendi.)*
-> - **Buz Ejderhası (`frost`) Aşama 1 tamamlandı:** **7 test paketi / 55 test geçti**, Vite derlemesi temiz (`public/sfx/frost/`). *(Yetenek 1 `blade_slash.mp3` last-hit-wins + Yetenek 4 `glacier_launch.mp3`; Yetenek 2/3, kırılma ve bar dolumları sonraki aşamada.)*
+> - **Buz Ejderhası (`frost`) Aşama 1 tamamlandı & GitHub'a push edildi:** **7 test paketi / 56 test geçti**, Vite derlemesi temiz (`public/sfx/frost/`). *(Yetenek 1 `blade_slash.mp3` last-hit-wins + Yetenek 4 `glacier_launch.mp3` Doppler'sız mesafe azalmalı & çarpışma/yaşam ömrüne bağlı; Yetenek 2/3, kırılma ve bar dolumları sonraki aşamada.)*
 > - **Sıradaki Hedef:** Buz Ejderhası Aşama 2 veya sıradaki ejderha ses efektleri (aynı sistem ve kriterlerle).
 
 ---
@@ -35,7 +35,7 @@
 | Dosya | Kaynak / ID | Oyun İçi Kullanım | Kırpma & Geçiş (`FROST_SFX_TRIM`) |
 |---|---|---|---|
 | `blade_slash.mp3` | Pixabay `#605633` (*Freeze Spell Magic Ice Frost Effect*, 44.1 kHz, 256 kbps) | Slot 1 **Buzul Kılıcı** 3'lü kombo (**monofonik / last-hit-wins**: yeni kesme öncekini keser, son vuruş tam çalar; pitch: `1.0 / 1.06 / 0.92`, yerelde `ctx.destination`, uzakta 3D) | `0.00 – 1.65 sn`, `fadeIn: 0.015`, `fadeOut: 0.14` |
-| `glacier_launch.mp3` | Pixabay `#272426` (*Snow Storm Wind Ambience*, 44.1 kHz, 256 kbps) | Slot 4 **Yatay Buzul Hortumu** ulti akışı (yerelde `rate: 1.0`, `ctx.destination`; uzakta 3D + Doppler) | `0.00 – 6.40 sn`, `fadeIn: 0.12`, `fadeOut: 0.55` |
+| `glacier_launch.mp3` | Pixabay `#272426` (*Snow Storm Wind Ambience*, 44.1 kHz, 256 kbps) | Slot 4 **Yatay Buzul Hortumu** ulti akışı (yerelde `rate: 1.0` Doppler'sız, mesafeye bağlı azalır ve hortum duvara çarpıp/bitince kesilir; uzakta 3D + Doppler) | `0.00 – 6.40 sn`, `fadeIn: 0.10`, `fadeOut: 0.35` |
 | `LICENSE.txt` | Pixabay Content License kayıtları | Telif/lisans kaydı | — |
 
 ### Güncellenen Çekirdek Dosyalar
@@ -84,7 +84,7 @@
 9. **Tek dosyalık, base64 gömülü HTML:** Finalist MP3'ler `sfx-review/<dosya>.html` içine **base64 `data:audio/mpeg;base64,...`** olarak gömülür.
 10. **Saniye kırpma (Başla – Bitir) arayüzü zorunlu:** Her kartta Başla/Bitir sürgüleri + sayısal giriş + vurgulu aktif aralık + **Aralığı Döngüle** + **Bu sesi seç** + `execCommand('copy')` yedekli **Seçimi Kopyala** (`trim_start` ve `trim_end` dahil).
 11. **Doğrudan tıklanabilir link:** Her seçim ekranı cevabın **en üstünde** `[dosya.html](file:///c:/Users/Deneme/Desktop/Ejderha%20Projesi/sfx-review/dosya.html)` bağlantısıyla verilir.
-12. **⚠️ Her konuşma / aşama sonunda GitHub'a kaydet:** İş tamamlanıp `npm test` + `npm run build` doğrulandığında mutlaka **GitHub `main` dalına commit + push** yap ve `git status` temizliğini doğrula (`sfx-review/` `.gitignore`'da kalır). Yeni sohbete geçmeden önce hiçbir değişiklik yerelde uncommitted bırakılmamalıdır.
+12. **⚠️ GitHub'a otomatik kayıt YASAK (önce kullanıcı testi):** İş tamamlanıp `npm test` + `npm run build` doğrulandığında **asla otomatik `git commit` / `git push` yapma**. Kullanıcı açıkça "kaydet / gönder / push et" demediyse yalnızca *"Değişiklikler henüz GitHub'a kaydedilmedi"* diye hatırlat ve başka bir işlem yapma (`sfx-review/` `.gitignore`'da kalır).
 
 ---
 
@@ -98,7 +98,7 @@
    - `public/sfx/<element>/` altına kopyalanır, `LICENSE.txt` yazılır.
    - `src/core/audio.js`, `src/dragons/<element>.js`, `src/net/remoteVfx.js` ve `tests/audioSpatial.test.js` güncellenir.
    - `npm test` + `npm run build` doğrulanır (isteğe bağlı yerel sunucu `npm run dev`, `BypassSandbox: true`).
-   - **Zorunlu kapanış:** Konuşma / aşama bitmeden önce mutlaka GitHub `main` dalına `git commit` + `git push` yapılır ve `git status` temiz olduğu doğrulanır (`sfx-review/` `.gitignore`'da kalır).
+   - **Kapanış kuralı:** Kullanıcı test edip açıkça *"kaydet / push et"* demedikçe otomatik `git commit` / `git push` **yapılmaz**; yalnızca henüz GitHub'a kaydedilmediği hatırlatılır (`sfx-review/` `.gitignore`'da kalır).
 
 ---
 

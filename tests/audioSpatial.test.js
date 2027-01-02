@@ -5,9 +5,12 @@ import {
   LIGHTNING_SFX_TRIM,
   FROST_SFX_TRIM,
   computeSpatialAcoustics,
+  computeFrostGlacierDistanceGain,
   updateAudioListener,
   playFrostBladeSlash,
-  stopFrostBladeSlash
+  stopFrostBladeSlash,
+  playFrostGlacierLaunch,
+  updateFrostGlacierAudio
 } from '../src/core/audio.js';
 
 function makeMockCamera(x, y, z) {
@@ -168,6 +171,93 @@ describe('3D Mekansal Ses, Ses Hızı Gecikmesi, Doppler ve Kırpma Doğrulamas�
       audio.activeFrostBladeNode = null;
       audio.activeFrostBladeGain = null;
       audio.frostSfxBuffers.bladeSlash = prevBuf;
+      audio.ctx = prevCtx;
+      audio.started = prevStarted;
+      audio.muted = prevMuted;
+    }
+  });
+
+  it('Yatay Buzul Hortumu sesi Doppler olmadan uzaklaştıkça azalmalı ve hortum bitince/çarpınca kesilmeli', () => {
+    updateAudioListener(makeMockCamera(0, 20, 0), 0.016);
+    const nearGain = computeFrostGlacierDistanceGain({ x: 0, y: 20, z: -10 });
+    const midGain = computeFrostGlacierDistanceGain({ x: 0, y: 20, z: -70 });
+    const farGain = computeFrostGlacierDistanceGain({ x: 0, y: 20, z: -180 });
+    expect(nearGain).toBe(1.0);
+    expect(midGain).toBeLessThan(nearGain);
+    expect(farGain).toBeLessThan(midGain);
+
+    const makeMockParam = (initial = 1.0) => ({
+      value: initial,
+      lastTarget: null,
+      setValueAtTime(v) { this.value = v; },
+      linearRampToValueAtTime(v) { this.value = v; },
+      exponentialRampToValueAtTime(v) { this.value = v; },
+      setTargetAtTime(v) { this.value = v; this.lastTarget = v; },
+      cancelScheduledValues() {}
+    });
+    const createdSrcs = [];
+    const createdGains = [];
+    const mockCtx = {
+      currentTime: 0,
+      destination: {},
+      createBufferSource() {
+        const src = {
+          buffer: null,
+          playbackRate: makeMockParam(1.0),
+          stoppedAt: null,
+          onended: null,
+          connect() { return this; },
+          start() {},
+          stop(t) { this.stoppedAt = t; }
+        };
+        createdSrcs.push(src);
+        return src;
+      },
+      createGain() {
+        const g = {
+          gain: makeMockParam(1.0),
+          connect() { return this; },
+          disconnect() {}
+        };
+        createdGains.push(g);
+        return g;
+      }
+    };
+
+    const prevCtx = audio.ctx;
+    const prevStarted = audio.started;
+    const prevMuted = audio.muted;
+    const prevBuf = audio.frostSfxBuffers.glacierLaunch;
+
+    try {
+      audio.ctx = mockCtx;
+      audio.started = true;
+      audio.muted = false;
+      audio.frostSfxBuffers.glacierLaunch = { duration: 6.43 };
+
+      playFrostGlacierLaunch();
+      expect(createdSrcs).toHaveLength(1);
+      // Doppler olmamalı (rate = 1.0)
+      expect(createdSrcs[0].playbackRate.value).toBe(1.0);
+      expect(createdSrcs[0].stoppedAt).toBeNull();
+
+      // Hortum uzaklaşırken ses azalmalı
+      updateFrostGlacierAudio(true, { x: 0, y: 20, z: -10 }, 1.0);
+      const gainClose = audio.activeFrostGlacierLiveGain.gain.lastTarget;
+      updateFrostGlacierAudio(true, { x: 0, y: 20, z: -120 }, 1.0);
+      const gainFar = audio.activeFrostGlacierLiveGain.gain.lastTarget;
+      expect(gainFar).toBeLessThan(gainClose);
+
+      // Hortum duvara çarpıp yok olunca ses de kesilmeli
+      mockCtx.currentTime = 0.8;
+      updateFrostGlacierAudio(false);
+      expect(createdSrcs[0].stoppedAt).not.toBeNull();
+      expect(audio.activeFrostGlacierNode).toBeNull();
+    } finally {
+      audio.activeFrostGlacierNode = null;
+      audio.activeFrostGlacierGain = null;
+      audio.activeFrostGlacierLiveGain = null;
+      audio.frostSfxBuffers.glacierLaunch = prevBuf;
       audio.ctx = prevCtx;
       audio.started = prevStarted;
       audio.muted = prevMuted;

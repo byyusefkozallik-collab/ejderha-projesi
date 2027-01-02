@@ -106,6 +106,7 @@ export const audio = {
   activeFrostBladeGain: null,
   activeFrostGlacierNode: null,
   activeFrostGlacierGain: null,
+  activeFrostGlacierLiveGain: null,
 
   // Zehir Ejderhası sürekli düğümleri
   venomGasFilter: null,
@@ -2145,10 +2146,43 @@ export function stopFrostBladeSlash(fadeSec = 0.035, atTime = null) {
 
 export function stopFrostGlacierLaunch(fadeSec = 0.08, atTime = null) {
   if (audio.activeFrostGlacierNode) {
-    fadeAndStopNode(audio.activeFrostGlacierNode, audio.activeFrostGlacierGain, fadeSec, atTime);
+    fadeAndStopNode(
+      audio.activeFrostGlacierNode,
+      audio.activeFrostGlacierLiveGain || audio.activeFrostGlacierGain,
+      fadeSec,
+      atTime
+    );
     audio.activeFrostGlacierNode = null;
     audio.activeFrostGlacierGain = null;
+    audio.activeFrostGlacierLiveGain = null;
   }
+}
+
+export function computeFrostGlacierDistanceGain(worldPos) {
+  if (!worldPos) return 1.0;
+  const ls = audio.listenerState;
+  const dx = worldPos.x - ls.x;
+  const dy = worldPos.y - ls.y;
+  const dz = worldPos.z - ls.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dist)) return 1.0;
+  if (dist <= 14.0) return 1.0;
+  return Math.max(0.0, 1.0 / (1.0 + Math.pow((dist - 14.0) / 55.0, 1.35)));
+}
+
+export function updateFrostGlacierAudio(active, worldPos = null, lifeFade = 1.0) {
+  if (!audio.started || !audio.ctx) return;
+  if (!active || audio.muted) {
+    if (audio.activeFrostGlacierNode) {
+      stopFrostGlacierLaunch(0.1);
+    }
+    return;
+  }
+  if (!audio.activeFrostGlacierNode || !audio.activeFrostGlacierLiveGain) return;
+  const distGain = computeFrostGlacierDistanceGain(worldPos);
+  const fade = Math.max(0.0, Math.min(1.0, lifeFade));
+  const target = Math.max(0.0001, distGain * fade);
+  audio.activeFrostGlacierLiveGain.gain.setTargetAtTime(target, audio.ctx.currentTime, 0.05);
 }
 
 export function playFrostBladeSlash(comboStep = 1, worldPos = null, worldVel = null) {
@@ -2257,10 +2291,9 @@ export function playFrostGlacierLaunch(worldPos = null, worldVel = null) {
   const buf = audio.frostSfxBuffers.glacierLaunch;
   if (buf) {
     const ctx = audio.ctx;
-    let destination = ctx.destination;
-    let startTime = ctx.currentTime;
-    let dopplerRate = 1.0;
+    const trim = FROST_SFX_TRIM.glacierLaunch;
 
+    // Uzak oyuncu efekti: 3D konumlu bağımsız oynat (yerel hortumun sesini kesmez)
     if (worldPos) {
       const spatial = createSpatialOutput(worldPos, worldVel, {
         refDistance: 42.0,
@@ -2268,34 +2301,50 @@ export function playFrostGlacierLaunch(worldPos = null, worldVel = null) {
         rolloffFactor: 0.95
       });
       if (!spatial || !spatial.input) return;
-      destination = spatial.input;
-      startTime = spatial.startTime;
-      dopplerRate = spatial.acoustics.dopplerRate;
+      playSfxSample(buf, {
+        gain: 0.52,
+        rate: 1.0 * spatial.acoustics.dopplerRate,
+        offset: trim.start,
+        duration: Math.max(0.5, trim.end - trim.start),
+        destination: spatial.input,
+        startTime: spatial.startTime,
+        fadeIn: 0.12,
+        fadeInFrom: 0.25,
+        fadeOut: 0.55
+      });
+      return;
     }
 
-    // Önceki aktif buzul hortumu sesi varsa yumuşakça kesip taze başlat
+    // Yerel oyuncu: Doppler yok (rate = 1.0), hortum uzaklaştıkça mesafeye bağlı azalır ve hortum bitince/çarpınca kesilir
+    const startTime = ctx.currentTime;
     stopFrostGlacierLaunch(0.08, startTime);
 
-    const trim = FROST_SFX_TRIM.glacierLaunch;
+    const liveGain = ctx.createGain();
+    liveGain.gain.setValueAtTime(1.0, startTime);
+    liveGain.connect(ctx.destination);
+
     const played = playSfxSample(buf, {
-      gain: 0.52,
-      rate: 1.0 * dopplerRate,
+      gain: 0.54,
+      rate: 1.0,
       offset: trim.start,
       duration: Math.max(0.5, trim.end - trim.start),
-      destination,
+      destination: liveGain,
       startTime,
-      fadeIn: 0.12,
+      fadeIn: 0.1,
       fadeInFrom: 0.25,
-      fadeOut: 0.55
+      fadeOut: 0.35
     });
     if (played) {
       audio.activeFrostGlacierNode = played.src;
       audio.activeFrostGlacierGain = played.gainNode;
+      audio.activeFrostGlacierLiveGain = liveGain;
       played.src.onended = () => {
         if (audio.activeFrostGlacierNode === played.src) {
           audio.activeFrostGlacierNode = null;
           audio.activeFrostGlacierGain = null;
+          audio.activeFrostGlacierLiveGain = null;
         }
+        try { liveGain.disconnect(); } catch (_) {}
       };
     }
     return;
