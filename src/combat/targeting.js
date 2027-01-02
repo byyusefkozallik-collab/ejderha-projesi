@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { COMBAT_CONFIG } from '../core/combatConfig.js';
 
 // ============================================================================
 // GENİŞLETİLEBİLİR HEDEF SORGULAMA VE İTME SİSTEMİ (Targeting Engine)
@@ -31,13 +32,20 @@ export function createTargetingSystem({ controllerCache = null } = {}) {
     }
   }
 
+  function getEffectiveTargetRadius(t) {
+    if (t && t.entity && typeof t.entity.isWaterShieldActive === 'function' && t.entity.isWaterShieldActive()) {
+      return Math.max(t.radius || 3.4, (COMBAT_CONFIG.dragons.water && COMBAT_CONFIG.dragons.water.shieldRadius) || 15.5);
+    }
+    return t.radius;
+  }
+
   function queryEntityHitSphere(x, y, z, projRadius = 1.4) {
     let hit = null;
     forEachAliveTarget((t) => {
       const dx = x - t.pos.x;
       const dy = y - t.pos.y;
       const dz = z - t.pos.z;
-      const hitR = t.radius + projRadius;
+      const hitR = getEffectiveTargetRadius(t) + projRadius;
       if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
         hit = t;
         return true;
@@ -60,7 +68,7 @@ export function createTargetingSystem({ controllerCache = null } = {}) {
       const py = origin.y + dir.y * proj;
       const pz = origin.z + dir.z * proj;
       const dPerp = Math.hypot(t.pos.x - px, t.pos.y - py, t.pos.z - pz);
-      if (dPerp <= t.radius + beamRadius) {
+      if (dPerp <= getEffectiveTargetRadius(t) + beamRadius) {
         bestDist = proj;
         best = { target: t, dist: proj, point: new THREE.Vector3(px, py, pz) };
       }
@@ -108,6 +116,9 @@ export function createTargetingSystem({ controllerCache = null } = {}) {
 
   function applyWindRadialForce(origin, radius, maxImpulse) {
     forEachAliveTarget((t) => {
+      if (t.entity && typeof t.entity.isWaterShieldActive === 'function' && t.entity.isWaterShieldActive()) {
+        return false;
+      }
       tmpPushVec.subVectors(t.pos, origin);
       const dist = tmpPushVec.length();
       const effRange = radius + t.radius;
@@ -141,6 +152,10 @@ export function createTargetingSystem({ controllerCache = null } = {}) {
 
     forEachAliveTarget((t) => {
       if (hitTargetsSet && hitTargetsSet.has(t.id)) return false;
+      if (t.entity && typeof t.entity.isWaterShieldActive === 'function' && t.entity.isWaterShieldActive()) {
+        if (hitTargetsSet) hitTargetsSet.add(t.id);
+        return false;
+      }
 
       tmpWVec.subVectors(t.pos, origin);
       const dParallel = tmpWVec.dot(dir);

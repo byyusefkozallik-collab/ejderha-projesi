@@ -113,4 +113,32 @@ describe('Genişletilebilir Hedefleme Motoru (src/combat/targeting.js)', () => {
     expect(dummy.externalVelocity.z).toBe(velBeforeSecond);
     expect(ctrlSpy.onWindCylinderForce).toHaveBeenCalledTimes(2);
   });
+
+  it('Akıntı Küresi aktif hedef mermi/ışını kalkan yarıçapında yakalamalı ve rüzgar itmesini engellemeli', () => {
+    const targeting = createTargetingSystem();
+    const shielded = makeDummyTarget('water_shielded', 0, 50, 40, 3.0);
+    shielded.entity.setWaterShield(true, 3.5);
+    targeting.registerTargetProvider(() => [shielded]);
+
+    // Normal 3m hedef yarıçapının dışında (12m mesafede) ama 15.5m Akıntı Küresi içinde yakalanmalı!
+    const sphereHit = targeting.queryEntityHitSphere(12, 50, 40, 1.0);
+    expect(sphereHit).toBe(shielded);
+
+    // Rüzgar radyal ve silindir itmeleri Akıntı Küresi tarafından engellenmeli
+    targeting.applyWindRadialForce(new THREE.Vector3(0, 50, 30), 25, 40);
+    expect(shielded.externalVelocity.length()).toBe(0);
+    targeting.applyWindCylinderForce(
+      new THREE.Vector3(0, 50, 0),
+      new THREE.Vector3(0, 0, 1),
+      60,
+      30,
+      10,
+      30,
+      new Set(),
+      90,
+      120
+    );
+    expect(shielded.externalVelocity.length()).toBe(0);
+    expect(shielded.entity.hp).toBe(1000);
+  });
 });

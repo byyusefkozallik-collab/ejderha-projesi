@@ -23,6 +23,9 @@ export function createAimState() {
     targetPitch: 0.0,
     currentYaw: 0.0,
     currentPitch: 0.0,
+    maxYawOverride: null,
+    maxPitchUpOverride: null,
+    maxPitchDownOverride: null,
     targetWorldPoint: new THREE.Vector3(),
     hasTargetPoint: false
   };
@@ -43,11 +46,21 @@ export function updateDragonAimAndHead({
   const targetAimBlend = aimState.active ? 1.0 : 0.0;
   aimState.blend = THREE.MathUtils.lerp(aimState.blend, targetAimBlend, 1.0 - Math.exp(-safeDt * 11.0));
 
-  const clampedAimYaw = THREE.MathUtils.clamp(aimState.targetYaw, -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+  const effMaxYaw = aimState.maxYawOverride !== null && aimState.maxYawOverride !== undefined
+    ? aimState.maxYawOverride
+    : AIM_LIMITS.maxYaw;
+  const effMaxPitchUp = aimState.maxPitchUpOverride !== null && aimState.maxPitchUpOverride !== undefined
+    ? aimState.maxPitchUpOverride
+    : AIM_LIMITS.maxPitchUp;
+  const effMaxPitchDown = aimState.maxPitchDownOverride !== null && aimState.maxPitchDownOverride !== undefined
+    ? aimState.maxPitchDownOverride
+    : AIM_LIMITS.maxPitchDown;
+
+  const clampedAimYaw = THREE.MathUtils.clamp(aimState.targetYaw, -effMaxYaw, effMaxYaw);
   const clampedAimPitch = THREE.MathUtils.clamp(
     aimState.targetPitch,
-    AIM_LIMITS.maxPitchDown,
-    AIM_LIMITS.maxPitchUp
+    effMaxPitchDown,
+    effMaxPitchUp
   );
   const goalYaw = aimState.active ? clampedAimYaw : 0.0;
   const goalPitch = aimState.active ? clampedAimPitch : 0.0;

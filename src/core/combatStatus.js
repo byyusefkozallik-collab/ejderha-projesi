@@ -645,6 +645,146 @@ registerStatusEffect('windShield', {
   }
 });
 
+// 10) SU — Islak (wet: şimdilik işlevsiz/pasif altyapı & görsel rozet; ileride element sinerjilerine açık!)
+registerStatusEffect('wet', {
+  priority: 35,
+  init(s) {
+    s.wetTimer = 0.0;
+  },
+  reset(s) {
+    s.wetTimer = 0.0;
+  },
+  apply(s, payload) {
+    const cfg = COMBAT_CONFIG.dragons.water;
+    const dur = typeof payload === 'number'
+      ? payload
+      : (payload && payload.duration) || (cfg && cfg.wetDuration) || 6.0;
+    s.wetTimer = Math.max(s.wetTimer, dur);
+  },
+  update(s, dt) {
+    if (s.wetTimer > 0) {
+      s.wetTimer = Math.max(0, s.wetTimer - dt);
+    }
+  },
+  getBadge(s) {
+    if (s.wetTimer > 0) {
+      return { icon: '💧', text: `Islak ${s.wetTimer.toFixed(1)}s`, color: '#38f2ff' };
+    }
+    return null;
+  },
+  getVisualGlow(s, elapsed) {
+    if (s.wetTimer > 0) {
+      return { hex: 0x22d3ee, intensity: 0.30 + Math.sin(elapsed * 6.5) * 0.08 };
+    }
+    return null;
+  }
+});
+
+// 11) SU — Su Hapsi (waterTrap: 1.7 sn tam kilit — hareket & yetenek kapalı, kamera serbest; hız kademeli 0'a iner!)
+registerStatusEffect('waterTrap', {
+  priority: 105,
+  init(s) {
+    s.waterTrapTimer = 0.0;
+    s.waterTrapDuration = 1.7;
+    s.waterTrapCooldownTimer = 0.0;
+  },
+  reset(s) {
+    s.waterTrapTimer = 0.0;
+    s.waterTrapDuration = 1.7;
+    s.waterTrapCooldownTimer = 0.0;
+  },
+  apply(s, payload) {
+    const cfg = COMBAT_CONFIG.dragons.water;
+    const ignoreCooldown = Boolean(payload && payload.ignoreCooldown);
+    if (!ignoreCooldown && (s.waterTrapTimer > 0 || s.waterTrapCooldownTimer > 0)) return;
+    const dur = typeof payload === 'number'
+      ? payload
+      : (payload && payload.duration) || (cfg && cfg.bubbleTrapDuration) || 1.7;
+    s.waterTrapDuration = Math.max(0.2, dur);
+    s.waterTrapTimer = s.waterTrapDuration;
+    if (!ignoreCooldown) {
+      s.waterTrapCooldownTimer = (cfg && cfg.bubbleTrapCooldownPerTarget) || 5.5;
+    }
+  },
+  update(s, dt) {
+    if (s.waterTrapTimer > 0) {
+      s.waterTrapTimer = Math.max(0, s.waterTrapTimer - dt);
+    } else if (s.waterTrapCooldownTimer > 0) {
+      s.waterTrapCooldownTimer = Math.max(0, s.waterTrapCooldownTimer - dt);
+    }
+  },
+  isControlLocked(s) {
+    return s.waterTrapTimer > 0;
+  },
+  getBadge(s) {
+    if (s.waterTrapTimer > 0) {
+      return { icon: '🫧', text: `SU HAPSİ ${s.waterTrapTimer.toFixed(1)}s`, color: '#67e8f9' };
+    }
+    return null;
+  },
+  getMeter(s) {
+    if (s.waterTrapTimer > 0) {
+      return {
+        id: 'waterTrap',
+        label: 'SU HAPSİ',
+        ratio: s.waterTrapTimer / Math.max(0.1, s.waterTrapDuration),
+        color: 'linear-gradient(90deg, #0284c7 0%, #22d3ee 55%, #e0fcff 100%)',
+        active: true
+      };
+    }
+    return null;
+  },
+  getVisualGlow(s, elapsed) {
+    if (s.waterTrapTimer > 0) {
+      return { hex: 0x38e8ff, intensity: 0.78 + Math.sin(elapsed * 14.0) * 0.18 };
+    }
+    return null;
+  }
+});
+
+// 12) SU — Akıntı Küresi (waterShield: mermi, lazer ve nefes saldırılarını tamamen yutar; ejderhayı yavaşlatır!)
+registerStatusEffect('waterShield', {
+  priority: 95,
+  init(s) {
+    s.waterShieldActive = false;
+    s.waterShieldTimer = 0.0;
+  },
+  reset(s) {
+    s.waterShieldActive = false;
+    s.waterShieldTimer = 0.0;
+  },
+  apply(s, payload) {
+    const active = typeof payload === 'boolean' ? payload : Boolean(payload && payload.active);
+    s.waterShieldActive = active;
+    if (active) {
+      const dur = payload && typeof payload.duration === 'number'
+        ? payload.duration
+        : (COMBAT_CONFIG.dragons.water && COMBAT_CONFIG.dragons.water.shieldDuration) || 3.5;
+      s.waterShieldTimer = dur;
+    } else {
+      s.waterShieldTimer = 0.0;
+    }
+  },
+  update(s, dt) {
+    if (s.waterShieldActive && s.waterShieldTimer > 0) {
+      s.waterShieldTimer = Math.max(0, s.waterShieldTimer - dt);
+      if (s.waterShieldTimer <= 0) {
+        s.waterShieldActive = false;
+      }
+    }
+  },
+  getMoveSlow(s) {
+    if (!s.waterShieldActive) return 0.0;
+    return (COMBAT_CONFIG.dragons.water && COMBAT_CONFIG.dragons.water.shieldMoveSlow) || 0.42;
+  },
+  getBadge(s) {
+    if (s.waterShieldActive) {
+      return { icon: '🌊', text: `Akıntı Küresi ${s.waterShieldTimer.toFixed(1)}s`, color: '#67f3ff' };
+    }
+    return null;
+  }
+});
+
 // ============================================================================
 // ORTAK SAVAŞ VARLIĞI (CombatEntity) — Oyuncu, Kuklalar ve Gelecekteki Rakipler İçin
 // ============================================================================
@@ -760,6 +900,36 @@ export function createCombatEntity({
     applyStatus('windShield', Boolean(active));
   }
 
+  function applyWet(duration) {
+    const cfg = COMBAT_CONFIG.dragons.water;
+    applyStatus('wet', duration !== undefined ? duration : (cfg && cfg.wetDuration) || 6.0);
+  }
+
+  function applyWaterTrap(duration, opts = null) {
+    const cfg = COMBAT_CONFIG.dragons.water;
+    const dur = duration !== undefined ? duration : (cfg && cfg.bubbleTrapDuration) || 1.7;
+    applyStatus('waterTrap', opts ? { duration: dur, ...opts } : { duration: dur });
+  }
+
+  function setWaterShield(active, duration) {
+    applyStatus('waterShield', { active: Boolean(active), duration });
+  }
+
+  function isWaterTrapped() {
+    return alive && (statuses.waterTrapTimer || 0) > 0;
+  }
+
+  function getWaterTrapSpeedScale() {
+    if (!alive || !statuses.waterTrapTimer || statuses.waterTrapTimer <= 0) return 1.0;
+    const dur = Math.max(0.1, statuses.waterTrapDuration || 1.7);
+    const progress = THREE.MathUtils.clamp(1.0 - statuses.waterTrapTimer / dur, 0, 1);
+    return Math.pow(Math.max(0, 1.0 - progress), 1.65);
+  }
+
+  function isWaterShieldActive() {
+    return alive && Boolean(statuses.waterShieldActive);
+  }
+
   function isControlLocked() {
     if (!alive) return false;
     for (const def of STATUS_REGISTRY.values()) {
@@ -805,10 +975,15 @@ export function createCombatEntity({
     element = 'neutral',
     extraMult = 1.0,
     tag = '',
-    isDot = false
+    isDot = false,
+    bypassWaterShield = false
   }) {
     if (!alive || amount <= 0) {
-      return { finalDamage: 0, mult: 1.0, killed: false };
+      return { finalDamage: 0, mult: 1.0, killed: false, absorbed: false };
+    }
+    // Akıntı Küresi (Su 3): Dışarıdan gelen tüm direkt saldırı, mermi, lazer ve nefes hasarlarını yutar!
+    if (statuses.waterShieldActive && !isDot && !bypassWaterShield) {
+      return { finalDamage: 0, mult: 0.0, killed: false, absorbed: true };
     }
     const mult = getDamageTakenMultiplier(element, extraMult);
     const finalDamage = Math.max(1, Math.round(amount * mult));
@@ -957,6 +1132,12 @@ export function createCombatEntity({
     applyAcid,
     applyAcidSlow,
     setWindShield,
+    applyWet,
+    applyWaterTrap,
+    setWaterShield,
+    isWaterTrapped,
+    getWaterTrapSpeedScale,
+    isWaterShieldActive,
     isControlLocked,
     getDamageTakenMultiplier,
     getMoveSpeedMultiplier,

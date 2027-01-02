@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createEnvironmentSystem, envState } from './core/environment.js';
-import { audio, initAudio, silenceAllAudio } from './core/audio.js';
+import { audio, initAudio, silenceAllAudio, updateAudioListener } from './core/audio.js';
 import { createDecalSystem } from './core/decals.js';
 import { createMapManager } from './maps/mapManager.js';
 import { createDragonSystem } from './actors/dragonSystem.js';
@@ -429,7 +429,7 @@ syncEnvAndSettingsUi();
 
 // --- 5B. ÇOK OYUNCULU (WEBRTC P2P + DAVET LİNKİ + PvP) ENTEGRASYONU ---
 const MP_NAME_STORAGE_KEY = 'ejderha_mp_name_v1';
-const DRAGON_ICONS = { fire: '🔥', frost: '❄️', lightning: '⚡', venom: '☠️', wind: '🌪️' };
+const DRAGON_ICONS = { fire: '🔥', frost: '❄️', lightning: '⚡', venom: '☠️', wind: '🌪️', water: '💧' };
 
 function getSavedPlayerName() {
   try {
@@ -1058,11 +1058,20 @@ window.addEventListener('mousemove', (e) => {
 
   if (isAiming) {
     const sens = CAMERA_TUNING.aimSensitivity;
-    aimYaw = THREE.MathUtils.clamp(aimYaw - dx * sens, -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+    const effMaxYaw = aimState.maxYawOverride !== null && aimState.maxYawOverride !== undefined
+      ? aimState.maxYawOverride
+      : AIM_LIMITS.maxYaw;
+    const effMaxPitchUp = aimState.maxPitchUpOverride !== null && aimState.maxPitchUpOverride !== undefined
+      ? aimState.maxPitchUpOverride
+      : AIM_LIMITS.maxPitchUp;
+    const effMaxPitchDown = aimState.maxPitchDownOverride !== null && aimState.maxPitchDownOverride !== undefined
+      ? aimState.maxPitchDownOverride
+      : AIM_LIMITS.maxPitchDown;
+    aimYaw = THREE.MathUtils.clamp(aimYaw - dx * sens, -effMaxYaw, effMaxYaw);
     aimPitch = THREE.MathUtils.clamp(
       aimPitch - dy * sens,
-      AIM_LIMITS.maxPitchDown,
-      AIM_LIMITS.maxPitchUp
+      effMaxPitchDown,
+      effMaxPitchUp
     );
   } else {
     const sens = CAMERA_TUNING.freeSensitivity;
@@ -1262,15 +1271,26 @@ if (!mapManager.usesCustomAtmosphere()) {
   // Sağ tık artık yalnızca kamera yakınlaştırma (zoom); kafa takibi ve F / Sol Tık ile ateş her zaman aktif
   aimState.active = !isPaused;
   aimState.isZooming = !isPaused && isAiming;
+  const effAimMaxYaw = aimState.maxYawOverride !== null && aimState.maxYawOverride !== undefined
+    ? aimState.maxYawOverride
+    : AIM_LIMITS.maxYaw;
+  const effAimMaxPitchUp = aimState.maxPitchUpOverride !== null && aimState.maxPitchUpOverride !== undefined
+    ? aimState.maxPitchUpOverride
+    : AIM_LIMITS.maxPitchUp;
+  const effAimMaxPitchDown = aimState.maxPitchDownOverride !== null && aimState.maxPitchDownOverride !== undefined
+    ? aimState.maxPitchDownOverride
+    : AIM_LIMITS.maxPitchDown;
   if (isAiming) {
+    aimYaw = THREE.MathUtils.clamp(aimYaw, -effAimMaxYaw, effAimMaxYaw);
+    aimPitch = THREE.MathUtils.clamp(aimPitch, effAimMaxPitchDown, effAimMaxPitchUp);
     aimState.targetYaw = aimYaw;
     aimState.targetPitch = aimPitch;
   } else {
-    aimState.targetYaw = THREE.MathUtils.clamp(wrapAngle(freeYawOffset), -AIM_LIMITS.maxYaw, AIM_LIMITS.maxYaw);
+    aimState.targetYaw = THREE.MathUtils.clamp(wrapAngle(freeYawOffset), -effAimMaxYaw, effAimMaxYaw);
     aimState.targetPitch = THREE.MathUtils.clamp(
       freeLookPitch - flight.pitch,
-      AIM_LIMITS.maxPitchDown,
-      AIM_LIMITS.maxPitchUp
+      effAimMaxPitchDown,
+      effAimMaxPitchUp
     );
   }
   if (!isPaused) {
@@ -1346,6 +1366,8 @@ function animate() {
     dragonSys.updateDragon(dt, elapsed, activeFlightInput);
   }
   updateCamera(dt, elapsed);
+  camera.updateMatrixWorld();
+  updateAudioListener(camera, dt);
   combat.updateCombat(dt, elapsed, activeKeys, camera);
 
   if (mpOnline) {

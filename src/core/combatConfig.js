@@ -275,6 +275,61 @@ export const COMBAT_CONFIG = {
       windOrbSplashImpulse: 44.0,
       windOrbCooldown: 7.5,
       abilities: {}
+    },
+
+    water: {
+      passive: {
+        name: 'Akışkan Çevik',
+        summary: '1000 HP · +%5 hız & +%8 manevra',
+        maxHp: 1000,
+        speedMult: 1.05,
+        turnMult: 1.08,
+        damageTakenMult: 1.0
+      },
+      // Durum Etkisi — Islak (wet): Şimdilik pasif/görsel yer tutucu (mekanik ceza yok)
+      wetDuration: 6.0,
+      // Yetenek 1: Tazyikli Su (Ağzın önünde sıkışıp küçülen küre -> anlık tek vuruşluk ince su lazeri)
+      jetMinChargeTime: 0.18,
+      jetMaxChargeTime: 1.5,
+      jetMinDamage: 56,
+      jetMaxDamage: 158,
+      jetRange: 180.0,
+      jetBeamRadius: 1.55,
+      jetCooldown: 1.0,
+      // Yetenek 2: Su Kabarcığı (Dar ±30° nişan, ejderha boyutunda kabarcık -> 1.7 sn kademeli durdurma hapsi!)
+      bubbleChargeTime: 1.75,
+      bubbleMinChargeRatio: 0.65,
+      bubbleAimMaxDeg: 30,
+      bubbleSpeed: 78.0,
+      bubbleRadius: 4.5,
+      bubbleMaxLife: 3.4,
+      bubbleDamage: 74,
+      bubbleTrapDuration: 1.7,
+      bubbleTrapCooldownPerTarget: 5.5,
+      bubbleCooldown: 7.5,
+      // Yetenek 3: Akıntı Küresi (2 sn şarj -> ~2x boyut, ~3.5 sn, iptal edilemez, yavaşlama + yalnızca savunma/hareket, mermi/lazer/nefes keser!)
+      shieldChargeTime: 2.0,
+      shieldDuration: 3.5,
+      shieldRadius: 15.5,
+      shieldMoveSlow: 0.42,
+      shieldCooldown: 10.5,
+      // Yetenek 4: Çift Dev Yatay Su Hortumu (Hover'da kapan -> kanat açarken 2 küre büyüt -> girdaplı çift hortum!)
+      vortexCloseDuration: 0.65,
+      vortexOpenDuration: 1.65,
+      vortexChargeTime: 2.3,
+      vortexMinRatio: 0.72,
+      vortexMaxHoldDuration: 6.0,
+      vortexSpeed: 62.0,
+      vortexDuration: 3.8,
+      vortexLength: 36.0,
+      vortexRadius: 10.8,
+      vortexWingOffset: 9.2,
+      vortexDps: 88,
+      vortexPullStrength: 42.0,
+      vortexDragStrength: 36.0,
+      vortexSwirlStrength: 32.0,
+      vortexCooldown: 13.5,
+      abilities: {}
     }
   }
 };

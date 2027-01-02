@@ -14,11 +14,12 @@ function makeEntity(maxHp = 1000) {
   });
 }
 
-describe('CombatStatus — Tüm 9 Durum Efekti Regresyon Testleri', () => {
-  it('STATUS_REGISTRY beklenen 10 temel durum efektini içerir', () => {
+describe('CombatStatus — Tüm 12 Durum Efekti Regresyon Testleri', () => {
+  it('STATUS_REGISTRY beklenen 13 temel durum efektini içerir (Su durumları dahil)', () => {
     const required = [
       'burn', 'shock', 'conductive', 'chill',
-      'venomCoated', 'poison', 'acid', 'corrosion', 'acidSlow', 'windShield'
+      'venomCoated', 'poison', 'acid', 'corrosion', 'acidSlow', 'windShield',
+      'wet', 'waterTrap', 'waterShield'
     ];
     for (const id of required) {
       expect(STATUS_REGISTRY.has(id)).toBe(true);
@@ -117,6 +118,59 @@ describe('CombatStatus — Tüm 9 Durum Efekti Regresyon Testleri', () => {
     expect(ent.getDamageTakenMultiplier('fire')).toBeCloseTo(0.55, 2);
     ent.setWindShield(false);
     expect(ent.getDamageTakenMultiplier('fire')).toBe(1.0);
+  });
+
+  it('Su — Islak (wet): şimdilik mekanik ceza vermez, rozet gösterir ve süresi bitince temizlenir', () => {
+    const ent = makeEntity(1000);
+    ent.applyWet(2.0);
+    expect(ent.statuses.wetTimer).toBeCloseTo(2.0, 2);
+    expect(ent.getMoveSpeedMultiplier()).toBe(1.0);
+    expect(ent.getTurnSpeedMultiplier()).toBe(1.0);
+    expect(ent.getDamageTakenMultiplier('fire')).toBe(1.0);
+    expect(ent.getActiveStatusBadges().some((b) => b.icon === '💧')).toBe(true);
+
+    for (let i = 0; i < 22; i++) ent.update(0.1);
+    expect(ent.statuses.wetTimer).toBe(0);
+  });
+
+  it('Su — Su Hapsi (waterTrap): 1.7 sn kontrol kilitler, hız çarpanını kademeli 0a indirir ve temiz açılır', () => {
+    const ent = makeEntity(1000);
+    ent.applyWaterTrap(1.7);
+    expect(ent.isControlLocked()).toBe(true);
+    expect(ent.isWaterTrapped()).toBe(true);
+    const startScale = ent.getWaterTrapSpeedScale();
+    expect(startScale).toBeCloseTo(1.0, 2);
+
+    // 0.85 sn sonra yarı yolda kademeli yavaşlamış olmalı (ne 1 ne de aniden 0!)
+    for (let i = 0; i < 8; i++) ent.update(0.1);
+    const midScale = ent.getWaterTrapSpeedScale();
+    expect(midScale).toBeGreaterThan(0.1);
+    expect(midScale).toBeLessThan(0.6);
+
+    // 1.7 sn sonunda kilit temiz açılmalı
+    for (let i = 0; i < 10; i++) ent.update(0.1);
+    expect(ent.isWaterTrapped()).toBe(false);
+    expect(ent.isControlLocked()).toBe(false);
+    expect(ent.getWaterTrapSpeedScale()).toBe(1.0);
+  });
+
+  it('Su — Akıntı Küresi (waterShield): ejderhayı yavaşlatır, direkt saldırıları yutar ve süre bitince kapanır', () => {
+    const ent = makeEntity(1000);
+    ent.setWaterShield(true, 3.5);
+    expect(ent.isWaterShieldActive()).toBe(true);
+    expect(ent.getMoveSpeedMultiplier()).toBeLessThan(0.7);
+
+    // Direkt mermi/lazer/nefes hasarı tamamen emilmeli
+    const hit = ent.applyDamage({ amount: 250, element: 'lightning' });
+    expect(hit.absorbed).toBe(true);
+    expect(hit.finalDamage).toBe(0);
+    expect(ent.hp).toBe(1000);
+
+    // 3.6 sn sonra kalkan otomatik kapanıp normal hasar alınabilmeli
+    for (let i = 0; i < 36; i++) ent.update(0.1);
+    expect(ent.isWaterShieldActive()).toBe(false);
+    const afterHit = ent.applyDamage({ amount: 100, element: 'fire' });
+    expect(afterHit.finalDamage).toBe(100);
   });
 
   it('0 HP ölümde tüm durumlar temizlenir ve resetFull() ile sağlıklı dirilir', () => {

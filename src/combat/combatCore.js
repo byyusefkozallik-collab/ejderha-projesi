@@ -61,7 +61,16 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     combatHud,
     fxPools,
     getActiveDragonDef: () => activeDragonDef,
-    cancelActiveAttacksOnPause
+    cancelActiveAttacksOnPause,
+    getLocalWaterShield: () =>
+      activeController && typeof activeController.getShieldInfo === 'function'
+        ? activeController.getShieldInfo()
+        : null,
+    onWaterShieldAbsorb: (pos) => {
+      if (activeController && typeof activeController.onShieldAbsorb === 'function') {
+        activeController.onShieldAbsorb(pos);
+      }
+    }
   });
 
   // Hedef sağlayıcılarını kaydet (ileride AI bot yöneticisi de aynı şekilde 1 satırla bağlanır!)
@@ -178,6 +187,7 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     if (passiveCfg) {
       playerEntity.setPassiveProfile(passiveCfg);
       playerEntity.setWindShield(false);
+      playerEntity.setWaterShield(false);
       dragonSys.flight.passiveSpeedMult = passiveCfg.speedMult || 1.0;
       dragonSys.flight.passiveTurnMult = passiveCfg.turnMult || 1.0;
     }
@@ -258,7 +268,10 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
     dragonSys.flight.statusTurnMult = playerEntity.getTurnSpeedMultiplier();
 
     const playerLocked = playerEntity.isControlLocked();
+    const playerWaterTrapped = playerEntity.isWaterTrapped();
     dragonSys.flight.controlLocked = playerLocked;
+    dragonSys.flight.waterTrapActive = playerWaterTrapped;
+    dragonSys.flight.waterTrapSpeedScale = playerEntity.getWaterTrapSpeedScale();
     if (playerLocked && !wasPlayerControlLocked) {
       cancelActiveAttacksOnPause();
     }
@@ -274,7 +287,15 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
       hudState = activeController.update(safeDt, elapsed, keys, activeAbility);
     }
 
-    if (playerLocked) {
+    if (playerWaterTrapped) {
+      dragonSys.visualState.bodyGlowColor = 0x38e8ff;
+      dragonSys.visualState.bodyGlowIntensity = 0.78 + Math.sin(elapsed * 14.0) * 0.2;
+      playerShockSparkTimer += safeDt;
+      if (playerShockSparkTimer >= 0.11) {
+        playerShockSparkTimer = 0.0;
+        fxPools.spawnSurfaceParticles(dragonRoot.position, 2, 0x67f3ff, 0.85, 3.5);
+      }
+    } else if (playerLocked) {
       dragonSys.visualState.bodyGlowColor = 0xfacc15;
       dragonSys.visualState.bodyGlowIntensity = 0.85 + Math.sin(elapsed * 32.0) * 0.35;
       playerShockSparkTimer += safeDt;
@@ -282,12 +303,16 @@ export function createCombatCore(scene, mapManager, envSys, dragonSys, dragonReg
         playerShockSparkTimer = 0.0;
         fxPools.spawnSurfaceParticles(dragonRoot.position, 2, 0xfacc15, 0.75, 4.0);
       }
-    } else if (dragonSys.visualState.bodyGlowColor === 0xfacc15) {
+    } else if (
+      dragonSys.visualState.bodyGlowColor === 0xfacc15 ||
+      dragonSys.visualState.bodyGlowColor === 0x38e8ff
+    ) {
       dragonSys.visualState.bodyGlowColor = null;
       dragonSys.visualState.bodyGlowIntensity = 0.0;
     }
 
     combatHud.updateFromAbilityState(hudState, activeDragonDef);
+    fxPools.setPlayerWaterTrapVisual(playerWaterTrapped, dragonRoot.position, elapsed);
     fxPools.update(safeDt, tmpMouthPos);
   }
 

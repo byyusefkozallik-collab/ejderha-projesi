@@ -42,6 +42,14 @@ export const ELEMENT_MARK_STYLES = {
     opacity: 0.44,
     life: 7.0, // 6-8 sn içinde yavaşça silinen açık renkli süpürülme izi
     pattern: 'sweep'
+  },
+  water: {
+    innerColor: '#0284c7',
+    midColor: '#22d3ee',
+    edgeColor: '#e0fcff',
+    opacity: 0.62,
+    life: 9.0, // Islak parlak sığ su dalga & köpük halkası izi
+    pattern: 'ripple'
   }
 };
 ELEMENT_MARK_STYLES.tempest = ELEMENT_MARK_STYLES.wind;
@@ -103,7 +111,16 @@ function getElementMarkTexture(elementKey, isSnowCleared = false) {
     ctx.arc(cx, cy, size * 0.48, 0, Math.PI * 2);
     ctx.fill();
 
-    if (style.pattern === 'crackle' || style.pattern === 'frost') {
+    if (style.pattern === 'ripple') {
+      // Su halkaları + parlak köpük dalgaları
+      ctx.strokeStyle = 'rgba(224, 252, 255, 0.85)';
+      ctx.lineWidth = 2.6;
+      [0.2, 0.34, 0.44].forEach((rf) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, size * rf, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    } else if (style.pattern === 'crackle' || style.pattern === 'frost') {
       ctx.strokeStyle = style.edgeColor;
       ctx.lineWidth = style.pattern === 'crackle' ? 2.4 : 1.8;
       for (let i = 0; i < 12; i++) {

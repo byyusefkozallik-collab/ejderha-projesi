@@ -70,6 +70,9 @@ export function createTestDummiesSystem({
         patrol: s.patrol,
         patrolAngle: 0.0,
         lockDir: new THREE.Vector3(1, 0, 0),
+        lastMoveVel: new THREE.Vector3(),
+        trapEntryVel: new THREE.Vector3(),
+        trapCaptured: false,
         shockSparkTimer: 0.0,
         externalVelocity: new THREE.Vector3(),
         flashTimer: 0.0,
@@ -170,7 +173,9 @@ export function createTestDummiesSystem({
       if (t.wallSlamCooldown > 0) t.wallSlamCooldown = Math.max(0, t.wallSlamCooldown - dt);
 
       const targetLocked = t.entity.isControlLocked();
-      if (targetLocked) {
+      const targetWaterTrapped = typeof t.entity.isWaterTrapped === 'function' && t.entity.isWaterTrapped();
+      const targetShocked = (t.entity.statuses && t.entity.statuses.shockTimer > 0);
+      if (targetShocked) {
         t.shockSparkTimer += dt;
         if (t.shockSparkTimer >= 0.12) {
           t.shockSparkTimer = 0.0;
@@ -178,24 +183,43 @@ export function createTestDummiesSystem({
         }
       }
 
-      if (t.patrol) {
-        if (targetLocked) {
-          t.pos.addScaledVector(t.lockDir, 18.0 * dt);
-        } else {
-          const moveMul = t.entity.getMoveSpeedMultiplier();
-          t.patrolAngle += dt * 0.85 * moveMul;
-          const targetX = t.homePos.x + Math.cos(t.patrolAngle) * 24.0;
-          const targetZ = t.homePos.z + Math.sin(t.patrolAngle) * 18.0;
-          if (t.externalVelocity.length() < 2.0) {
-            const prevX = t.pos.x;
-            const prevZ = t.pos.z;
-            t.pos.x = THREE.MathUtils.lerp(t.pos.x, targetX, dt * 3.5 * moveMul);
-            t.pos.z = THREE.MathUtils.lerp(t.pos.z, targetZ, dt * 3.5 * moveMul);
-            const dx = t.pos.x - prevX;
-            const dz = t.pos.z - prevZ;
-            const dLen = Math.hypot(dx, dz);
-            if (dLen > 0.001) t.lockDir.set(dx / dLen, 0, dz / dLen);
+      if (targetWaterTrapped) {
+        // Su Kabarcığı hapsi: aniden durmaz; 1.7 sn içinde kademeli olarak hızını 0'a indirir!
+        if (!t.trapCaptured) {
+          t.trapCaptured = true;
+          t.trapEntryVel.copy(t.lastMoveVel).add(t.externalVelocity);
+          t.externalVelocity.set(0, 0, 0);
+        }
+        const trapScale = t.entity.getWaterTrapSpeedScale();
+        t.pos.addScaledVector(t.trapEntryVel, trapScale * dt);
+      } else {
+        if (t.trapCaptured) {
+          t.trapCaptured = false;
+          t.trapEntryVel.set(0, 0, 0);
+        }
+        if (t.patrol) {
+          if (targetLocked) {
+            t.pos.addScaledVector(t.lockDir, 18.0 * dt);
+            t.lastMoveVel.copy(t.lockDir).multiplyScalar(18.0);
+          } else {
+            const moveMul = t.entity.getMoveSpeedMultiplier();
+            t.patrolAngle += dt * 0.85 * moveMul;
+            const targetX = t.homePos.x + Math.cos(t.patrolAngle) * 24.0;
+            const targetZ = t.homePos.z + Math.sin(t.patrolAngle) * 18.0;
+            if (t.externalVelocity.length() < 2.0) {
+              const prevX = t.pos.x;
+              const prevZ = t.pos.z;
+              t.pos.x = THREE.MathUtils.lerp(t.pos.x, targetX, dt * 3.5 * moveMul);
+              t.pos.z = THREE.MathUtils.lerp(t.pos.z, targetZ, dt * 3.5 * moveMul);
+              const dx = t.pos.x - prevX;
+              const dz = t.pos.z - prevZ;
+              if (dt > 0.0001) t.lastMoveVel.set(dx / dt, 0, dz / dt);
+              const dLen = Math.hypot(dx, dz);
+              if (dLen > 0.001) t.lockDir.set(dx / dLen, 0, dz / dLen);
+            }
           }
+        } else {
+          t.lastMoveVel.set(0, 0, 0);
         }
       }
 

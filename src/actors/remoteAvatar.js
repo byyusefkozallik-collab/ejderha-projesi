@@ -186,6 +186,52 @@ export function createRemoteDragonAvatar(scene) {
   rig.model.add(rWindDiveDome);
   remoteDisposables.push(rWindDiveMat);
 
+  // 8) Su 3: Akıntı Küresi (~2x boyut şeffaf akıntılı lacivert kalkan)
+  const rWaterShieldMat = new THREE.MeshBasicMaterial({
+    color: 0x054682,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const rWaterShieldMesh = new THREE.Mesh(new THREE.SphereGeometry(15.5, 22, 16), rWaterShieldMat);
+  rWaterShieldMesh.visible = false;
+  root.add(rWaterShieldMesh);
+  remoteDisposables.push(rWaterShieldMat);
+
+  // 9) Su 4: Kanat önlerinde büyüyen 2 lacivert su küresi
+  const rWaterUltGrp = new THREE.Group();
+  rWaterUltGrp.visible = false;
+  const rWaterUltMat = new THREE.MeshBasicMaterial({
+    color: 0x0a5ea8,
+    transparent: true,
+    opacity: 0.68,
+    blending: THREE.NormalBlending,
+    depthWrite: false
+  });
+  const rWaterUltLeft = new THREE.Mesh(new THREE.SphereGeometry(1.0, 14, 12), rWaterUltMat);
+  const rWaterUltRight = new THREE.Mesh(new THREE.SphereGeometry(1.0, 14, 12), rWaterUltMat);
+  rWaterUltLeft.position.set(-8.5, 1.0, 6.5);
+  rWaterUltRight.position.set(8.5, 1.0, 6.5);
+  rWaterUltGrp.add(rWaterUltLeft, rWaterUltRight);
+  root.add(rWaterUltGrp);
+  remoteDisposables.push(rWaterUltMat);
+
+  // 10) Su 2: Herhangi bir uzak ejderha Su Hapsine girince etrafını saran lacivert su kabarcığı kafesi!
+  const rWaterTrapMat = new THREE.MeshBasicMaterial({
+    color: 0x054682,
+    transparent: true,
+    opacity: 0.36,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const rWaterTrapMesh = new THREE.Mesh(new THREE.SphereGeometry(6.2, 18, 14), rWaterTrapMat);
+  rWaterTrapMesh.visible = false;
+  root.add(rWaterTrapMesh);
+  remoteDisposables.push(rWaterTrapMat);
+
   let currentDragonId = '';
   let currentTheme = null;
   let wingPhase = Math.random() * Math.PI * 2;
@@ -256,12 +302,20 @@ export function createRemoteDragonAvatar(scene) {
     const wType = wpn ? wpn.t : '';
     const wProg = wpn ? THREE.MathUtils.clamp(wpn.p || 0, 0, 1) : 0;
 
-    if (wType === 'frost_orb' || wType === 'wind_orb_charge') {
+    if (wType === 'frost_orb' || wType === 'wind_orb_charge' || wType === 'water_jet_charge') {
       rMouthCore.visible = true;
-      rMouthCore.position.set(0, -0.05, wType === 'frost_orb' ? 4.4 : 2.75);
-      rMouthCore.scale.setScalar((0.65 + wProg * 1.85) * (1.0 + Math.sin(elapsed * 22.0) * 0.08));
-      rMouthCoreMat.color.setHex(wType === 'frost_orb' ? 0xf0f9ff : 0xffffff);
-      rMouthAuraMat.color.setHex(wType === 'frost_orb' ? 0x0284c7 : 0x7dd3fc);
+      if (wType === 'water_jet_charge') {
+        rMouthCore.position.set(0, -0.05, 4.6);
+        const compSc = THREE.MathUtils.lerp(2.8, 0.72, wProg);
+        rMouthCore.scale.setScalar(compSc);
+        rMouthCoreMat.color.setHex(0x0a5ea8);
+        rMouthAuraMat.color.setHex(0x022c5e);
+      } else {
+        rMouthCore.position.set(0, -0.05, wType === 'frost_orb' ? 4.4 : 2.75);
+        rMouthCore.scale.setScalar((0.65 + wProg * 1.85) * (1.0 + Math.sin(elapsed * 22.0) * 0.08));
+        rMouthCoreMat.color.setHex(wType === 'frost_orb' ? 0xf0f9ff : 0xffffff);
+        rMouthAuraMat.color.setHex(wType === 'frost_orb' ? 0x0284c7 : 0x7dd3fc);
+      }
     } else if (animState.mc && animState.mc > 0.02) {
       rMouthCore.visible = true;
       rMouthCore.position.set(0, -0.05, 2.05);
@@ -327,6 +381,28 @@ export function createRemoteDragonAvatar(scene) {
       const dSc = 0.7 + wProg * 0.7;
       rWindDiveDome.scale.set(1.15 * dSc, 1.55 * dSc, 1.15 * dSc);
       rWindDiveMat.opacity = wProg * 0.38;
+    }
+
+    rWaterShieldMesh.visible = Boolean(animState.wsh) || wType === 'water_shield';
+    if (rWaterShieldMesh.visible) {
+      rWaterShieldMesh.rotation.y = elapsed * 1.8;
+      rWaterShieldMat.opacity = 0.22 + Math.sin(elapsed * 5.0) * 0.05;
+    }
+
+    rWaterUltGrp.visible = wType === 'water_ult' && wProg > 0.25;
+    if (rWaterUltGrp.visible) {
+      const openP = THREE.MathUtils.clamp((wProg - 0.25) / 0.75, 0, 1);
+      const oSc = 0.6 + openP * 2.8;
+      rWaterUltLeft.scale.setScalar(oSc);
+      rWaterUltRight.scale.setScalar(oSc);
+      rWaterUltLeft.position.x = -THREE.MathUtils.lerp(4.0, 9.2, openP);
+      rWaterUltRight.position.x = THREE.MathUtils.lerp(4.0, 9.2, openP);
+    }
+
+    rWaterTrapMesh.visible = Boolean(animState.wt);
+    if (rWaterTrapMesh.visible) {
+      rWaterTrapMesh.rotation.y = elapsed * 2.4;
+      rWaterTrapMesh.scale.setScalar(1.0 + Math.sin(elapsed * 7.0) * 0.04);
     }
 
     const isSmoke = Boolean(animState.smk);

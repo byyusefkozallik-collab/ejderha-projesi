@@ -1,4 +1,5 @@
 node_modules/
 dist/
+sfx-review/
 .DS_Store
 *.log

@@ -3,12 +3,15 @@ import { COMBAT_CONFIG } from '../core/combatConfig.js';
 import { AIM_LIMITS } from './dragonBase.js';
 import {
   audio,
-  playFireballLaunch,
+  playFireArrowLaunch,
+  stopFireArrowLaunch,
   playFireballExplosion,
-  playMeteorVolleyLaunch,
   playFireRingRoar,
   playFireReject,
-  playChargeMilestoneCue
+  playChargeMilestoneCue,
+  setFireChargeAudio,
+  setFireBreathAudio,
+  setFireCrackleAudio
 } from '../core/audio.js';
 
 export const fireDragonDef = {
@@ -816,7 +819,7 @@ export const fireDragonDef = {
       spawnFireballExplosion(origin, 3.2, 'air', false);
       spawnFireballExplosion(origin.clone().add(new THREE.Vector3(0, 1.5, 0)), 4.2, 'air', true);
       spawnSurfaceParticles(origin, 28, 0xff9f1c, 2.2);
-      playFireballExplosion(1.65);
+      playFireballExplosion(1.65, origin);
 
       state.isChargingRing = false;
       state.ringChargeTime = 0;
@@ -894,7 +897,7 @@ export const fireDragonDef = {
       visualState.fireBowPull = 0.0;
       visualState.remoteWeapon = null;
       visualState.fireBowReleaseTimer = 0.28;
-      playFireballLaunch(1.4 + ratio * 1.4);
+      playFireArrowLaunch(ratio, startPos);
     }
 
     // --- PAYLAŞIMLI GEOMETRİ, AKIŞKAN PLAZMA SHADER & SABİT PATLAMA IŞIK HAVUZU (0 Shader Derleme / 0 FPS Drop!) ---
@@ -1417,7 +1420,6 @@ export const fireDragonDef = {
       state.chargeTime = 0;
       state.fireballCooldown = 1.5;
       visualState.spitAnimTimer = 0.28;
-      playFireballLaunch(sizeScale);
     }
 
     // Yukarı bakma oranına göre Meteor Yağmuru dağılım açısı: ileri 140° -> yukarı sınıra dayayınca 360°!
@@ -1569,7 +1571,6 @@ export const fireDragonDef = {
       state.meteorTier = 0;
       state.meteorCooldown = cfg.meteorCooldown;
       visualState.spitAnimTimer = 0.36;
-      playMeteorVolleyLaunch();
     }
 
     function fireVolcanoMeteor(shotIdx) {
@@ -1610,7 +1611,6 @@ export const fireDragonDef = {
 
       spawnSingleMeteor(spawnPos, vel, 1.05);
       visualState.spitAnimTimer = 0.18;
-      if (shotIdx % 2 === 0) playMeteorVolleyLaunch();
     }
 
     function triggerFireRing() {
@@ -1671,11 +1671,9 @@ export const fireDragonDef = {
     }
 
     function stopFireAudio() {
-      if (!audio.started || !audio.ctx) return;
-      const t = audio.ctx.currentTime;
-      if (audio.chargeHumGain) audio.chargeHumGain.gain.setTargetAtTime(0, t, 0.05);
-      if (audio.chargeBellowGain) audio.chargeBellowGain.gain.setTargetAtTime(0, t, 0.05);
-      if (audio.flameGain) audio.flameGain.gain.setTargetAtTime(0, t, 0.05);
+      setFireChargeAudio(null, false);
+      setFireBreathAudio(false, 0);
+      setFireCrackleAudio(0);
     }
 
     function onSelect() {
@@ -2088,23 +2086,11 @@ export const fireDragonDef = {
       }
 
       if (anyCharging && (state.isCharging || state.isChargingMeteor || state.isChargingRing)) {
-        if (audio.started && !audio.muted && audio.ctx) {
-          const t = audio.ctx.currentTime;
-          // Bar görünmediği için doluluk seviyesi tırmanan ateş uğultusuyla kulaktan net takip edilir!
-          const tensionPulse = isMaxed ? Math.sin(elapsed * 26.0) * 14.0 : 0.0;
-          audio.chargeOsc1.frequency.setTargetAtTime(64 + chargeRatio * 116 + tensionPulse, t, 0.045);
-          audio.chargeOsc2.frequency.setTargetAtTime(128 + chargeRatio * 232 + tensionPulse * 1.5, t, 0.045);
-          audio.chargeHumFilter.frequency.setTargetAtTime(240 + chargeRatio * 920, t, 0.045);
-          audio.chargeHumGain.gain.setTargetAtTime(0.045 + chargeRatio * 0.072, t, 0.05);
-          audio.chargeBellowFilter.frequency.setTargetAtTime(220 + chargeRatio * 560, t, 0.045);
-          audio.chargeBellowGain.gain.setTargetAtTime(0.032 + chargeRatio * 0.062, t, 0.05);
-        }
+        const chargeMode = state.isChargingRing ? 'arrow' : 'ball';
+        const chargePos = state.isChargingRing ? tmpBowFrontHand : tmpMouthPos;
+        setFireChargeAudio(chargeMode, true, chargeRatio, isMaxed, elapsed, chargePos);
       } else {
-        if (audio.started && audio.ctx) {
-          const t = audio.ctx.currentTime;
-          if (audio.chargeHumGain) audio.chargeHumGain.gain.setTargetAtTime(0, t, 0.06);
-          if (audio.chargeBellowGain) audio.chargeBellowGain.gain.setTargetAtTime(0, t, 0.06);
-        }
+        setFireChargeAudio(null, false);
       }
 
       // 2) Alev Püskürtme (Yetenek 2)
@@ -2120,11 +2106,8 @@ export const fireDragonDef = {
         flameBreathLight.position.copy(tmpMouthPos).addScaledVector(tmpAimDir, 22);
         flameBreathLight.intensity = 34 + Math.sin(elapsed * 36) * 7;
 
-        if (audio.started && !audio.muted && audio.ctx) {
-          const t = audio.ctx.currentTime;
-          audio.flameFilter.frequency.setTargetAtTime(420 + Math.sin(elapsed * 14) * 90, t, 0.06);
-          audio.flameGain.gain.setTargetAtTime(0.11, t, 0.05);
-        }
+        tmpFlameProbe.copy(tmpMouthPos).addScaledVector(tmpAimDir, 8.0);
+        setFireBreathAudio(true, elapsed, tmpFlameProbe);
 
         // 62m menzil içinde zemin temasını tara -> mesafe kontrollü geniş yanık şeridi
         let flameSurfaceHit = null;
@@ -2155,9 +2138,7 @@ export const fireDragonDef = {
       } else {
         flameMarkTracker.active = false;
         flameBreathLight.intensity = THREE.MathUtils.lerp(flameBreathLight.intensity, 0, dt * 14);
-        if (audio.started && audio.ctx && audio.flameGain) {
-          audio.flameGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.06);
-        }
+        setFireBreathAudio(false, elapsed);
         if (!state.isCharging && !state.isChargingMeteor && !state.isChargingRing) {
           mouthChargeCore.visible = false;
           mouthLight.intensity = THREE.MathUtils.lerp(mouthLight.intensity, 0, dt * 12);
@@ -2187,7 +2168,7 @@ export const fireDragonDef = {
           if (hit.hit) {
             const impactPos = new THREE.Vector3(fb.pos.x, hit.y, fb.pos.z);
             spawnFireballExplosion(impactPos, fb.scale, hit.type, false, fb.oid);
-            playFireballExplosion(fb.scale);
+            playFireballExplosion(fb.scale, impactPos, fb.vel);
             if (queryEntitiesInRadius && dealEntityDamage) {
               const cfg = COMBAT_CONFIG.dragons.fire;
               const sizeMult = THREE.MathUtils.clamp(fb.scale, cfg.fireballScaleMin, cfg.fireballScaleMax);
@@ -2359,8 +2340,8 @@ export const fireDragonDef = {
             const dropHeight = m.launchY - hit.y;
             const distToPlayer = impactPos.distanceTo(dragonRoot.position);
             spawnFireballExplosion(impactPos, 1.1, hit.type, true, m.oid);
-            if (distToPlayer < 220 && meteorAudioTimer <= 0) {
-              playFireballExplosion(0.9);
+            if (distToPlayer < 360 && meteorAudioTimer <= 0) {
+              playFireballExplosion(0.95, impactPos, m.vel);
               meteorAudioTimer = 0.09;
             }
 
@@ -2413,6 +2394,23 @@ export const fireDragonDef = {
       const lavaStep = doLavaDamage ? lavaTickTimer : 0;
       if (doLavaDamage) lavaTickTimer = 0;
 
+      let crackleLevel = 0.0;
+      let cracklePos = null;
+      if (anyCharging && (state.isCharging || state.isChargingMeteor || state.isChargingRing)) {
+        const lvl = 0.22 + chargeRatio * 0.48;
+        if (lvl > crackleLevel) {
+          crackleLevel = lvl;
+          cracklePos = tmpMouthPos;
+        }
+      }
+      if (activelyBreathing && 0.35 > crackleLevel) {
+        crackleLevel = 0.35;
+        cracklePos = tmpMouthPos;
+      }
+      if (activeFireRing.active && 0.72 > crackleLevel) {
+        crackleLevel = 0.72;
+        cracklePos = activeFireRing.pos;
+      }
       for (let i = 0; i < MAX_LAVA_POOLS; i++) {
         const pool = lavaPools[i];
         if (!pool.active) continue;
@@ -2424,6 +2422,14 @@ export const fireDragonDef = {
         }
         const fade = THREE.MathUtils.clamp((pool.maxLife - pool.age) / 1.8, 0, 1);
         pool.baseUniforms.uOpacity.value = 0.94 * fade;
+        const poolDist = dragonRoot.position.distanceTo(pool.pos);
+        if (poolDist < 110.0) {
+          const poolLvl = (1.0 - poolDist / 110.0) * fade * 0.9;
+          if (poolLvl > crackleLevel) {
+            crackleLevel = poolLvl;
+            cracklePos = pool.pos;
+          }
+        }
 
         pool.emberTimer += dt;
         if (pool.emberTimer > 0.28) {
@@ -2439,7 +2445,7 @@ export const fireDragonDef = {
           );
         }
 
-        if (doLavaDamage && queryEntitiesInRadius && dealEntityDamage) {
+          if (doLavaDamage && queryEntitiesInRadius && dealEntityDamage) {
           const hits = queryEntitiesInRadius(pool.pos, pool.radius);
           for (let h = 0; h < hits.length; h++) {
             const t = hits[h].target;
@@ -2457,6 +2463,7 @@ export const fireDragonDef = {
           }
         }
       }
+      setFireCrackleAudio(crackleLevel, cracklePos);
 
       // 8) Aktif Ateş Çemberi (8 sn · düşmana hasar+yanma · Alev Ejderhasına +35 HP/sn iyileşme!)
       if (activeFireRing.active) {
@@ -2567,8 +2574,9 @@ export const fireDragonDef = {
                 directTarget.entity.addBurnMeter(100);
               }
             }
+            stopFireArrowLaunch();
             spawnFugaAirBurst(fa.pos, fa.ratio, fa.oid);
-            playFireballExplosion(1.35 + fa.ratio * 0.85);
+            playFireballExplosion(1.35 + fa.ratio * 0.85, fa.pos, fa.vel);
             arrowHit = true;
             break;
           }
@@ -2576,8 +2584,9 @@ export const fireDragonDef = {
           const hit = mapManager.checkAttackSurfaceHit(fa.pos.x, fa.pos.y, fa.pos.z, 0.9);
           if (hit.hit) {
             const impPos = new THREE.Vector3(fa.pos.x, hit.y, fa.pos.z);
+            stopFireArrowLaunch();
             spawnFugaPillarExplosion(impPos, fa.ratio, hit.type, fa.oid);
-            playFireballExplosion(1.45 + fa.ratio * 0.95);
+            playFireballExplosion(1.45 + fa.ratio * 0.95, impPos, fa.vel);
             if (queryEntitiesInRadius && dealEntityDamage) {
               const blastR = (fireCfg.fireArrowBlastRadius || 13.0) * (0.75 + fa.ratio * 0.45);
               const blastDmg = THREE.MathUtils.lerp(65, 165, fa.ratio);

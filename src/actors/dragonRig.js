@@ -350,6 +350,8 @@ export function createDragonMaterials({ isRemote = false } = {}) {
 
 export function buildDragonRig(mats) {
   const model = new THREE.Group();
+  const defaultHornsAndSpikes = [];
+  const defaultWingMembranes = [];
 
   const chest = new THREE.Mesh(new THREE.SphereGeometry(1.18, 16, 12), mats.coreMat);
   chest.scale.set(0.86, 0.92, 1.72);
@@ -388,6 +390,7 @@ export function buildDragonRig(mats) {
     sp.position.set(0, 0.96 - i * 0.04, 1.65 - i * 0.78);
     sp.rotation.x = -0.35;
     model.add(sp);
+    defaultHornsAndSpikes.push(sp);
   }
 
   const neckSegments = [];
@@ -414,6 +417,7 @@ export function buildDragonRig(mats) {
     nSpike.position.set(0, neckRadii[i] + 0.14, neckLengths[i] * 0.5);
     nSpike.rotation.x = -0.45;
     pivot.add(nSpike);
+    defaultHornsAndSpikes.push(nSpike);
 
     neckParent.add(pivot);
     neckSegments.push(pivot);
@@ -440,6 +444,7 @@ export function buildDragonRig(mats) {
   noseCrest.position.set(0, 0.25, 1.98);
   noseCrest.rotation.x = -0.75;
   headGroup.add(noseCrest);
+  defaultHornsAndSpikes.push(noseCrest);
 
   const jawPivot = new THREE.Group();
   jawPivot.position.set(0, -0.16, 0.72);
@@ -471,12 +476,14 @@ export function buildDragonRig(mats) {
     horn.rotation.x = -1.18;
     horn.rotation.z = sideSign * -0.22;
     headGroup.add(horn);
+    defaultHornsAndSpikes.push(horn);
 
     const cheekHorn = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.82, 5), mats.metalMat);
     cheekHorn.position.set(sideSign * 0.46, 0.05, 0.14);
     cheekHorn.rotation.x = -1.35;
     cheekHorn.rotation.z = sideSign * -0.45;
     headGroup.add(cheekHorn);
+    defaultHornsAndSpikes.push(cheekHorn);
   });
 
   const tailRoot = new THREE.Group();
@@ -500,12 +507,14 @@ export function buildDragonRig(mats) {
       tSp.position.set(0, rTop + 0.12, -0.5);
       tSp.rotation.x = -0.35;
       pivot.add(tSp);
+      defaultHornsAndSpikes.push(tSp);
     } else if (i === 11) {
       const fin = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.55, 4), mats.metalMat);
       fin.rotation.x = -Math.PI / 2;
       fin.scale.set(1.3, 1.0, 0.18);
       fin.position.z = -1.15;
       pivot.add(fin);
+      defaultHornsAndSpikes.push(fin);
     }
 
     tailParent.add(pivot);
@@ -535,7 +544,9 @@ export function buildDragonRig(mats) {
     ]);
     innerShape.setAttribute('position', new THREE.BufferAttribute(iv, 3));
     innerShape.computeVertexNormals();
-    pivot.add(new THREE.Mesh(innerShape, mats.wingMat));
+    const innerMemMesh = new THREE.Mesh(innerShape, mats.wingMat);
+    pivot.add(innerMemMesh);
+    defaultWingMembranes.push(innerMemMesh);
 
     const outer = new THREE.Group();
     outer.position.set(sideSign * 4.45, 0.15, 0.2);
@@ -545,6 +556,7 @@ export function buildDragonRig(mats) {
     clawThumb.rotation.x = Math.PI * 0.42;
     clawThumb.position.set(0, 0.1, 0.35);
     outer.add(clawThumb);
+    defaultHornsAndSpikes.push(clawThumb);
 
     const outerBone = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.17, 6.4, 8), mats.scaleMat);
     outerBone.rotation.z = sideSign * -Math.PI / 2;
@@ -558,6 +570,7 @@ export function buildDragonRig(mats) {
       finger.rotation.z = sideSign * ang;
       finger.position.set(sideSign * (1.2 + idx * 1.4), -0.15, len * 0.48);
       outer.add(finger);
+      defaultWingMembranes.push(finger);
     });
 
     const crystalGrp = new THREE.Group();
@@ -587,7 +600,9 @@ export function buildDragonRig(mats) {
     ]);
     outerShape.setAttribute('position', new THREE.BufferAttribute(ov, 3));
     outerShape.computeVertexNormals();
-    outer.add(new THREE.Mesh(outerShape, mats.wingMat));
+    const outerMemMesh = new THREE.Mesh(outerShape, mats.wingMat);
+    outer.add(outerMemMesh);
+    defaultWingMembranes.push(outerMemMesh);
 
     const tip = new THREE.Object3D();
     tip.position.set(sideSign * 6.3, 0, -0.75);
@@ -688,6 +703,8 @@ export function buildDragonRig(mats) {
     tailRoot,
     tailSegments,
     wingCrystalGroups,
+    defaultHornsAndSpikes,
+    defaultWingMembranes,
     leftWingPivot: leftWingObj.pivot,
     rightWingPivot: rightWingObj.pivot,
     leftWingOuter: leftWingObj.outer,
@@ -746,6 +763,18 @@ export function applyRigTheme({ rig, mats, wingUniforms, morphKits, dragonId, th
   rig.wingCrystalGroups.forEach((grp) => {
     grp.visible = !!theme.hasWingCrystals;
   });
+  if (rig.defaultHornsAndSpikes) {
+    const showDefaultSpikes = !theme.hideDefaultHornsAndSpikes;
+    rig.defaultHornsAndSpikes.forEach((m) => {
+      m.visible = showDefaultSpikes;
+    });
+  }
+  if (rig.defaultWingMembranes) {
+    const showDefaultWings = !theme.useCustomWingMembranes;
+    rig.defaultWingMembranes.forEach((m) => {
+      m.visible = showDefaultWings;
+    });
+  }
   if (theme.wingCrystalColor !== undefined) {
     mats.crystalMat.color.setHex(theme.wingCrystalColor);
     mats.crystalMat.emissive.setHex(theme.wingCrystalEmissive || theme.wingCrystalColor);

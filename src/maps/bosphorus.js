@@ -83,7 +83,8 @@ const TERRAIN_SURFACE_RULES = {
   fire: { meltSnow: 1.65, addFrost: 0.0, addToxic: 0.0 },
   lightning: { meltSnow: 1.35, addFrost: 0.0, addToxic: 0.0 },
   frost: { meltSnow: -1.5, addFrost: 1.35, addToxic: 0.0 }, // Karı eritmez, aksine kırağı/kar biriktirir
-  venom: { meltSnow: 1.45, addFrost: 0.0, addToxic: 1.25 }    // Karı eritir ve koyu yeşil zehir lekesi bırakır
+  venom: { meltSnow: 1.45, addFrost: 0.0, addToxic: 1.25 },   // Karı eritir ve koyu yeşil zehir lekesi bırakır
+  water: { meltSnow: 1.15, addFrost: 0.0, addToxic: 0.0 }     // Karı & zehir/kırağı tabakasını suyla yıkar
 };
 
 function createBosphorusTextures() {

@@ -50,7 +50,11 @@ export function createFlightState(spawn) {
     flapBoost: 0.0,
     stepTimer: 0.0,
     slideTrackTimer: 0.0,
-    controlLocked: false
+    controlLocked: false,
+    waterTrapActive: false,
+    waterTrapSpeedScale: 1.0,
+    waterTrapCaptured: false,
+    waterTrapEntryVel: new THREE.Vector3()
   };
 }
 
@@ -143,6 +147,10 @@ export function createFlightController({
     flight.speedOverride = null;
     flight.flare.active = false;
     flight.externalVelocity.set(0, 0, 0);
+    flight.waterTrapActive = false;
+    flight.waterTrapSpeedScale = 1.0;
+    flight.waterTrapCaptured = false;
+    flight.waterTrapEntryVel.set(0, 0, 0);
     flight.yaw = sp.yaw !== undefined ? sp.yaw : Math.PI;
     flight.pitch = 0.0;
     flight.roll = 0.0;
@@ -291,6 +299,69 @@ export function createFlightController({
     }
 
     const extSpeed = flight.externalVelocity.length();
+
+    // SU HAPSİ (Su 2 — Kademeli Durdurma Fiziği):
+    // Küre değdiği an hedef duvara çarpmış gibi aniden durmaz; 1.7 sn içinde hız kademeli olarak 0'a iner!
+    if (flight.waterTrapActive) {
+      if (!flight.waterTrapCaptured) {
+        flight.waterTrapCaptured = true;
+        flight.flare.active = false;
+        flight.speedOverride = null;
+        if (flight.mode === 'grounded') {
+          const gSpd = flight.isSliding ? flight.slideSpeed : flight.speed;
+          flight.waterTrapEntryVel.set(
+            Math.sin(flight.yaw) * gSpd + flight.externalVelocity.x,
+            0,
+            Math.cos(flight.yaw) * gSpd + flight.externalVelocity.z
+          );
+        } else {
+          flight.waterTrapEntryVel.copy(flight.vel).add(flight.externalVelocity);
+        }
+        flight.externalVelocity.set(0, 0, 0);
+      }
+
+      const scale = THREE.MathUtils.clamp(
+        flight.waterTrapSpeedScale !== undefined ? flight.waterTrapSpeedScale : 0.0,
+        0,
+        1
+      );
+      flight.vel.copy(flight.waterTrapEntryVel).multiplyScalar(scale);
+      flight.speed = flight.vel.length();
+      flight.yawRate = THREE.MathUtils.lerp(flight.yawRate, 0.0, safeDt * 6.0);
+      flight.roll = THREE.MathUtils.lerp(flight.roll, 0.0, safeDt * 4.5);
+      flight.pitch = THREE.MathUtils.lerp(flight.pitch, 0.0, safeDt * 4.0);
+      flight.hoverBlend = THREE.MathUtils.lerp(flight.hoverBlend, 0.85, safeDt * 3.5);
+
+      const buoyantY = flight.mode === 'grounded' ? 0.0 : Math.sin(elapsed * 4.2) * 0.45 * (1.0 - scale);
+      tmpTotalVel.copy(flight.vel);
+      tmpTotalVel.y += buoyantY;
+      dragonRoot.position.addScaledVector(tmpTotalVel, safeDt);
+
+      const trapCol = mapManager.resolveDragonCollision(dragonRoot.position, tmpTotalVel, 2.45, flight.mode === 'grounded');
+      if (trapCol && trapCol.collided) {
+        flight.waterTrapEntryVel.multiplyScalar(trapCol.speedScale);
+      }
+      const postSupportY = mapManager.getLandingSupportHeight(
+        dragonRoot.position.x,
+        dragonRoot.position.y,
+        dragonRoot.position.z
+      );
+      const minFloor = Math.max(2.6, postSupportY + 2.45);
+      if (dragonRoot.position.y < minFloor) {
+        dragonRoot.position.y = minFloor;
+        if (flight.waterTrapEntryVel.y < 0) flight.waterTrapEntryVel.y = 0;
+      }
+      if (dragonRoot.position.y > bounds.maxY) dragonRoot.position.y = bounds.maxY;
+      dragonRoot.position.x = THREE.MathUtils.clamp(dragonRoot.position.x, bounds.minX, bounds.maxX);
+      dragonRoot.position.z = THREE.MathUtils.clamp(dragonRoot.position.z, bounds.minZ, bounds.maxZ);
+      return { extSpeed: 0, isLocked: true };
+    } else if (flight.waterTrapCaptured) {
+      flight.waterTrapCaptured = false;
+      flight.waterTrapEntryVel.set(0, 0, 0);
+      if (flight.mode === 'airborne' && flight.speed < 12.0) {
+        flight.hoverMode = true;
+      }
+    }
 
     if (flight.mode === 'grounded') {
       flight.isGrounded = true;

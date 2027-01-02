@@ -3,6 +3,7 @@ import { lightningDragonDef } from './lightning.js';
 import { frostDragonDef } from './frost.js';
 import { venomDragonDef } from './venom.js';
 import { windDragonDef } from './wind.js';
+import { waterDragonDef } from './water.js';
 
 export function createDragonRegistry() {
   const dragons = new Map();
@@ -25,12 +26,13 @@ export function createDragonRegistry() {
     return first.done ? null : first.value;
   }
 
-  // Mevcut 5 ejderhayı sırayla kaydet (ESC vitrininde bu sırayla 3'lü ızgaraya dizilir)
+  // Mevcut 6 ejderhayı sırayla kaydet (ESC vitrininde 3x2 tam simetrik ızgaraya dizilir!)
   registerDragon(fireDragonDef);
   registerDragon(lightningDragonDef);
   registerDragon(frostDragonDef);
   registerDragon(venomDragonDef);
   registerDragon(windDragonDef);
+  registerDragon(waterDragonDef);
 
   return {
     registerDragon,

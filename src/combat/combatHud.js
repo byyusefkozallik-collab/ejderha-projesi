@@ -13,6 +13,7 @@ const ELEMENT_POPUP_COLORS = {
   lightning: '#facc15',
   venom: '#84cc16',
   wind: '#e0f2fe',
+  water: '#38f2ff',
   neutral: '#f8fafc'
 };
 
@@ -52,6 +53,8 @@ export function createCombatHud() {
   const slot4NameEl = slot4El ? slot4El.querySelector('.ability-name') : null;
   const slot1CdBar = document.getElementById('slot-1-cd-bar');
   const slot1CdFill = document.getElementById('slot-1-cd-fill');
+  const slot2CdBar = document.getElementById('slot-2-cd-bar');
+  const slot2CdFill = document.getElementById('slot-2-cd-fill');
   const slot3CdBar = document.getElementById('slot-3-cd-bar');
   const slot3CdFill = document.getElementById('slot-3-cd-fill');
   const slot4CdBar = document.getElementById('slot-4-cd-bar');
@@ -301,6 +304,15 @@ export function createCombatHud() {
         slot1CdFill.style.width = `${THREE.MathUtils.clamp((1 - hud.slot1CooldownRatio) * 100, 0, 100)}%`;
       } else {
         slot1CdBar.classList.remove('visible');
+      }
+    }
+
+    if (slot2CdBar && slot2CdFill) {
+      if (hud && hud.slot2CooldownRatio > 0) {
+        slot2CdBar.classList.add('visible');
+        slot2CdFill.style.width = `${THREE.MathUtils.clamp((1 - hud.slot2CooldownRatio) * 100, 0, 100)}%`;
+      } else {
+        slot2CdBar.classList.remove('visible');
       }
     }
 

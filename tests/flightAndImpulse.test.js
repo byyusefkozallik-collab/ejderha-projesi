@@ -17,8 +17,8 @@ function createStubMapManager() {
 }
 
 describe('Çekirdek Sözleşmeler — Config, Grafik Kırmızı Çizgileri ve Oda Kodları', () => {
-  it('5 ejderhanın tamamı COMBAT_CONFIG içinde geçerli, sonlu HP ve pasif profillerine sahip', () => {
-    const dragons = ['fire', 'frost', 'lightning', 'venom', 'wind'];
+  it('6 ejderhanın tamamı COMBAT_CONFIG içinde geçerli, sonlu HP ve pasif profillerine sahip', () => {
+    const dragons = ['fire', 'frost', 'lightning', 'venom', 'wind', 'water'];
     for (const id of dragons) {
       const cfg = COMBAT_CONFIG.dragons[id];
       expect(cfg).toBeDefined();
@@ -153,5 +153,71 @@ describe('Uçuş Fiziği, İtme & Nişan Modülleri (src/actors/dragonFlight.js 
     expect(aimState.currentYaw).toBeLessThanOrEqual(AIM_LIMITS.maxYaw + 1e-4);
     expect(aimState.currentPitch).toBeLessThanOrEqual(AIM_LIMITS.maxPitchUp + 1e-4);
     expect(aimState.currentYaw).toBeGreaterThan(AIM_LIMITS.maxYaw * 0.95);
+  });
+
+  it('updateDragonAimAndHead Su 2 dar nişan (±30°) override sınırına tam uymalı', () => {
+    const aimState = createAimState();
+    const limit30 = THREE.MathUtils.degToRad(30);
+    aimState.active = true;
+    aimState.maxYawOverride = limit30;
+    aimState.maxPitchUpOverride = limit30;
+    aimState.maxPitchDownOverride = -limit30;
+    aimState.targetYaw = THREE.MathUtils.degToRad(75);
+    aimState.targetPitch = THREE.MathUtils.degToRad(-65);
+
+    const flight = createFlightState({ x: 0, y: 60, z: 0, yaw: Math.PI });
+    const visualState = createVisualState();
+    const rig = {
+      neckSegments: [new THREE.Group(), new THREE.Group(), new THREE.Group()],
+      headGroup: new THREE.Group(),
+      jawPivot: new THREE.Group()
+    };
+
+    for (let i = 0; i < 60; i++) {
+      updateDragonAimAndHead({
+        safeDt: 0.05,
+        elapsed: i * 0.05,
+        aimState,
+        flight,
+        visualState,
+        rig,
+        bowStance: 0,
+        bounce: 0,
+        isGrounded: false,
+        isHovering: false
+      });
+    }
+
+    expect(aimState.currentYaw).toBeLessThanOrEqual(limit30 + 1e-4);
+    expect(aimState.currentPitch).toBeGreaterThanOrEqual(-limit30 - 1e-4);
+  });
+
+  it('dragonFlight Su Hapsi (waterTrapActive) sırasında hızı aniden değil kademeli olarak 0a indirmeli', () => {
+    const dragonRoot = new THREE.Group();
+    dragonRoot.position.set(0, 80, 0);
+    const flight = createFlightState({ x: 0, y: 80, z: 0, yaw: 0 });
+    flight.speed = 48.0;
+    flight.vel.set(0, 0, 48.0);
+    const visualState = createVisualState();
+    const ctrl = createFlightController({
+      dragonRoot,
+      flight,
+      visualState,
+      mapManager: createStubMapManager(),
+      decals: null
+    });
+
+    flight.waterTrapActive = true;
+    flight.waterTrapSpeedScale = 0.85;
+    ctrl.updateFlight(0.05, 0.05, { isFlightInput: true, turn: 1.0, forward: 1.0 });
+    expect(flight.speed).toBeCloseTo(48.0 * 0.85, 1);
+
+    flight.waterTrapSpeedScale = 0.35;
+    ctrl.updateFlight(0.05, 0.10, { isFlightInput: true, turn: 1.0, forward: 1.0 });
+    expect(flight.speed).toBeCloseTo(48.0 * 0.35, 1);
+
+    flight.waterTrapSpeedScale = 0.0;
+    ctrl.updateFlight(0.05, 0.15, { isFlightInput: true, turn: 1.0, forward: 1.0 });
+    expect(flight.speed).toBeCloseTo(0.0, 2);
   });
 });

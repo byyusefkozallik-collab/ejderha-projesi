@@ -127,6 +127,18 @@ export function createDragonShowcaseRenderer() {
         sRig.wingCrystalGroups.forEach((grp) => {
           grp.visible = !!theme.hasWingCrystals;
         });
+        if (sRig.defaultHornsAndSpikes) {
+          const showSpikes = !theme.hideDefaultHornsAndSpikes;
+          sRig.defaultHornsAndSpikes.forEach((m) => {
+            m.visible = showSpikes;
+          });
+        }
+        if (sRig.defaultWingMembranes) {
+          const showWings = !theme.useCustomWingMembranes;
+          sRig.defaultWingMembranes.forEach((m) => {
+            m.visible = showWings;
+          });
+        }
         const sMorphs = attachElementalMorphKits(sRig);
         sMorphs.setElement(def.id);
         if (theme.silhouetteScale) {

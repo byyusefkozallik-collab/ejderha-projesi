@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  playFireballExplosion,
+  playFireArrowLaunch,
+  playRemoteFireBreathBurst
+} from '../core/audio.js';
 
 // ============================================================================
 // TAM 20 YETENEK DESTEKLİ UZAK OYUNCU VFX OYNATICISI (Remote VFX Renderer)
@@ -11,7 +16,8 @@ const ELEMENT_COLORS = {
   frost: { main: 0x38bdf8, hot: 0xf0f9ff },
   lightning: { main: 0xa855f7, hot: 0x38f2ff },
   venom: { main: 0x4ade80, hot: 0xbef264 },
-  wind: { main: 0xbae6fd, hot: 0xffffff }
+  wind: { main: 0xbae6fd, hot: 0xffffff },
+  water: { main: 0x054682, hot: 0x1674c0 }
 };
 
 export function createRemoteVfxSystem(scene) {
@@ -39,6 +45,9 @@ export function createRemoteVfxSystem(scene) {
   const activeEffects = [];
   const trackedById = new Map();
   const tmpDir = new THREE.Vector3();
+  const tmpAudioPos = new THREE.Vector3();
+  let lastRemoteFireBurstMs = 0;
+  let lastRemoteFireBreathMs = 0;
 
   function removeEffectAt(idx) {
     const fx = activeEffects[idx];
@@ -99,6 +108,14 @@ export function createRemoteVfxSystem(scene) {
 
     // 1) PATLAMA / NOVA (Ateş, Kar Fırtınası, Zehir, Rüzgar Şoku)
     if (kind === 'burst' || kind === 'blizzard_nova') {
+      if (elem === 'fire' && kind === 'burst') {
+        const nowMs = performance.now();
+        if (nowMs - lastRemoteFireBurstMs > 70) {
+          lastRemoteFireBurstMs = nowMs;
+          tmpAudioPos.set(ox, oy, oz);
+          playFireballExplosion(power, tmpAudioPos);
+        }
+      }
       const grp = new THREE.Group();
       grp.position.set(ox, oy, oz);
       const isIce = kind === 'blizzard_nova' || elem === 'frost';
@@ -327,8 +344,132 @@ export function createRemoteVfxSystem(scene) {
       return;
     }
 
+    // 5B) SU 1: TAZYİKLİ SU LAZERİ (İnce yüksek basınçlı su şeridi!)
+    if (kind === 'water_jet') {
+      const len = payload.len || 140.0;
+      const rad = payload.rad || 0.45;
+      const grp = new THREE.Group();
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0x0d72b8,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0x033366,
+        transparent: true,
+        opacity: 0.68,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      const core = new THREE.Mesh(sharedBeamGeo, coreMat);
+      core.scale.set(rad * 0.65, rad * 0.65, len);
+      const outer = new THREE.Mesh(sharedBeamGeo, outerMat);
+      outer.scale.set(rad * 1.85, rad * 1.85, len);
+      grp.add(core, outer);
+      grp.position.set(ox + tmpDir.x * len * 0.5, oy + tmpDir.y * len * 0.5, oz + tmpDir.z * len * 0.5);
+      grp.lookAt(ox + tmpDir.x * (len + 10), oy + tmpDir.y * (len + 10), oz + tmpDir.z * (len + 10));
+      scene.add(grp);
+
+      activeEffects.push({
+        type: 'beam',
+        grp,
+        mats: [coreMat, outerMat],
+        age: 0,
+        maxLife: 0.34
+      });
+      return;
+    }
+
+    // 5C) SU 2: EJDERHA BOYUTUNDA SU KABARCIĞI!
+    if (kind === 'water_bubble') {
+      const grp = new THREE.Group();
+      grp.position.set(ox, oy, oz);
+      const rad = payload.rad || 4.5;
+      const shellMat = new THREE.MeshBasicMaterial({
+        color: 0x054682,
+        transparent: true,
+        opacity: 0.46,
+        blending: THREE.NormalBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const rimMat = new THREE.MeshBasicMaterial({
+        color: 0x1674c0,
+        transparent: true,
+        opacity: 0.66,
+        blending: THREE.NormalBlending,
+        depthWrite: false
+      });
+      const shell = new THREE.Mesh(sharedSphereGeo, shellMat);
+      shell.scale.setScalar(rad);
+      const ring = new THREE.Mesh(sharedRingGeo, rimMat);
+      ring.scale.setScalar(rad * 1.05);
+      grp.add(shell, ring);
+      scene.add(grp);
+
+      const fxEntry = {
+        type: 'proj',
+        oid: payload.oid || null,
+        grp,
+        mats: [shellMat, rimMat],
+        vel: tmpDir.clone().multiplyScalar(payload.spd || 78),
+        gravity: 0,
+        flatRange: 0,
+        traveled: 0,
+        spin: true,
+        age: 0,
+        maxLife: payload.life || 3.4
+      };
+      activeEffects.push(fxEntry);
+      if (fxEntry.oid) trackedById.set(fxEntry.oid, fxEntry);
+      return;
+    }
+
+    // 5D) SU 4: DEVASA YATAY SU HORTUMU!
+    if (kind === 'water_vortex') {
+      const grp = new THREE.Group();
+      grp.position.set(ox, oy, oz);
+      grp.lookAt(ox + tmpDir.x * 20, oy + tmpDir.y * 20, oz + tmpDir.z * 20);
+      const m1 = new THREE.MeshBasicMaterial({ color: 0x022147, transparent: true, opacity: 0.56, blending: THREE.NormalBlending, side: THREE.DoubleSide, depthWrite: false });
+      const m2 = new THREE.MeshBasicMaterial({ color: 0x054682, transparent: true, opacity: 0.60, blending: THREE.NormalBlending, side: THREE.DoubleSide, depthWrite: false });
+      const m3 = new THREE.MeshBasicMaterial({ color: 0x1674c0, transparent: true, opacity: 0.64, blending: THREE.NormalBlending, side: THREE.DoubleSide, depthWrite: false });
+      const c1 = new THREE.Mesh(sharedHorizCylGeo, m1);
+      const c2 = new THREE.Mesh(sharedHorizCylGeo, m2);
+      c2.scale.set(0.74, 0.74, 0.96);
+      const c3 = new THREE.Mesh(sharedHorizCylGeo, m3);
+      c3.scale.set(0.42, 0.42, 0.9);
+      grp.add(c1, c2, c3);
+      scene.add(grp);
+
+      const rad = payload.rad || 10.8;
+      activeEffects.push({
+        type: 'glacier',
+        grp,
+        cyls: [c1, c2, c3],
+        mats: [m1, m2, m3],
+        vel: tmpDir.clone().multiplyScalar(payload.spd || 62.0),
+        startR: rad * 0.7,
+        endR: rad * 1.05,
+        age: 0,
+        maxLife: payload.life || 3.8
+      });
+      return;
+    }
+
     // 6) NEFES BULUTLARI (Alev 2, Buz 2 mat soğuk toz, Zehir 1 yeşil alev & uzun süren gaz bulutu!)
     if (kind === 'fire_breath' || kind === 'frost_breath' || kind === 'venom_flame' || kind === 'venom_gas') {
+      if (kind === 'fire_breath') {
+        const nowMs = performance.now();
+        if (nowMs - lastRemoteFireBreathMs > 420) {
+          lastRemoteFireBreathMs = nowMs;
+          tmpAudioPos.set(ox, oy, oz);
+          playRemoteFireBreathBurst(tmpAudioPos);
+        }
+      }
       const isMatte = kind === 'frost_breath' || kind === 'venom_gas';
       const isGas = kind === 'venom_gas';
       const col =
@@ -528,6 +669,10 @@ export function createRemoteVfxSystem(scene) {
     grp.lookAt(ox + tmpDir.x * 20, oy + tmpDir.y * 20, oz + tmpDir.z * 20);
 
     const isFireArrow = kind === 'fire_arrow';
+    if (isFireArrow) {
+      tmpAudioPos.set(ox, oy, oz);
+      playFireArrowLaunch(THREE.MathUtils.clamp((power - 0.75) / 0.9, 0, 1), tmpAudioPos);
+    }
     const isSpear = kind === 'light_spear' || kind === 'giant_spear';
     const isArrow = kind === 'wind_arrow' || isFireArrow;
     const isCocoon = kind === 'venom_cocoon';
@@ -610,13 +755,34 @@ export function createRemoteVfxSystem(scene) {
     if (fxEntry.oid) trackedById.set(fxEntry.oid, fxEntry);
   }
 
-  function update(dt) {
+  function update(dt, localShield = null, onShieldAbsorb = null) {
+    const shieldOn = Boolean(localShield && localShield.active && localShield.center);
+    const shieldR = shieldOn ? (localShield.radius || 15.5) : 0;
+    const shieldRSq = shieldR * shieldR;
+
     for (let i = activeEffects.length - 1; i >= 0; i--) {
       const fx = activeEffects[i];
       fx.age += dt;
       if (fx.age >= fx.maxLife) {
         removeEffectAt(i);
         continue;
+      }
+
+      // Akıntı Küresi aktifken temas eden uzak saldırı görsellerini (mermi, nefes, lazer, hortum) su akıntısında yut!
+      if (
+        shieldOn &&
+        (fx.type === 'proj' || fx.type === 'breath' || fx.type === 'gas' || fx.type === 'glacier' || fx.type === 'tornado')
+      ) {
+        const dx = fx.grp.position.x - localShield.center.x;
+        const dy = fx.grp.position.y - localShield.center.y;
+        const dz = fx.grp.position.z - localShield.center.z;
+        if (dx * dx + dy * dy + dz * dz <= shieldRSq) {
+          if (typeof onShieldAbsorb === 'function') {
+            onShieldAbsorb(fx.grp.position);
+          }
+          removeEffectAt(i);
+          continue;
+        }
       }
       const t = fx.age / fx.maxLife;
       if (fx.type === 'burst') {

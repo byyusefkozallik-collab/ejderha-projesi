@@ -110,6 +110,48 @@ export function createCombatFxPools(scene) {
   }
   let sparkWriteIdx = 0;
 
+  // Yerel oyuncu Su Hapsi (waterTrap) altında kaldığında etrafını saran şeffaf su kabarcığı
+  const playerTrapUniforms = { uTime: { value: 0.0 } };
+  const playerTrapMat = new THREE.ShaderMaterial({
+    uniforms: playerTrapUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 p = position + normal * sin(position.y * 3.0 + uTime * 5.0) * 0.05;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vNormalV = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 2.1);
+        vec3 col = mix(vec3(0.14, 0.85, 1.0), vec3(0.92, 1.0, 1.0), fresnel * 0.82);
+        gl_FragColor = vec4(col, clamp(0.10 + fresnel * 0.68, 0.0, 0.86));
+      }
+    `
+  });
+  const playerTrapMesh = new THREE.Mesh(new THREE.SphereGeometry(6.4, 22, 16), playerTrapMat);
+  playerTrapMesh.visible = false;
+  scene.add(playerTrapMesh);
+
+  function setPlayerWaterTrapVisual(active, pos, elapsed = 0) {
+    playerTrapMesh.visible = Boolean(active);
+    if (active && pos) {
+      playerTrapMesh.position.copy(pos);
+      playerTrapMesh.rotation.y = elapsed * 1.4;
+      playerTrapUniforms.uTime.value = elapsed;
+    }
+  }
+
   function spawnSurfaceParticles(origin, count, colorHex, speedScale = 1.0, gravity = 24.0) {
     for (let i = 0; i < count; i++) {
       const idx = surfPartWriteIdx;
@@ -255,6 +297,7 @@ export function createCombatFxPools(scene) {
     spawnSurfaceParticles,
     spawnWaterSteam,
     spawnInwardSpark,
+    setPlayerWaterTrapVisual,
     update
   };
 }

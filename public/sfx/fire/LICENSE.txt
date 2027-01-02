@@ -1,0 +1,11 @@
+Mixkit Sound Effects Free License (https://mixkit.co/license/#sfxFree)
+Video game End Product use permitted. Do not redistribute standalone audio files as stock.
+- fire_explosion.mp3     -> Mixkit #1705 "Fuel explosion"
+- fire_breath.mp3        -> Mixkit #1333 "Aggressive fire flame"
+- fire_crackle.mp3       -> Mixkit #1330 "Campfire crackles"
+- fire_swoosh.mp3        -> Mixkit #1328 "Fire swoosh burning"
+
+Pixabay Content License (https://pixabay.com/service/license-summary/)
+Free for commercial and video game use. No standalone redistribution.
+- fire_charge.mp3        -> Pixabay #394355 "Blazing Fire" (SoundReality) [trim: 3.25s - 12.45s]
+- fire_arrow_charge.mp3  -> Pixabay #179130 "Fireball Whoosh 6" (floraphonic) [trim: 0.50s - 3.60s]

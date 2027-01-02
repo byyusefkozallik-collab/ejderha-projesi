@@ -61,8 +61,87 @@ function createFlameFin(w, h, mat) {
   return new THREE.Mesh(geo, mat);
 }
 
+function createAquaticFin(w, h, sweep, mat) {
+  // Zarif, yuvarlak-kıvrımlı su yüzgeci (diken değil, akışkan yelken/beta yüzgeci silueti!)
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.bezierCurveTo(w * 0.55, h * 0.14, w * 0.65 + sweep * 0.35, h * 0.62, sweep, h);
+  shape.bezierCurveTo(sweep * 0.62 - w * 0.18, h * 0.86, -w * 0.28, h * 0.56, -w * 0.38, h * 0.16);
+  shape.quadraticCurveTo(-w * 0.18, h * 0.02, 0, 0);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 14);
+  return new THREE.Mesh(geo, mat);
+}
+
+function createCurvedAquaticWingInnerGeo(sideSign) {
+  // İç kanat için kıvrımlı, dalgalı arka kenarlı zarif su kanadı membranı
+  const s = sideSign;
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.22);
+  shape.quadraticCurveTo(s * 2.25, 0.42, s * 4.5, 0.22);
+  shape.bezierCurveTo(s * 4.45, -1.35, s * 4.35, -2.85, s * 4.05, -3.75);
+  shape.bezierCurveTo(s * 3.05, -3.15, s * 2.25, -4.15, s * 1.4, -3.35);
+  shape.bezierCurveTo(s * 0.72, -2.85, s * 0.28, -3.45, 0, -2.95);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 16);
+  geo.rotateX(Math.PI / 2); // XY düzlemini XZ yatay kanat düzlemine yatır (+Y -> +Z, -Y -> -Z)
+  // Hafif doğal kemer (kavisli aerodinamik kamber)
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const u = Math.min(1, Math.abs(x) / 4.5);
+    const v = Math.min(1, Math.max(0, -z / 4.0));
+    const arch = Math.sin(u * Math.PI * 0.75) * 0.22 - v * v * 0.34;
+    pos.setY(i, arch);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCurvedAquaticWingOuterGeo(sideSign) {
+  // Dış kanat için manta/deniz ejderhası esintili uzun, zarif, kavisli ve dilimli su kanadı!
+  const s = sideSign;
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.12);
+  shape.bezierCurveTo(s * 2.4, 0.52, s * 5.2, 0.15, s * 7.15, -1.15); // Zarif kıvrık ön kenar & sivri uç
+  shape.bezierCurveTo(s * 6.45, -2.35, s * 5.55, -3.45, s * 4.75, -4.35); // 1. uzun akıcı lob
+  shape.quadraticCurveTo(s * 3.95, -3.45, s * 3.25, -4.55);              // 2. dilimli dalga oyuğu
+  shape.quadraticCurveTo(s * 2.15, -3.45, s * 1.45, -4.35);              // 3. dilimli dalga oyuğu
+  shape.bezierCurveTo(s * 0.65, -3.4, s * 0.1, -3.95, -s * 0.28, -3.65);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 20);
+  geo.rotateX(Math.PI / 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const u = Math.min(1, Math.abs(x) / 7.2);
+    const v = Math.min(1, Math.max(0, -z / 4.6));
+    const arch = Math.sin(u * Math.PI * 0.85) * 0.34 - v * 0.28 + Math.sin(u * Math.PI * 2.0) * 0.08 * v;
+    pos.setY(i, arch);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCurvedTailFlukeGeo() {
+  // Kuyruk ucunda zarif lyr/hilal şeklinde şeffaf deniz ejderhası yüzgeci
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.25);
+  shape.bezierCurveTo(0.85, -0.05, 1.95, -0.75, 2.35, -2.25);
+  shape.bezierCurveTo(1.65, -1.85, 0.85, -1.55, 0.35, -2.65);
+  shape.quadraticCurveTo(0, -1.85, -0.35, -2.65);
+  shape.bezierCurveTo(-0.85, -1.55, -1.65, -1.85, -2.35, -2.25);
+  shape.bezierCurveTo(-1.95, -0.75, -0.85, -0.05, 0, 0.25);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 18);
+  geo.rotateX(Math.PI / 2); // Yatay kuyruk yüzgeci (+Y -> +Z, -Y -> -Z arkaya uzanır)
+  return geo;
+}
+
 /**
- * Bir rig örneğine (canlı ejderha veya ESC 3D vitrin modeli) 5 elementin özgün parçalarını takar.
+ * Bir rig örneğine (canlı ejderha veya ESC 3D vitrin modeli) 6 elementin özgün parçalarını takar.
  * `setElement(dragonId)` çağrıldığında yalnızca o elementin özgün anatomi grubu görünür olur.
  */
 export function attachElementalMorphKits(rig) {
@@ -71,13 +150,16 @@ export function attachElementalMorphKits(rig) {
     frost: [],
     lightning: [],
     wind: [],
-    venom: []
+    venom: [],
+    water: []
   };
   const animatedRefs = {
     fireEmbers: [],
     lightningPlasms: [],
     venomSacs: [],
-    windRibbons: []
+    windRibbons: [],
+    waterFins: [],
+    waterTailFluke: []
   };
 
   function register(id, parent) {
@@ -637,6 +719,201 @@ export function attachElementalMorphKits(rig) {
     vTail.add(stinger);
   }
 
+  // =========================================================================
+  // 6) SU EJDERHASI (Sığ Su Berrak Açık Mavi: Baş Üstü Yüzgeçler, Kıvrımlı Zarif Kanatlar, Kuyruk Kenar & Uç Yüzgeçleri!)
+  // =========================================================================
+  {
+    // Derin okyanus mavisi gövdeye zıt açık deniz köpüğü/nane yeşili yüzgeçler & koyu petrol mavisi kemik/kaburgalar!
+    const waterFinMat = makeMat({
+      color: 0x78e3b6,
+      emissive: new THREE.Color(0x1f8f6f),
+      emissiveIntensity: 0.28,
+      roughness: 0.22,
+      metalness: 0.06,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide
+    });
+    const waterFinBrightMat = makeMat({
+      color: 0x9ff2cd,
+      emissive: new THREE.Color(0x2ea683),
+      emissiveIntensity: 0.34,
+      roughness: 0.18,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide
+    });
+    const waterWingMemMat = makeMat({
+      color: 0x7ce6b8,
+      emissive: new THREE.Color(0x1c8c6c),
+      emissiveIntensity: 0.24,
+      roughness: 0.24,
+      metalness: 0.06,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide
+    });
+    const waterRibMat = makeMat({
+      color: 0x0b4b78,
+      emissive: new THREE.Color(0x062b47),
+      emissiveIntensity: 0.18,
+      roughness: 0.36,
+      metalness: 0.18
+    });
+
+    // BAŞ: Boynuz/diken yerine zarif baş üstü taç yüzgeci + iki yana kıvrılan kulak/şakak yüzgeçleri!
+    const waHead = register('water', rig.headGroup);
+    const headCrestFin = createAquaticFin(0.75, 1.85, -0.85, waterFinBrightMat);
+    headCrestFin.position.set(0, 0.46, 0.25);
+    headCrestFin.rotation.y = Math.PI * 0.5;
+    headCrestFin.rotation.z = -0.18;
+    waHead.add(headCrestFin);
+    animatedRefs.waterFins.push({ mesh: headCrestFin, baseRotZ: -0.18, amp: 0.08, phase: 0.0, axis: 'z' });
+
+    addSym(waHead, (s, p) => {
+      // Baş üstü yan yüzgeçleri (diğer ejderhalarda boynuz gelen yerde zarif dalgalı su yüzgeçleri!)
+      const topFin = createAquaticFin(0.68, 2.05, -0.95, waterFinMat);
+      topFin.position.set(s * 0.34, 0.46, 0.08);
+      topFin.rotation.set(-0.55, s * 0.38 + Math.PI * 0.5, -s * 0.24);
+      p.add(topFin);
+      animatedRefs.waterFins.push({ mesh: topFin, baseRotZ: -s * 0.24, amp: 0.12, phase: s * 0.6, axis: 'z' });
+
+      // İkincil ince şakak/yanak yüzgeci
+      const cheekFin = createAquaticFin(0.45, 1.32, -0.65, waterFinBrightMat);
+      cheekFin.position.set(s * 0.48, 0.1, 0.24);
+      cheekFin.rotation.set(-0.88, s * 0.52 + Math.PI * 0.5, -s * 0.55);
+      p.add(cheekFin);
+      animatedRefs.waterFins.push({ mesh: cheekFin, baseRotZ: -s * 0.55, amp: 0.14, phase: s * 1.1, axis: 'z' });
+
+      // Zarif akışkan çene bıyık-şeridi
+      const barb = createCurvedHorn(0.042, 1.25, -s * 0.85, -0.35, waterRibMat);
+      barb.position.set(s * 0.3, -0.06, 1.48);
+      barb.rotation.z = -s * 1.08;
+      barb.rotation.x = -0.25;
+      p.add(barb);
+    });
+
+    // BOYUN & SIRT: Kesintisiz akıcı dalgalı sırt yüzgeci (diken yerine şeffaf berrak su yelkeni!)
+    rig.neckSegments.forEach((seg, idx) => {
+      const ng = register('water', seg);
+      const neckFin = createAquaticFin(0.62 - idx * 0.06, 1.15 - idx * 0.1, -0.45, waterFinMat);
+      neckFin.position.set(0, 0.56 - idx * 0.06, 0.55);
+      neckFin.rotation.y = Math.PI * 0.5;
+      ng.add(neckFin);
+      animatedRefs.waterFins.push({ mesh: neckFin, baseRotZ: 0.0, amp: 0.11, phase: idx * 0.5, axis: 'z' });
+    });
+
+    const waBody = register('water', rig.model);
+    for (let i = 0; i < 5; i++) {
+      const dorsalSail = createAquaticFin(0.86, 1.35 - i * 0.08, -0.52, i % 2 === 0 ? waterFinMat : waterFinBrightMat);
+      dorsalSail.position.set(0, 0.92 - i * 0.04, 1.45 - i * 0.92);
+      dorsalSail.rotation.y = Math.PI * 0.5;
+      waBody.add(dorsalSail);
+      animatedRefs.waterFins.push({ mesh: dorsalSail, baseRotZ: 0.0, amp: 0.09, phase: 1.4 + i * 0.45, axis: 'z' });
+    }
+    // Omuz ve kalçada hidrodinamik yan denge yüzgeçleri
+    addSym(waBody, (s, p) => {
+      const flankFin = createAquaticFin(0.55, 1.45, -0.7, waterFinBrightMat);
+      flankFin.position.set(s * 0.95, 0.15, -1.65);
+      flankFin.rotation.set(-Math.PI * 0.5, 0, -s * 0.42);
+      p.add(flankFin);
+      animatedRefs.waterFins.push({ mesh: flankFin, baseRotZ: -s * 0.42, amp: 0.11, phase: s * 0.9, axis: 'z' });
+    });
+
+    // KANATLAR: Daha zarif, kıvrımlı ve dilimli özel su kanatları + parlak kavisli kanat kaburgaları!
+    [
+      { s: -1, pivot: rig.leftWingPivot, outer: rig.leftWingOuter },
+      { s: 1, pivot: rig.rightWingPivot, outer: rig.rightWingOuter }
+    ].forEach(({ s, pivot, outer }) => {
+      const wp = register('water', pivot);
+      const innerCurvedMesh = new THREE.Mesh(createCurvedAquaticWingInnerGeo(s), waterWingMemMat);
+      wp.add(innerCurvedMesh);
+
+      // İç kanat tam simetrik zarif kavisli kaburga desteği (sol & sağ ayna simetrisi!)
+      [
+        { x: 1.55, z: -1.55, len: 3.1, yaw: 0.12 },
+        { x: 3.15, z: -1.65, len: 3.35, yaw: -0.08 }
+      ].forEach((ir) => {
+        const iBone = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.058, ir.len, 6), waterRibMat);
+        iBone.rotation.x = Math.PI * 0.5;
+        iBone.rotation.z = s * ir.yaw;
+        iBone.position.set(s * ir.x, -0.02, ir.z);
+        wp.add(iBone);
+      });
+
+      const wo = register('water', outer);
+      const outerCurvedMesh = new THREE.Mesh(createCurvedAquaticWingOuterGeo(s), waterWingMemMat);
+      wo.add(outerCurvedMesh);
+
+      // Kavisli zarif kanat parmak kaburgaları (uçları membranın içinde temiz biter, dışarı taşmaz!)
+      [
+        { x: 1.35, z: -1.85, len: 3.55, yaw: 0.22 },
+        { x: 2.85, z: -2.02, len: 3.65, yaw: 0.44 },
+        { x: 4.35, z: -1.82, len: 2.85, yaw: 0.68 }
+      ].forEach((rib) => {
+        const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.062, rib.len, 6), waterRibMat);
+        bone.rotation.x = Math.PI * 0.5;
+        bone.rotation.z = s * rib.yaw;
+        bone.position.set(s * rib.x, -0.04, rib.z);
+        wo.add(bone);
+      });
+
+      // Kanat ucundan arkaya süzülen akıcı su yüzgeci şeridi
+      const tipRibbon = createAquaticFin(0.72, 2.55, -1.15, waterFinBrightMat);
+      tipRibbon.position.set(s * 6.45, 0.02, -1.05);
+      tipRibbon.rotation.set(-Math.PI * 0.5, 0, -s * 1.18);
+      wo.add(tipRibbon);
+      animatedRefs.waterFins.push({ mesh: tipRibbon, baseRotZ: -s * 1.18, amp: 0.14, phase: s * 0.7, axis: 'z' });
+    });
+
+    // KUYRUK: Kenarlarında akıcı çift yan yüzgeç şeridi + sırt yüzgeci + ucunda geniş kıvrımlı kuyruk yüzgeci!
+    rig.tailSegments.forEach((seg, idx) => {
+      if (idx >= 1 && idx <= 10) {
+        const tg = register('water', seg);
+        const taper = 1.0 - idx * 0.055;
+        // Üst sırt kuyruk yüzgeci
+        const topTailFin = createAquaticFin(0.55 * taper, 0.88 * taper, -0.4, waterFinMat);
+        topTailFin.position.set(0, 0.44 * taper, -0.45);
+        topTailFin.rotation.y = Math.PI * 0.5;
+        tg.add(topTailFin);
+
+        // KUYRUK KENARI YÜZGEÇLERİ (sağ & sol yan yüzgeçler!)
+        if (idx >= 2) {
+          const sideFinW = (0.48 + Math.sin(((idx - 2) / 9) * Math.PI) * 0.55);
+          const sideFinL = 1.18;
+          addSym(tg, (s, p) => {
+            const sideFin = createAquaticFin(sideFinW, sideFinL, -0.35, idx % 2 === 0 ? waterFinBrightMat : waterFinMat);
+            sideFin.position.set(s * (0.36 * taper), 0.0, -0.48);
+            sideFin.rotation.set(-Math.PI * 0.5, 0, -s * 1.25);
+            p.add(sideFin);
+            animatedRefs.waterFins.push({
+              mesh: sideFin,
+              baseRotZ: -s * 1.25,
+              amp: 0.12,
+              phase: idx * 0.55 + s * 0.4,
+              axis: 'z'
+            });
+          });
+        }
+      }
+    });
+
+    // KUYRUK UCU YÜZGEÇ KÜMESİ (Hilal şeklinde geniş deniz ejderhası yüzgeci + dikey üst yüzgeç!)
+    const waTailTip = register('water', lastTail);
+    const tailFluke = new THREE.Mesh(createCurvedTailFlukeGeo(), waterFinBrightMat);
+    tailFluke.position.set(0, 0.02, -0.78);
+    tailFluke.scale.set(1.22, 1.0, 1.32);
+    waTailTip.add(tailFluke);
+    animatedRefs.waterTailFluke.push(tailFluke);
+
+    const tailVerticalFin = createAquaticFin(0.75, 2.25, -0.95, waterFinMat);
+    tailVerticalFin.position.set(0, 0.05, -0.88);
+    tailVerticalFin.rotation.set(-Math.PI * 0.48, Math.PI * 0.5, 0);
+    waTailTip.add(tailVerticalFin);
+    animatedRefs.waterFins.push({ mesh: tailVerticalFin, baseRotZ: 0.0, amp: 0.14, phase: 2.2, axis: 'z' });
+  }
+
   function setElement(dragonId) {
     Object.keys(kits).forEach((key) => {
       const show = key === dragonId;
@@ -666,6 +943,15 @@ export function attachElementalMorphKits(rig) {
       animatedRefs.windRibbons.forEach((m, idx) => {
         m.rotation.z = Math.sin(elapsed * 9.0 * spd + idx * 1.5) * 0.18;
       });
+    } else if (activeId === 'water') {
+      const spd = THREE.MathUtils.clamp(flightSpeed / 36.0, 0.45, 1.9);
+      for (let i = 0; i < animatedRefs.waterFins.length; i++) {
+        const f = animatedRefs.waterFins[i];
+        f.mesh.rotation.z = f.baseRotZ + Math.sin(elapsed * 5.2 * spd + f.phase) * f.amp;
+      }
+      for (let i = 0; i < animatedRefs.waterTailFluke.length; i++) {
+        animatedRefs.waterTailFluke[i].rotation.x = Math.sin(elapsed * 4.4 * spd) * 0.14;
+      }
     }
   }
 

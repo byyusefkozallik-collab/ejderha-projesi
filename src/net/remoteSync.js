@@ -26,7 +26,9 @@ export function createRemoteSyncSystem({
   combatHud,
   fxPools,
   getActiveDragonDef,
-  cancelActiveAttacksOnPause
+  cancelActiveAttacksOnPause,
+  getLocalWaterShield = null,
+  onWaterShieldAbsorb = null
 }) {
   const { dragonRoot, mouthChargeCore, aimState } = dragonSys;
   const remoteTargets = new Map();
@@ -83,17 +85,21 @@ export function createRemoteSyncSystem({
         return remoteObj.alive;
       },
       applyDamage(payload) {
-        if (!remoteObj.alive) return { finalDamage: 0, mult: 1.0, killed: false };
+        if (!remoteObj.alive) return { finalDamage: 0, mult: 1.0, killed: false, absorbed: false };
+        if (remoteObj.animState.wsh && !(payload && payload.isDot)) {
+          combatHud.spawnDamagePopup(remoteObj.pos, 1, 1.0, 'water', 'EMİLDİ!', false);
+          return { finalDamage: 0, mult: 0.0, killed: false, absorbed: true };
+        }
         const baseAmt = payload && Number.isFinite(payload.amount) ? payload.amount : 0;
         const extraMult = payload && Number.isFinite(payload.extraMult) ? Math.max(0.05, payload.extraMult) : 1.0;
         const raw = Math.max(0, Math.round(baseAmt * extraMult));
-        if (raw <= 0) return { finalDamage: 0, mult: 1.0, killed: false };
+        if (raw <= 0) return { finalDamage: 0, mult: 1.0, killed: false, absorbed: false };
         const elem = (payload && payload.element) || 'neutral';
         const tag = (payload && payload.tag) || '';
         remoteObj.avatar.triggerHitFlash();
         combatHud.spawnDamagePopup(remoteObj.pos, raw, extraMult, elem, tag, Boolean(payload && payload.isDot));
         pushHit({ amount: raw, element: elem, tag, isDot: Boolean(payload && payload.isDot) });
-        return { finalDamage: raw, mult: extraMult, killed: false };
+        return { finalDamage: raw, mult: extraMult, killed: false, absorbed: false };
       },
       addBurnMeter(payload) {
         const amt = typeof payload === 'number' ? payload : (payload && payload.amount) || 0;
@@ -146,6 +152,18 @@ export function createRemoteSyncSystem({
       },
       applyAcidSlow(dur) {
         pushHit({ fx: { acidSlow: dur || 3.0 } });
+      },
+      applyWet(dur) {
+        pushHit({ fx: { wet: dur || 6.0 } });
+      },
+      applyWaterTrap(dur) {
+        pushHit({ fx: { waterTrap: dur || 1.7 } });
+      },
+      isWaterShieldActive() {
+        return Boolean(remoteObj.animState.wsh);
+      },
+      isWaterTrapped() {
+        return Boolean(remoteObj.animState.wt);
       },
       applyStatus(id, payload) {
         pushHit({ fx: { statusId: id, statusPayload: payload || {} } });
@@ -266,6 +284,8 @@ export function createRemoteSyncSystem({
     r.animState.bgC = st.bgC || null;
     r.animState.bgI = st.bgI || 0;
     r.animState.wpn = st.wpn || null;
+    r.animState.wsh = Boolean(st.wsh);
+    r.animState.wt = Boolean(st.wt);
 
     if (typeof st.hp === 'number') r.hp = st.hp;
     if (typeof st.mhp === 'number') r.maxHp = Math.max(1, st.mhp);
@@ -319,6 +339,13 @@ export function createRemoteSyncSystem({
     if (hitMsg.attackerName) lastAttackerName = hitMsg.attackerName;
     if (hitMsg.element) lastAttackerElem = hitMsg.element;
 
+    // Akıntı Küresi (Su 3) aktifken gelen direkt saldırı, lazer, nefes, durum & itmeleri tamamen yutar!
+    if (playerEntity.isWaterShieldActive && playerEntity.isWaterShieldActive() && !hitMsg.isDot) {
+      if (onWaterShieldAbsorb) onWaterShieldAbsorb(dragonRoot.position);
+      combatHud.spawnDamagePopup(dragonRoot.position, 1, 1.0, 'water', 'EMİLDİ!', false);
+      return;
+    }
+
     if (hitMsg.amount && hitMsg.amount > 0) {
       const res = playerEntity.applyDamage({
         amount: hitMsg.amount,
@@ -355,6 +382,8 @@ export function createRemoteSyncSystem({
       if (fx.corrosion) playerEntity.applyCorrosion(fx.corrosion);
       if (fx.acid) playerEntity.applyAcid(fx.acid);
       if (fx.acidSlow) playerEntity.applyAcidSlow(fx.acidSlow);
+      if (fx.wet) playerEntity.applyWet(fx.wet);
+      if (fx.waterTrap) playerEntity.applyWaterTrap(fx.waterTrap);
       if (fx.statusId) playerEntity.applyStatus(fx.statusId, fx.statusPayload || {});
       if (Array.isArray(fx.impulse) && fx.impulse.length === 3) {
         const ix = Number(fx.impulse[0]);
@@ -397,6 +426,8 @@ export function createRemoteSyncSystem({
       bgC: dragonSys.visualState.bodyGlowColor || 0,
       bgI: Math.round((dragonSys.visualState.bodyGlowIntensity || 0) * 100) / 100,
       wpn: dragonSys.visualState.remoteWeapon || null,
+      wsh: playerEntity.isWaterShieldActive && playerEntity.isWaterShieldActive() ? 1 : 0,
+      wt: playerEntity.isWaterTrapped && playerEntity.isWaterTrapped() ? 1 : 0,
       dId: activeDef ? activeDef.id : 'fire',
       hp: Math.ceil(playerEntity.hp),
       mhp: playerEntity.maxHp,
@@ -504,7 +535,8 @@ export function createRemoteSyncSystem({
       }
     });
 
-    remoteVfx.update(dt);
+    const localShield = typeof getLocalWaterShield === 'function' ? getLocalWaterShield() : null;
+    remoteVfx.update(dt, localShield, onWaterShieldAbsorb);
   }
 
   return {
