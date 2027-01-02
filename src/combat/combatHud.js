@@ -58,6 +58,9 @@ export function createCombatHud() {
   const slot4CdFill = document.getElementById('slot-4-cd-fill');
 
   const chargeBarEl = document.getElementById('dragon-charge-bar');
+  const chargeLabelEl = document.getElementById('charge-label');
+  const chargeMultEl = document.getElementById('charge-mult');
+  const chargeFillEl = document.getElementById('charge-fill');
   const chargeThresholdEl = document.getElementById('charge-threshold');
   const combatOverlayEl = document.getElementById('combat-overlay');
   const playerHpWrapEl = document.getElementById('player-hp-wrap');
@@ -337,6 +340,29 @@ export function createCombatHud() {
       const ratio = THREE.MathUtils.clamp(hud.chargeRatio || 0, 0, 1);
       const isRising = !chargeAudioTracker.wasCharging || ratio >= chargeAudioTracker.prevRatio - 0.02;
       const elemId = activeDragonDef ? activeDragonDef.id : 'fire';
+
+      if (chargeBarEl && !document.body.classList.contains('hide-charge-bar')) {
+        chargeBarEl.classList.add('visible');
+        chargeBarEl.classList.toggle('maxed', Boolean(hud.isMaxed));
+        chargeBarEl.classList.toggle('armed-blink', Boolean(hud.armedBlink));
+        if (chargeLabelEl) chargeLabelEl.textContent = hud.chargeLabel || 'ŞARJ';
+        if (chargeMultEl) {
+          chargeMultEl.textContent = hud.chargeValueText || hud.chargeText || `${Math.round(ratio * 100)}%`;
+        }
+        if (chargeFillEl) {
+          chargeFillEl.style.width = `${(ratio * 100).toFixed(1)}%`;
+        }
+        if (chargeThresholdEl) {
+          if (hud.thresholdMark !== undefined && hud.thresholdMark !== null) {
+            chargeThresholdEl.style.display = 'block';
+            chargeThresholdEl.style.left = `${(THREE.MathUtils.clamp(hud.thresholdMark, 0, 1) * 100).toFixed(1)}%`;
+            chargeThresholdEl.classList.toggle('passed', ratio >= hud.thresholdMark);
+          } else {
+            chargeThresholdEl.style.display = 'none';
+            chargeThresholdEl.classList.remove('passed');
+          }
+        }
+      }
 
       if (!chargeAudioTracker.wasCharging) {
         chargeAudioTracker.wasCharging = true;

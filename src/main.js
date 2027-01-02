@@ -42,7 +42,8 @@ const CAMERA_TUNING = {
 const userSettings = {
   pointerLockEnabled: true,
   crosshairEnabled: true,
-  aimToggleMode: false // false: Basılı Tut, true: Bas-Çek (2 mod arası geçiş)
+  aimToggleMode: false, // false: Basılı Tut, true: Bas-Çek (2 mod arası geçiş)
+  chargeBarEnabled: true
 };
 
 // --- 1. RENDERER, SAHNE VE KAMERA ---
@@ -139,6 +140,9 @@ const btnAimModeEl = document.getElementById('btn-aim-mode');
 const btnPointerLockEl = document.getElementById('btn-pointer-lock');
 const btnMuteEl = document.getElementById('btn-mute');
 const btnGraphicsQualityEl = document.getElementById('btn-graphics-quality');
+const btnChargeBarEl = document.getElementById('btn-charge-bar');
+const valChargeBarEl = document.getElementById('val-charge-bar');
+const pausePanelEl = document.querySelector('.pause-panel');
 const valGraphicsQualityEl = document.getElementById('val-graphics-quality');
 
 const valCrosshairEl = document.getElementById('val-crosshair');
@@ -211,6 +215,7 @@ function setPauseView(viewName) {
   if (viewMapsEl) viewMapsEl.classList.toggle('active', viewName === 'maps');
   if (viewSettingsEl) viewSettingsEl.classList.toggle('active', viewName === 'settings');
   if (viewMpEl) viewMpEl.classList.toggle('active', viewName === 'multiplayer');
+  if (pausePanelEl) pausePanelEl.classList.toggle('is-settings-view', viewName === 'settings');
 
   if (viewName === 'dragons') {
     dragonSys.renderStaticDragonShowcase(dragonRegistry.getAll());
@@ -278,6 +283,10 @@ function syncEnvAndSettingsUi() {
   if (valGraphicsQualityEl) {
     valGraphicsQualityEl.textContent = getGraphicsConfig().label;
   }
+  if (valChargeBarEl) {
+    valChargeBarEl.textContent = userSettings.chargeBarEnabled ? 'Açık' : 'Kapalı';
+  }
+  document.body.classList.toggle('hide-charge-bar', !userSettings.chargeBarEnabled);
   syncCrosshairUi();
 }
 
@@ -930,6 +939,12 @@ if (btnMuteEl) {
 if (btnGraphicsQualityEl) {
   btnGraphicsQualityEl.addEventListener('click', () => {
     cycleGraphicsQuality(renderer);
+    syncEnvAndSettingsUi();
+  });
+}
+if (btnChargeBarEl) {
+  btnChargeBarEl.addEventListener('click', () => {
+    userSettings.chargeBarEnabled = !userSettings.chargeBarEnabled;
     syncEnvAndSettingsUi();
   });
 }
